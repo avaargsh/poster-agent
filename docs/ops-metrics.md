@@ -57,3 +57,10 @@ docker compose -f compose.monitoring.yaml -f compose.grafana.yaml up -d
 本机打开 http://127.0.0.1:3000，以 admin 和设置的密码登录。预置面板包含抓取状态、请求速率、5xx 速率、响应头 P95。速率和分位数需要至少两次有效采样；空数据不表示零故障。Grafana 自身数据使用独立命名卷，管理员初始化密码只在首次初始化时生效；已有卷需使用 Grafana 官方密码重置流程。环境变量可被本机 Docker 管理员查看，不适用于不可信或公网环境。停机时使用相同两个 Compose 文件执行 stop，不删除卷；Prometheus 可单独启动，无需 Grafana 密码。
 
 新增 CI 验证实际镜像启动、预置面板、经 Grafana 数据源代理查询 Prometheus 以及回环监听。待执行确认，不宣称浏览器渲染或 GPU 指标已验证。官方文档：https://grafana.com/docs/grafana/latest/administration/provisioning/
+
+
+## 模型服务采集
+
+Prometheus 固定采集本机三个 /metrics 端点：image-generation 8091、image-edit 8092、vision 8093。每个目标最多接受 10000 个样本，每个样本最多 32 个标签，只保留 vllm: 与 vllm_omni: 命名空间中的指标。未启动的可选模型服务显示 up=0，这是预期情况；up=1 只表示指标抓取成功，不证明模型实际完成推理。Dashboard 预置三项采集状态、vision 运行/等待请求与 token 速率、Omni 端到端 P95；具体指标取决于模型、版本及启动参数，不存在的指标应显示无数据而不是零。vLLM-Omni 官方文档指出统计数据填充需要 --log-stats；当前尚未验证固定镜像及实际模型的参数兼容性，本次不修改模型启动参数。参考：https://docs.vllm.ai/projects/vllm-omni/en/latest/usage/metrics/ 和 https://docs.vllm.ai/en/latest/usage/metrics/ 。
+
+CPU CI 使用明确的合成指标 HTTP 服务验证抓取、job 隔离、过滤及停止后的 down 状态，并检查 Grafana 模型面板已配置；不运行模型、不下载权重、不证明推理吞吐或时延。实际 GPU 服务采集与指标填充需后续验证。
