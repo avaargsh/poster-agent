@@ -32,6 +32,7 @@ from .vlm_local import (
     load_vlm_profile,
     parse_findings,
     verify_ollama_model,
+    verify_vllm_model,
 )
 
 _VLM_LOCK = Lock()
@@ -149,35 +150,38 @@ def _result(row: sqlite3.Row, *, replayed: bool) -> dict:
             if len(raw_runtime) > 4096:
                 raise ValueError("visual runtime provenance exceeds limit")
             runtime = _finite_json(raw_runtime)
-            runtime_fields = {
-                "source",
-                "local_model_digest_claim",
-                "execution_evidence",
-                "attested",
-            }
+            if not isinstance(runtime, dict):
+                raise ValueError("invalid local-only runtime provenance")
+            source = runtime.get("source")
+            if source == "local_ollama":
+                digest_key = "local_model_digest_claim"
+                profile_config = {"schema_version": 1, "model": row["model_name"]}
+                profile_digest_key = "digest"
+            elif source == "local_vllm":
+                digest_key = "operator_deployment_digest"
+                profile_config = {
+                    "schema_version": 2,
+                    "provider": "vllm",
+                    "model": row["model_name"],
+                }
+                profile_digest_key = "deployment_digest"
+            else:
+                raise ValueError("invalid local-only runtime provenance")
+            runtime_fields = {"source", digest_key, "execution_evidence", "attested"}
             if (
-                not isinstance(runtime, dict)
-                or set(runtime) not in (runtime_fields, runtime_fields | {"execution_metrics"})
-                or runtime["source"] != "local_ollama"
+                set(runtime) not in (runtime_fields, runtime_fields | {"execution_metrics"})
                 or runtime["execution_evidence"] != "OPERATOR_LOCAL_NOT_ATTESTED"
                 or runtime["attested"] is not False
-                or not isinstance(runtime["local_model_digest_claim"], str)
-                or re.fullmatch(r"sha256:[0-9a-f]{64}", runtime["local_model_digest_claim"]) is None
+                or not isinstance(runtime[digest_key], str)
+                or re.fullmatch(r"sha256:[0-9a-f]{64}", runtime[digest_key]) is None
             ):
                 raise ValueError("invalid local-only runtime provenance")
             if "execution_metrics" in runtime:
                 metrics = VLMExecutionMetrics.model_validate(runtime["execution_metrics"])
                 if metrics.model_dump(mode="json") != runtime["execution_metrics"]:
                     raise ValueError("non-canonical local execution metrics")
-            profile = load_vlm_profile(
-                _json(
-                    {
-                        "schema_version": 1,
-                        "model": row["model_name"],
-                        "digest": runtime["local_model_digest_claim"],
-                    }
-                )
-            )
+            profile_config[profile_digest_key] = runtime[digest_key]
+            profile = load_vlm_profile(_json(profile_config))
             if profile.fingerprint != row["model_profile_sha256"]:
                 raise ValueError("visual journal model profile fingerprint mismatch")
         elif status in {"EXECUTING", "UNKNOWN"}:
@@ -409,6 +413,7 @@ def submit_visual_run(
 ) -> tuple[dict, bool]:
     """Explicit synchronous local inference; never repeat a journaled attempt."""
     profile = load_vlm_profile(model_config_raw)
+    verify = verify_ollama_model if profile.provider == "ollama" else verify_vllm_model
     journal = VisualRunJournal(repository)
     fingerprint = _fingerprint(
         document_id, revision, payload, principal, policy, profile.fingerprint
@@ -454,7 +459,7 @@ def submit_visual_run(
             )
         ):
             raise VisualSourceMismatch()
-        verify_ollama_model(profile)
+        verify(profile)
 
         admitted, new = journal.begin(
             document_id,
@@ -480,7 +485,7 @@ def submit_visual_run(
                 # return findings only; absence stays absent, never zero-filled.
                 findings = inspection
                 execution_metrics = None
-            verify_ollama_model(profile)
+            verify(profile)
         except Exception:
             # A provider may have performed side effects even if the response
             # disappeared. Never downgrade uncertainty to a retryable failure.
@@ -489,11 +494,16 @@ def submit_visual_run(
             )
         else:
             runtime = {
-                "source": "local_ollama",
-                "local_model_digest_claim": profile.digest,
+                "source": "local_ollama" if profile.provider == "ollama" else "local_vllm",
                 "execution_evidence": "OPERATOR_LOCAL_NOT_ATTESTED",
                 "attested": False,
             }
+            digest_key = (
+                "local_model_digest_claim"
+                if profile.provider == "ollama"
+                else "operator_deployment_digest"
+            )
+            runtime[digest_key] = profile.digest
             if execution_metrics is not None:
                 runtime["execution_metrics"] = execution_metrics
             result = journal.finish(
