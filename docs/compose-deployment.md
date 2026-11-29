@@ -261,3 +261,19 @@ python3 -m scripts.model_switch vision --gpu 0 --min-free-mib 16000 \
 ```bash
 uv run --locked python -m pytest -q tests/test_model_switch.py tests/test_gpu_capacity.py tests/test_posterctl.py
 ```
+
+## 模型缓存磁盘容量检查
+
+生成、编辑及视觉理解服务复用 `poster-agent_model-cache` 命名卷。已建立该卷并构建本地 poster 应用镜像后，执行只读检查：
+
+```bash
+python3 -m scripts.model_cache
+# 100 GiB 仅为操作员指定的示例余量，不是权重需求估算。
+python3 -m scripts.model_cache --min-free-bytes 107374182400
+```
+
+检查仅接受标准本地 Docker volume，拒绝缺失、远程及自定义挂载卷。使用已构建的本地应用镜像运行禁用网络的短生命周期容器，只读挂载缓存，读取 statvfs 的文件系统总容量和可用字节数。不拉取镜像、不下载权重、不遍历文件内容、不创建或清理模型缓存。操作员必须使用可信本机 Docker 并串行执行运维命令；不得在检查期间删除或替换卷。首次部署尚未创建缓存卷时，命令明确返回 BLOCKED，不会自动创建。容量阈值由操作员按照实际权重和临时下载空间设定；MINIMUM_MET 不是下载成功、空间预留、模型完整性或 GPU 装载证明。该命令独立于启动预检，不强制默认磁盘阈值。
+
+```bash
+uv run --locked python -m pytest -q tests/test_model_cache.py
+```
