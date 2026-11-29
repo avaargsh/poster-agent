@@ -1,4 +1,5 @@
 """Local model adapter contracts without GPU or model download."""
+
 import base64
 import io
 import json
@@ -34,12 +35,18 @@ def test_vision_uses_inline_image_and_requires_complete_response():
         assert body["messages"][-1]["content"][1]["image_url"]["url"].startswith(
             "data:image/png;base64,"
         )
-        return httpx.Response(200, json={
-            "model": "test-model",
-            "choices": [{"finish_reason": "length", "message": {
-                "role": "assistant", "content": "red",
-            }}],
-        })
+        return httpx.Response(
+            200,
+            json={
+                "model": "test-model",
+                "choices": [
+                    {
+                        "finish_reason": "length",
+                        "message": {"role": "assistant", "content": "red"},
+                    }
+                ],
+            },
+        )
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         with pytest.raises(ModelCallError):
@@ -57,9 +64,9 @@ def test_invalid_image_is_rejected_before_network():
 
 def test_edit_returns_decoded_candidate():
     def handler(request):
-        return httpx.Response(200, json={
-            "data": [{"b64_json": base64.b64encode(sample_png()).decode("ascii")}],
-        })
+        return httpx.Response(
+            200, json={"data": [{"b64_json": base64.b64encode(sample_png()).decode("ascii")}]}
+        )
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         result = edit_image(client, "test-model", sample_png(), "Improve lighting")
@@ -69,12 +76,18 @@ def test_edit_returns_decoded_candidate():
 
 def test_vision_returns_complete_assistant_text():
     def handler(request):
-        return httpx.Response(200, json={
-            "model": "test-model",
-            "choices": [{"finish_reason": "stop", "message": {
-                "role": "assistant", "content": "A red square",
-            }}],
-        })
+        return httpx.Response(
+            200,
+            json={
+                "model": "test-model",
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": "A red square"},
+                    }
+                ],
+            },
+        )
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         assert inspect_image(client, "test-model", sample_png(), "Describe it") == "A red square"
