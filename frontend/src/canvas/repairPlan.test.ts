@@ -63,3 +63,9 @@ test('rejects extra or unbound edits and invalid font size', () => {
         assert.throws(() => parseRepairPlan({ ...body, proposal: { ...body.proposal, operations: [operation] } }, scope));
     }
 });
+
+test('numeric-leading document IDs remain valid under the backend contract', () => {
+    const numericScope = { ...scope, document_id: '1doc' };
+    const body = { ...payload(), document_id: numericScope.document_id };
+    assert.equal(parseRepairPlan(body, numericScope).document_id, '1doc');
+});
