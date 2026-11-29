@@ -113,32 +113,36 @@ def model_directory_sha256(directory: Path) -> str:
         total_bytes = 0
         directory_count = 0
 
-        def fail_walk(exc: OSError) -> None:
-            raise OCRModelProfileError("cannot traverse local model directory") from exc
-
-        for root, dirs, filenames in os.walk(
-            path, topdown=True, followlinks=False, onerror=fail_walk
-        ):
-            current = Path(root)
-            if len(current.relative_to(path).parts) > _MAX_DEPTH:
-                raise OCRModelProfileError("model directory nesting exceeds limit")
-            directory_count += len(dirs)
-            if directory_count > _MAX_DIRECTORIES:
-                raise OCRModelProfileError("model directory count exceeds verification limit")
-            for name in dirs:
-                metadata = (current / name).lstat()
-                if not stat.S_ISDIR(metadata.st_mode):
-                    raise OCRModelProfileError("model directory contains symlink or special entry")
-            for name in filenames:
-                file_path = current / name
-                metadata = file_path.lstat()
-                if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > _MAX_FILE_BYTES:
-                    raise OCRModelProfileError("model directory contains unsafe file")
-                total_bytes += metadata.st_size
-                if total_bytes > _MAX_TOTAL_BYTES or len(entries) >= _MAX_ENTRIES:
-                    raise OCRModelProfileError("model directory exceeds verification limits")
-                digest = _hash_regular_file(file_path, expected=metadata)
-                entries.append((file_path.relative_to(path).as_posix(), metadata.st_size, digest))
+        # os.walk materializes every name in a directory before applying our limits.
+        # Stream entries and keep only a bounded stack of accepted subdirectories.
+        pending = [(path, 0)]
+        while pending:
+            current, depth = pending.pop()
+            if not stat.S_ISDIR(current.lstat().st_mode):
+                raise OCRModelProfileError("model directory contains symlink or special entry")
+            with os.scandir(current) as children:
+                for child in children:
+                    file_path = current / child.name
+                    metadata = file_path.lstat()
+                    if stat.S_ISDIR(metadata.st_mode):
+                        directory_count += 1
+                        if directory_count > _MAX_DIRECTORIES:
+                            raise OCRModelProfileError(
+                                "model directory count exceeds verification limit"
+                            )
+                        if depth >= _MAX_DEPTH:
+                            raise OCRModelProfileError("model directory nesting exceeds limit")
+                        pending.append((file_path, depth + 1))
+                        continue
+                    if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > _MAX_FILE_BYTES:
+                        raise OCRModelProfileError("model directory contains unsafe file")
+                    total_bytes += metadata.st_size
+                    if total_bytes > _MAX_TOTAL_BYTES or len(entries) >= _MAX_ENTRIES:
+                        raise OCRModelProfileError("model directory exceeds verification limits")
+                    digest = _hash_regular_file(file_path, expected=metadata)
+                    entries.append(
+                        (file_path.relative_to(path).as_posix(), metadata.st_size, digest)
+                    )
         if not entries:
             raise OCRModelProfileError("model directory is empty")
 

@@ -64,8 +64,10 @@ regular files under the model directory. The scanner rejects symlinks,
 special files, empty trees, unreadable entries, more than 256 files or
 256 subdirectories (including empty ones, excluding the root), deep nesting,
 individual files larger than 2 GiB and bundles larger than 4 GiB.
-Accepted trees retain the same file-based digest format. The directory count
-limits traversal, not filesystem enumeration memory for a single directory.
+Accepted trees retain the same file-based digest format. The scanner streams directory entries and stops at the first entry that exceeds
+the corresponding file or subdirectory count limit, without materializing
+all names in a directory. This bounds application-side traversal bookkeeping,
+not OS-level directory caches or wall-clock latency.
 Those limits are a v1 local policy and must be reviewed for larger models.
 The scanner also compares device, inode, mode, size, mtime and ctime across
 file enumeration, descriptor open, read completion and final path lookup.
