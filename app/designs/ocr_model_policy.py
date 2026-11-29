@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 _MAX_ENTRIES = 256
+_MAX_DIRECTORIES = 256
 _MAX_TOTAL_BYTES = 4 * 1024**3
 _MAX_FILE_BYTES = 2 * 1024**3
 _MAX_DEPTH = 8
@@ -110,6 +111,7 @@ def model_directory_sha256(directory: Path) -> str:
 
         entries: list[tuple[str, int, str]] = []
         total_bytes = 0
+        directory_count = 0
 
         def fail_walk(exc: OSError) -> None:
             raise OCRModelProfileError("cannot traverse local model directory") from exc
@@ -120,6 +122,9 @@ def model_directory_sha256(directory: Path) -> str:
             current = Path(root)
             if len(current.relative_to(path).parts) > _MAX_DEPTH:
                 raise OCRModelProfileError("model directory nesting exceeds limit")
+            directory_count += len(dirs)
+            if directory_count > _MAX_DIRECTORIES:
+                raise OCRModelProfileError("model directory count exceeds verification limit")
             for name in dirs:
                 metadata = (current / name).lstat()
                 if not stat.S_ISDIR(metadata.st_mode):
