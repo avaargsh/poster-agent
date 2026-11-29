@@ -5,6 +5,7 @@ import { readRepairPlan, saveRepairDraft } from './repairRequests';
 import { validateDraftForDesign } from './repairDraftGuard';
 import { appendSession, createSession, listSessions, readSession, sessionPattern } from './repairSessions';
 import type { RepairSession, SessionSummary } from './repairSessions';
+import { ocrPattern, readUnifiedReview } from './unifiedReview';
 
 type Plan = Awaited<ReturnType<typeof readRepairPlan>>;
 
@@ -21,6 +22,8 @@ export function RepairPanel({
 }) {
     const [operationId, setOperationId] = useState('');
     const [token, setToken] = useState('');
+    const [ocrId, setOcrId] = useState('');
+    const [joint, setJoint] = useState<Awaited<ReturnType<typeof readUnifiedReview>> | null>(null);
     const [plan, setPlan] = useState<Plan | null>(null);
     const [sessionId, setSessionId] = useState('');
     const [session, setSession] = useState<RepairSession | null>(null);
@@ -60,10 +63,13 @@ export function RepairPanel({
 
     function load() {
         setPlan(null);
+        setJoint(null);
         void perform(async (signal) => {
-            const next = await readRepairPlan(scope, token, request, signal);
+            const review = ocrId ? await readUnifiedReview(scope, ocrId, token, request, signal) : null;
+            const next = ocrId ? review?.plan ?? null : await readRepairPlan(scope, token, request, signal);
             if (signal.aborted) return;
-            if (next.proposal) validateDraftForDesign(next.proposal, design);
+            if (next?.proposal) validateDraftForDesign(next.proposal, design);
+            setJoint(review);
             setPlan(next);
         });
     }
@@ -71,8 +77,12 @@ export function RepairPanel({
     function save() {
         if (!plan?.proposal) return;
         void perform(async (signal) => {
-            validateDraftForDesign(plan.proposal!, design);
-            const id = await saveRepairDraft(scope, plan, request, signal);
+            const refreshed = ocrId ? await readUnifiedReview(scope, ocrId, token, request, signal) : null;
+            const current = ocrId ? refreshed?.plan : plan;
+            if (!current?.proposal || JSON.stringify(current.proposal) !== JSON.stringify(plan.proposal))
+                throw new Error('修复建议已变化，请重新读取联合检查。');
+            validateDraftForDesign(current.proposal, design);
+            const id = await saveRepairDraft(scope, current, request, signal);
             if (!signal.aborted) onProposal(id);
         });
     }
@@ -127,7 +137,7 @@ export function RepairPanel({
                 <button type="button" disabled={busy} onClick={onClose}>返回属性</button>
             </div>
             <p className="canvas-hint">当前版本 {design.revision}。输入已执行的视觉检查记录，读取受限修复建议；不重新调用模型，不自动应用或发布。</p>
-            <p className="canvas-hint">此处仅处理视觉字号建议，OCR 文案与价格仍需独立审核。</p>
+            <p className="canvas-hint">可选填入同版本 OCR 检查记录，优先人工核对文字、价格和 CTA；仅允许保存受限字号建议。</p>
             {error && <p role="alert" className="canvas-field-error">{error}</p>}
             <fieldset disabled={busy || disabled}>
                 <label className="canvas-field">
@@ -135,6 +145,17 @@ export function RepairPanel({
                     <input aria-label="视觉检查操作 ID" value={operationId} maxLength={36}
                         placeholder="vlm_…" onChange={(event) => {
                             setOperationId(event.target.value.trim());
+                            setJoint(null);
+                            setPlan(null);
+                            setError('');
+                        }} />
+                </label>
+                <label className="canvas-field">
+                    OCR 检查操作 ID（可选）
+                    <input aria-label="OCR 检查操作 ID" value={ocrId} maxLength={36}
+                        placeholder="ocr_…" onChange={event => {
+                            setOcrId(event.target.value.trim());
+                            setJoint(null);
                             setPlan(null);
                             setError('');
                         }} />
@@ -144,6 +165,7 @@ export function RepairPanel({
                     <input type="password" autoComplete="off" value={token}
                         aria-label="视觉修复审核凭据" onChange={(event) => {
                             setToken(event.target.value);
+                            setJoint(null);
                             setSession(null);
                             setSessionId('');
                             setEntries([]);
@@ -153,8 +175,18 @@ export function RepairPanel({
                             setError('');
                         }} />
                 </label>
-                <button type="button" disabled={!/^vlm_[a-f0-9]{32}$/.test(operationId) || !token.trim()}
-                    onClick={load}>读取修复计划</button>
+                <button type="button" disabled={!validRun || !token.trim() || (!!ocrId && !ocrPattern.test(ocrId))}
+                    onClick={load}>{ocrId ? '读取联合修复计划' : '读取修复计划'}</button>
+                {joint && (
+                    <>
+                        <h3>联合检测结果</h3>
+                        <p className="canvas-hint">{joint.tasks.length ? 'OCR 需优先人工复核，已暂停字号提案。' : '未报告 OCR 待核对任务，不代表质量通过。'}</p>
+                        <ul className="canvas-proposal-changes">
+                            {joint.tasks.map(task => <li key={task.field}>{task.field} · {task.field_status} · {task.action}</li>)}
+                            {joint.observations.map(obs => <li key={obs.finding_id}>{obs.category} · {obs.severity} · {obs.explanation}</li>)}
+                        </ul>
+                    </>
+                )}
                 <h3>修复会话</h3>
                 <p className="canvas-hint">保存检测历史和轮次预算；打开已有会话后可追加当前版本的复验记录。不会自动修改设计。</p>
                 <button type="button" disabled={!token.trim()} onClick={() => discover()}>
