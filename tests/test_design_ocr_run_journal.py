@@ -1711,6 +1711,40 @@ def test_manual_ocr_smoke_rejects_untrusted_raster_before_inference(
     assert inference_calls == []
 
 
+def test_background_mask_preview_requires_current_approved_pixels(
+    ocr_paths, product_bytes, monkeypatch
+):
+    def convert(svg, width, height):
+        image = Image.new("RGB" if b"data-page-background" in svg else "RGBA", (width, height))
+        if image.mode == "RGBA":
+            image.putpixel((100, 100), (0, 0, 0, 128))
+        stream = BytesIO()
+        image.save(stream, format="PNG")
+        return stream.getvalue(), "test-raster/1"
+
+    monkeypatch.setattr(rasterization, "_convert_svg_to_png", convert)
+    with TestClient(app) as client:
+        doc, payload = _prepare(client, product_bytes)
+        endpoint = f"/api/designs/{doc}/revisions/1/background-mask.png"
+        params = {key: payload[key] for key in ("svg_sha256", "png_sha256")}
+        assert client.get(endpoint, params=params).status_code == 401
+        forbidden = client.get(endpoint, params=params, headers=_headers(APPROVER))
+        assert forbidden.status_code == 403
+        response = client.get(endpoint, params=params, headers=_headers())
+        assert response.status_code == 200, response.text
+        assert response.headers["x-mask-sha256"] == hashlib.sha256(response.content).hexdigest()
+        assert int(response.headers["x-mask-editable-pixels"]) == 1024**2 - 25
+        assert response.headers["x-design-release-ready"] == "false"
+        with Image.open(BytesIO(response.content)) as mask:
+            assert mask.mode == "L"
+            assert mask.getpixel((100, 100)) == 0
+            assert mask.getpixel((103, 103)) == 255
+        mismatch = client.get(
+            endpoint, params={**params, "png_sha256": "0" * 64}, headers=_headers()
+        )
+        assert mismatch.status_code == 409
+
+
 def test_joint_repair_reads_both_real_journals(ocr_paths, product_bytes, monkeypatch):
     monkeypatch.setenv("POSTER_DESIGN_VLM_RUNS_ENABLED", "1")
     monkeypatch.setenv(

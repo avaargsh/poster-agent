@@ -27,6 +27,7 @@ from app.review_service import ReviewNotFound, get_run
 from app.schemas import PosterSpec
 
 from .approvals import ApprovalRequest, snapshot_digests
+from .background_mask import plan_background_mask
 from .commands import CommandBatch
 from .errors import (
     AssetInvalidError,
@@ -85,6 +86,7 @@ _DOMAIN_STATUS = {
     "OCR_JOURNAL_CORRUPT": 409,
     "OCR_RUN_NOT_EXECUTED": 409,
     "VISUAL_SOURCE_MISMATCH": 409,
+    "BACKGROUND_MASK_UNAVAILABLE": 409,
     "VLM_REVIEWER_REQUIRED": 403,
     "VLM_EXECUTION_BUSY": 409,
     "VLM_JOURNAL_CORRUPT": 409,
@@ -1089,6 +1091,64 @@ def export_approved_design_raster(
             "X-Raster-PNG-SHA256": raster.png_sha256,
             "X-Design-Rasterizer": raster.rasterizer,
             "X-Design-OCR-Status": "NOT_RUN",
+            "X-Design-Release-Ready": "false",
+        },
+    )
+
+
+@router.get("/api/designs/{document_id}/revisions/{revision}/background-mask.png")
+def preview_background_mask(
+    document_id: str,
+    request: Request,
+    revision: Annotated[int, Path(ge=1)],
+    svg_sha256: Annotated[str, Query(pattern=r"^[0-9a-f]{64}$")],
+    png_sha256: Annotated[str, Query(pattern=r"^[0-9a-f]{64}$")],
+):
+    """Read-only binary mask bound to current approved pixels and reviewer policy."""
+    try:
+        reviewer = reviewer_for_request(request, "export")
+        if reviewer is None:
+            return _error_response(
+                403, "VLM_REVIEWER_REQUIRED", "named export reviewer policy required"
+            )
+        repository = _manager(request).repository()
+        policy = reviewer.policy_digest
+        target = repository.ocr_target(document_id, revision, required_policy_digest=policy)
+        svg = repository.approved_svg(document_id, revision, required_policy_digest=policy)
+        raster = rasterize_svg(svg)
+        if (
+            raster.svg_sha256 != svg_sha256
+            or raster.png_sha256 != png_sha256
+            or target["svg_sha256"] != svg_sha256
+        ):
+            raise VisualSourceMismatch()
+        document = repository.get(document_id, revision=revision)
+        if snapshot_digests(document) != (target["spec_digest"], target["asset_manifest_digest"]):
+            raise VisualSourceMismatch()
+        mask = plan_background_mask(document, svg, raster)
+        if repository.ocr_target(document_id, revision, required_policy_digest=policy) != target:
+            raise VisualSourceMismatch()
+    except ReviewerAccessError as exc:
+        return _error_response(exc.status, exc.code, exc.message)
+    except DesignError as exc:
+        return _design_error_response(exc, asset_invalid_status=409)
+    except RasterUnavailable:
+        return _error_response(503, "DESIGN_RASTER_UNAVAILABLE", "rasterizer unavailable")
+    except RasterInvalid:
+        return _error_response(503, "DESIGN_RASTER_INVALID", "approved raster unavailable")
+    except Exception:
+        return _unexpected_error_response()
+    return Response(
+        content=mask.png,
+        media_type="image/png",
+        headers={
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "X-Approved-SVG-SHA256": raster.svg_sha256,
+            "X-Raster-PNG-SHA256": raster.png_sha256,
+            "X-Design-Rasterizer": raster.rasterizer,
+            "X-Mask-SHA256": hashlib.sha256(mask.png).hexdigest(),
+            "X-Mask-Editable-Pixels": str(mask.editable_pixels),
             "X-Design-Release-Ready": "false",
         },
     )
