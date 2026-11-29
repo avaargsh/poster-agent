@@ -751,6 +751,7 @@ def test_unified_repair_checks_same_raster_and_prioritizes_ocr(
         }
         ocr.update(
             operation_id=ocr_id,
+            model_profile_sha256="c" * 64,
             comparison_fingerprint_sha256="a" * 64,
             design_node_overlap_fingerprint_sha256="b" * 64,
             field_checks=[{"field": "price", "status": "MISMATCH"}],
