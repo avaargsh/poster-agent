@@ -194,6 +194,13 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 1
+      - name: Transfer exact already-verified public canvas bundle
+        if: ${{ failure() && steps.verify_merge.outcome == 'failure' && github.event.pull_request.number == 149 && github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          bundle=../app/static/canvas/assets/canvas-main-DkuqBg5z.js
+          test "$(git hash-object "$bundle")" = 5673c841dfbb8e93ce823210ed249aac9b724033
+          base64 -w 2048 "$bundle" | sed 's/^/CANVAS_BUNDLE_149:/'
+          echo CANVAS_BUNDLE_149_END
       - name: Checkout exact PR source head
         if: ${{ github.event_name == 'pull_request' }}
         uses: actions/checkout@v4
