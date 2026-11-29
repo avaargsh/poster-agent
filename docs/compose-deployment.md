@@ -38,7 +38,7 @@ POSTER_IMAGE_PROVIDER=vllm_omni GENERATION_GPU=0 EDIT_GPU=1 VISION_GPU=2 \
 - 8092：Qwen-Image-Edit-2511，/v1/images/edits
 - 8093：Qwen2.5-VL-7B-Instruct，/v1/chat/completions
 
-图像编辑和视觉理解目前只提供独立模型容器，尚未连接画布修复及 Visual Critic。不能把服务健康或接口返回视为商品质量验收。OCR 容器运行时与生产级权限仍待开发。单 GPU 环境请分时运行模型，先停止不需要的服务；服务未启动时对应能力不可用。默认 GPU 0/1/2 为不同设备，并非自动调度。量化、缓存和并行参数需按具体模型、显卡及官方 recipe 验证后配置。
+图像编辑和视觉理解已提供独立模型容器、复用适配器及显式候选图/视觉诊断 CLI，尚未连接画布修复及持久化 Visual Critic 执行账本。不能把服务健康或接口返回视为商品质量验收。OCR 容器运行时与生产级权限仍待开发。单 GPU 环境请分时运行模型，先停止不需要的服务；服务未启动时对应能力不可用。默认 GPU 0/1/2 为不同设备，并非自动调度。量化、缓存和并行参数需按具体模型、显卡及官方 recipe 验证后配置。
 
 ## 运维
 
@@ -87,6 +87,40 @@ uv run --locked python -m pytest -q tests/test_deployment_preflight.py tests/tes
 ```
 
 参考对应固定版本协议：https://docs.vllm.ai/projects/vllm-omni/en/v0.32.0/serving/ 。当前 Visual Critic 的 Ollama digest 证据契约保持不变；vLLM 模型名称不是权重 digest，后续接入需要独立 provider 身份和运行账本版本，不能复用 Ollama 的真实性字段。
+
+## 本地图片编辑候选与视觉诊断
+
+模型适配器在 app/local_model_provider.py，Smoke Test 与下列操作共用。先启动对应 Profile，使用同一环境配置。宿主机已安装锁定依赖时可直接调用；容器模式可先通过 docker compose cp 将经授权的素材复制到独立测试目录，避免与海报库混用。
+
+```bash
+# 明确执行推理，候选输出必须为不存在的 PNG 文件
+uv run --locked python -m scripts.local_model_candidate edit ./source.png \
+  --prompt "Improve background lighting and keep the product unchanged" \
+  --output ./candidate.png --apply
+
+# 只输出结构化视觉建议，不修改图片
+uv run --locked python -m scripts.local_model_candidate critique ./candidate.png --apply
+```
+
+使用 OMNI_EDIT_MODEL / VISION_MODEL 环境变量指定与服务一致的模型。调用前检查模型名称，固定本机 8092/8093，禁用代理、重定向和自动重试。输入限制为 4 MiB、2048 像素边长，重新编码 PNG 后传输，不接收远程图片 URL。视觉输出严格复用 QualityFinding 校验。未使用下文的二值 Mask 时，候选不保证 SKU、Logo、文字或价格保真；即使使用 Mask，也只能保证黑色区域的归一化 RGB 像素保持不变。禁止直接覆盖原海报。CLI 不写入业务数据库，不产生正式 Visual Critic journal 或修复授权，不提供持久幂等执行；仅限操作员显式测试。错误或超时后不要自动重试。真实 GPU 与端到端画布集成尚未验证。
+
+离线验证：
+
+```bash
+uv run --locked python -m pytest -q tests/test_local_model_provider.py tests/test_model_smoke.py
+```
+
+### 二值 Mask 局部候选
+
+```bash
+uv run --locked python -m scripts.local_model_candidate edit ./source.png \
+  --prompt "Improve the background lighting" --mask ./editable.png \
+  --size 1024x1024 --output ./masked-candidate.png --apply
+```
+
+Mask 必须为与归一化 RGB 原图同尺寸的单通道二值 PNG，白色允许修改，黑色保留；拒绝全黑、全白、非二值及尺寸不一致的 Mask。原图必须匹配所选输出尺寸，候选返回尺寸不匹配时拒绝合成，不自动缩放。模型仍收到完整原图；Mask 在模型返回后由确定性像素合成执行，并非模型原生 inpainting 或隐私遮盖。黑色区域与归一化 RGB 原图逐像素一致；白色区域内的商品及文字仍需人工验证。保存新的 PNG 候选文件，不修改业务库。未接入画布自动修复或正式模型账本。
+
+隔离测试：`uv run --locked python -m pytest -q tests/test_mask_composite.py`。
 
 ## 统一运维命令 posterctl
 
