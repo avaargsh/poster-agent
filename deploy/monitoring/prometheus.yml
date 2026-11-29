@@ -43,3 +43,13 @@ scrape_configs:
       - source_labels: [__name__]
         regex: 'vllm:.*|vllm_omni:.*'
         action: keep
+  - job_name: nvidia-gpu
+    metrics_path: /metrics
+    sample_limit: 10000
+    label_limit: 32
+    static_configs:
+      - targets: ['127.0.0.1:9400']
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: 'DCGM_FI_DEV_(GPU_UTIL|FB_USED|FB_FREE|GPU_TEMP|POWER_USAGE)'
+        action: keep
