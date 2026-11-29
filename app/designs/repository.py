@@ -256,6 +256,8 @@ CREATE TABLE IF NOT EXISTS design_repair_sessions (
     runs_json TEXT NOT NULL,
     FOREIGN KEY (document_id) REFERENCES designs(document_id)
 );
+CREATE INDEX IF NOT EXISTS idx_design_repair_sessions_owner
+ON design_repair_sessions (document_id, principal_id, policy_digest, session_id);
 """
 
 
