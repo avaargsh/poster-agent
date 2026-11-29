@@ -1856,3 +1856,85 @@ def test_joint_repair_reads_both_real_journals(ocr_paths, product_bytes, monkeyp
         )
         assert wrong_cursor.status_code == 422
         assert calls == ["ocr", "visual", "visual"]
+
+
+def test_masked_candidate_execution_is_durable_and_never_updates_design(
+    ocr_paths, product_bytes, monkeypatch
+):
+    from app.designs import background_candidates
+    from app.masked_repair import MaskedRepairResult
+
+    monkeypatch.setenv("POSTER_DESIGN_MASKED_REPAIR_ENABLED", "1")
+
+    def convert(svg, width, height):
+        image = Image.new("RGB" if b"data-page-background" in svg else "RGBA", (width, height))
+        if image.mode == "RGBA":
+            image.putpixel((100, 100), (0, 0, 0, 128))
+        stream = BytesIO()
+        image.save(stream, format="PNG")
+        return stream.getvalue(), "test-raster/1"
+
+    calls = []
+
+    def execute(client, model, source, mask, prompt):
+        from app.mask_composite import compose_masked_candidate, read_binary_mask
+
+        calls.append(prompt)
+        with Image.open(BytesIO(source)) as raster:
+            rgb = raster.convert("RGB")
+        binary = read_binary_mask(mask, rgb.size)
+        image = compose_masked_candidate(rgb, Image.new("RGB", rgb.size, "white"), binary)
+        return MaskedRepairResult(
+            image,
+            hashlib.sha256(source).hexdigest(),
+            hashlib.sha256(mask).hexdigest(),
+            binary.histogram()[255],
+        )
+
+    monkeypatch.setattr(rasterization, "_convert_svg_to_png", convert)
+    monkeypatch.setattr(background_candidates, "execute_masked_repair", execute)
+    with TestClient(app) as client:
+        doc, payload = _prepare(client, product_bytes)
+        root = f"/api/designs/{doc}/revisions/1"
+        params = {key: payload[key] for key in ("svg_sha256", "png_sha256")}
+        mask = client.get(root + "/background-mask.png", params=params, headers=_headers())
+        assert mask.status_code == 200, mask.text
+        command = {
+            **params,
+            "operation_id": "mask_" + uuid.uuid4().hex,
+            "mask_sha256": mask.headers["x-mask-sha256"],
+            "prompt": "Improve background lighting",
+        }
+        endpoint = root + "/background-candidates"
+        wrong = client.post(
+            endpoint, json={**command, "mask_sha256": "0" * 64}, headers=_headers()
+        )
+        assert wrong.status_code == 409
+        forbidden = client.post(endpoint, json=command, headers=_headers(APPROVER))
+        assert forbidden.status_code == 403
+        assert calls == []
+        created = client.post(endpoint, json=command, headers=_headers())
+        assert created.status_code == 201, created.text
+        result = created.json()
+        assert result["status"] == "EXECUTED"
+        assert result["release_ready"] is False
+        assert result["quality_verified"] is False
+        assert result["repair_authorized"] is False
+        replay = client.post(endpoint, json=command, headers=_headers())
+        assert replay.status_code == 200
+        assert replay.json()["replayed"] is True
+        conflict = client.post(
+            endpoint, json={**command, "prompt": "Different edit"}, headers=_headers()
+        )
+        assert conflict.status_code == 409
+        assert client.get(f"/api/designs/{doc}").json()["document"]["revision"] == 1
+        assert calls == [command["prompt"]]
+    with TestClient(app) as restarted:
+        image_url = endpoint + "/" + command["operation_id"] + "/candidate.png"
+        candidate = restarted.get(image_url, headers=_headers())
+        assert candidate.status_code == 200, candidate.text
+        assert hashlib.sha256(candidate.content).hexdigest() == result["candidate_sha256"]
+        with Image.open(BytesIO(candidate.content)) as image:
+            assert image.getpixel((100, 100)) == (0, 0, 0)
+            assert image.getpixel((500, 500)) == (255, 255, 255)
+        assert calls == [command["prompt"]]
