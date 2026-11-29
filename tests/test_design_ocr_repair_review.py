@@ -21,7 +21,9 @@ def _report(title="MATCHED", price="MATCHED", cta="MATCHED", geometry="OVERLAP_U
 
 
 def test_ocr_review_routes_mismatch_and_missing_fields_to_review():
-    result = plan_ocr_review(_report(title="MISMATCH", price="NO_OBSERVATION", cta="MISSING_IN_DESIGN"))
+    result = plan_ocr_review(
+        _report(title="MISMATCH", price="NO_OBSERVATION", cta="MISSING_IN_DESIGN")
+    )
     assert [item["action"] for item in result["tasks"]] == [
         "REVIEW_TEXT_RENDERING",
         "REVIEW_FIELD_VISIBILITY",
