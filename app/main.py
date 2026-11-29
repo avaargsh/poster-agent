@@ -8,6 +8,7 @@ import io
 import json
 import logging
 import os
+import time
 import warnings
 from contextlib import asynccontextmanager
 from ipaddress import ip_address
@@ -56,6 +57,7 @@ from .m6_review_progress_routes import router as m6_review_progress_router
 from .m6_review_sidecar_routes import router as m6_review_sidecar_router
 from .native_acceptance_routes import router as native_acceptance_router
 from .native_human_review_routes import router as native_human_review_router
+from .ops_metrics import CONTENT_TYPE, HttpMetrics
 from .review_draft_routes import router as review_draft_router
 from .review_routes import router as review_router
 from .review_service import ReviewNotFound, get_run
@@ -110,6 +112,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Poster Agent M3c", version="0.3.2", lifespan=lifespan)
+http_metrics = HttpMetrics()
 app.mount(
     "/static", StaticFiles(directory=Path(__file__).resolve().parent / "static"), name="static"
 )
@@ -219,7 +222,21 @@ async def enforce_local_only_network_boundary(request: Request, call_next):
             status_code=403,
             content={"detail": "Origin 与本机页面不一致；已拒绝跨源请求"},
         )
-    return await call_next(request)
+    if request.url.path == "/metrics":
+        return await call_next(request)
+    started = time.perf_counter()
+    status = 500
+    try:
+        response = await call_next(request)
+        status = response.status_code
+        return response
+    finally:
+        http_metrics.observe(request.method, status, time.perf_counter() - started)
+
+
+@app.get("/metrics", include_in_schema=False)
+def metrics_endpoint():
+    return Response(http_metrics.render(), headers={"Content-Type": CONTENT_TYPE})
 
 
 app.include_router(brief_router)
