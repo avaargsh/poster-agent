@@ -189,3 +189,21 @@ and current_head. It does not validate all evidence or recompute decisions;
 retrieve an individual session to revalidate the journal and decide
 whether another review can be recorded. An empty list means no visible
 sessions under the current reviewer policy. Credentials are never returned.
+
+
+## Discover existing inspection attempts
+
+GET /api/designs/{document_id}/revisions/{revision}/inspection-runs?kind=ocr
+(or kind=visual) lists the current named export reviewer's records for
+that exact document revision and reviewer policy. Use limit=1..20 (default
+10), and after=<next_cursor> for the next page, ordered by operation ID.
+The response is a metadata projection of the journal: operation ID, state,
+approval ID, SVG/PNG hashes, rasterizer, model profile hash and timestamps.
+Historical OCR rows may have a null profile hash. Nonterminal and unknown
+attempts are included so an operator can reconcile an interrupted operation.
+
+Listing never executes models and does not establish evidence validity.
+Matching approval and raster identifiers help select a pair for unified
+review; the individual journal/review endpoints still revalidate the
+source and findings. No observations, credentials, policy digests or
+authorization claims are returned in the list.

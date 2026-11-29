@@ -34,6 +34,7 @@ from .errors import (
     NotFoundError,
     StorageError,
 )
+from .inspection_discovery import InspectionKind, list_inspection_runs
 from .models import MAX_ASSET_BYTES, DesignDocument
 from .ocr_model_policy import OCRModelProfileError
 from .ocr_observations import OCRObservationRequest, assess_unattested
@@ -626,6 +627,44 @@ def get_design_visual_shadow_run(
     return JSONResponse(
         content=result, headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
     )
+
+
+@router.get("/api/designs/{document_id}/revisions/{revision}/inspection-runs")
+def discover_inspection_runs(
+    document_id: str,
+    request: Request,
+    revision: Annotated[int, Path(ge=1)],
+    kind: InspectionKind,
+    limit: Annotated[int, Query(ge=1, le=20)] = 10,
+    after: Annotated[str | None, Query(pattern=r"^(ocr|vlm)_[0-9a-f]{32}$")] = None,
+):
+    """Discover inspection records; individual review must revalidate evidence."""
+    try:
+        reviewer = reviewer_for_request(request, "export")
+        if reviewer is None:
+            return _error_response(
+                403, "VLM_REVIEWER_REQUIRED", "named export reviewer policy required"
+            )
+        prefix = "ocr_" if kind == "ocr" else "vlm_"
+        if after is not None and not after.startswith(prefix):
+            return _error_response(422, "INVALID_COMMAND", "cursor inspection kind mismatch")
+        result = list_inspection_runs(
+            _manager(request).repository(),
+            document_id,
+            revision,
+            principal=reviewer.principal_id,
+            policy=reviewer.policy_digest,
+            kind=kind,
+            limit=limit,
+            after=after,
+        )
+        return _session_response(result)
+    except ReviewerAccessError as exc:
+        return _error_response(exc.status, exc.code, exc.message)
+    except DesignError as exc:
+        return _design_error_response(exc)
+    except Exception:
+        return _unexpected_error_response()
 
 
 def _repair_session_store(document_id: str, request: Request):
