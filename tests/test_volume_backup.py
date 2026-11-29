@@ -60,3 +60,50 @@ def test_unsafe_volume_backup_is_rejected(tmp_path, settings):
         backup_volume(archive, run=run)
     assert not archive.exists()
     assert not any(args[1] == "cp" for args in calls)
+
+
+def recovery_docker(*, owner="a" * 32, state="exited", running="", mount="poster-recovery-demo"):
+    calls = []
+    _, delegate = fake_docker(state=state, running=running, volume=mount)
+
+    def run(args):
+        calls.append(args)
+        if args[1:3] == ["volume", "inspect"]:
+            return owner
+        if args[1] == "ps" and any(
+            "label=com.docker.compose.project=poster-agent-recovery" in arg for arg in args
+        ):
+            return CID
+        return delegate(args)
+
+    return calls, run
+
+
+def test_backup_stopped_recovery_project(tmp_path):
+    calls, run = recovery_docker()
+    archive = tmp_path / "backup.tar.gz"
+    result = backup_volume(archive, recovery_volume="poster-recovery-demo", run=run)
+    assert result["source_volume"] == "poster-recovery-demo"
+    with tarfile.open(archive, "r:gz") as tar:
+        assert tar.extractfile("posters.txt").read() == b"sample"
+    assert not any(args[1] == "compose" for args in calls)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [{"owner": ""}, {"state": "running"}, {"running": "other"}, {"mount": VOLUME}],
+)
+def test_recovery_backup_rejects_unsafe_state(tmp_path, options):
+    calls, run = recovery_docker(**options)
+    archive = tmp_path / "backup.tar.gz"
+    with pytest.raises(BackupError):
+        backup_volume(archive, recovery_volume="poster-recovery-demo", run=run)
+    assert not archive.exists()
+    assert not any(args[1] == "cp" for args in calls)
+
+
+def test_recovery_backup_rejects_original_volume(tmp_path):
+    calls, run = recovery_docker()
+    with pytest.raises(BackupError):
+        backup_volume(tmp_path / "backup.tar.gz", recovery_volume=VOLUME, run=run)
+    assert not calls
