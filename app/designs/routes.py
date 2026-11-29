@@ -45,6 +45,7 @@ from .rasterization import RasterFontUnavailable, RasterInvalid, RasterUnavailab
 from .rendering import render_svg
 from .repair_planner import plan_visual_repairs
 from .repair_progress import RepairProgressRequest, summarize_repair_progress
+from .repair_sessions import AppendRepairRun, CreateRepairSession, RepairSessionStore
 from .reviewer_auth import ReviewerAccessError, reviewer_for_request
 from .service import (
     DesignManager,
@@ -83,6 +84,7 @@ _DOMAIN_STATUS = {
     "OCR_JOURNAL_CORRUPT": 409,
     "OCR_RUN_NOT_EXECUTED": 409,
     "VISUAL_SOURCE_MISMATCH": 409,
+    "VLM_REVIEWER_REQUIRED": 403,
     "VLM_EXECUTION_BUSY": 409,
     "VLM_JOURNAL_CORRUPT": 409,
 }
@@ -624,6 +626,70 @@ def get_design_visual_shadow_run(
     return JSONResponse(
         content=result, headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
     )
+
+
+def _repair_session_store(document_id: str, request: Request):
+    reviewer = reviewer_for_request(request, "export")
+    if reviewer is None:
+        raise DesignError("named export reviewer policy required", code="VLM_REVIEWER_REQUIRED")
+    return RepairSessionStore(
+        _manager(request).repository(), document_id, reviewer.principal_id, reviewer.policy_digest
+    )
+
+
+def _session_response(result: dict, status: int = 200):
+    return JSONResponse(
+        content=result,
+        status_code=status,
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+    )
+
+
+@router.post("/api/designs/{document_id}/repair-sessions")
+def create_repair_session(document_id: str, payload: CreateRepairSession, request: Request):
+    try:
+        result, created = _repair_session_store(document_id, request).create(payload)
+        return _session_response(result, 201 if created else 200)
+    except ReviewerAccessError as exc:
+        return _error_response(exc.status, exc.code, exc.message)
+    except DesignError as exc:
+        return _design_error_response(exc)
+    except Exception:
+        return _unexpected_error_response()
+
+
+@router.get("/api/designs/{document_id}/repair-sessions/{session_id}")
+def read_repair_session(
+    document_id: str,
+    request: Request,
+    session_id: Annotated[str, Path(pattern=r"^repair_[0-9a-f]{32}$")],
+):
+    try:
+        return _session_response(_repair_session_store(document_id, request).get(session_id))
+    except ReviewerAccessError as exc:
+        return _error_response(exc.status, exc.code, exc.message)
+    except DesignError as exc:
+        return _design_error_response(exc)
+    except Exception:
+        return _unexpected_error_response()
+
+
+@router.post("/api/designs/{document_id}/repair-sessions/{session_id}/runs")
+def append_repair_session_run(
+    document_id: str,
+    payload: AppendRepairRun,
+    request: Request,
+    session_id: Annotated[str, Path(pattern=r"^repair_[0-9a-f]{32}$")],
+):
+    try:
+        result = _repair_session_store(document_id, request).append(session_id, payload)
+        return _session_response(result)
+    except ReviewerAccessError as exc:
+        return _error_response(exc.status, exc.code, exc.message)
+    except DesignError as exc:
+        return _design_error_response(exc)
+    except Exception:
+        return _unexpected_error_response()
 
 
 @router.post("/api/designs/{document_id}/repair-progress-preview")

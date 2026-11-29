@@ -609,6 +609,21 @@ def test_journal_repair_plan_reuses_findings_without_another_model_call(
         assert plan["repair_authorized"] is False
         assert client.get(url, headers=_headers()).json() == plan
         assert client.get(f"/api/designs/{doc}").json()["document"]["revision"] == 1
+        sessions = f"/api/designs/{doc}/repair-sessions"
+        session_id = "repair_" + uuid.uuid4().hex
+        baseline = {"revision": 1, "operation_id": payload["operation_id"]}
+        create_session = {"session_id": session_id, "baseline": baseline, "max_rounds": 1}
+        assert client.post(sessions, json=create_session).status_code == 401
+        opened = client.post(sessions, json=create_session, headers=_headers())
+        assert opened.status_code == 201, opened.text
+        assert opened.json()["version"] == 1
+        assert opened.json()["state"] == "OPEN"
+        assert opened.json()["remaining_rounds"] == 1
+        session_url = sessions + "/" + session_id
+        assert client.get(session_url, headers=_headers(APPROVER)).status_code == 403
+        assert client.post(sessions, json=create_session, headers=_headers()).status_code == 200
+        changed_budget = {**create_session, "max_rounds": 2}
+        assert client.post(sessions, json=changed_budget, headers=_headers()).status_code == 409
         created = client.post(f"/api/designs/{doc}/proposals", json=plan["proposal"])
         assert created.status_code == 201, created.text
         assert len(calls) == 1
@@ -698,6 +713,30 @@ def test_journal_repair_plan_reuses_findings_without_another_model_call(
         assert progress.json()["remaining_rounds"] == 0
         assert progress.json()["next_action"] == result["next_action"]
         assert progress.json()["repair_authorized"] is False
+        append_url = session_url + "/runs"
+        step = {
+            "expected_version": 1,
+            "run": {"revision": 2, "operation_id": verified.json()["operation_id"]},
+        }
+        assert client.get(session_url, headers=_headers()).json()["current_head"] is False
+        appended = client.post(append_url, json=step, headers=_headers())
+        assert appended.status_code == 200, appended.text
+        session = appended.json()
+        assert session["version"] == 2
+        assert session["state"] == "REVIEW_REQUIRED"
+        assert session["remaining_rounds"] == 0
+        assert session["next_action"] == result["next_action"]
+        assert session["repair_authorized"] is False
+        assert client.post(append_url, json=step, headers=_headers()).json() == session
+        assert client.post(
+            append_url, json={**step, "expected_version": 2}, headers=_headers()
+        ).status_code == 409
+        assert len(calls) == 2
+
+    with TestClient(app) as restarted:
+        read = restarted.get(session_url, headers=_headers())
+        assert read.status_code == 200, read.text
+        assert read.json() == session
         assert len(calls) == 2
 
 

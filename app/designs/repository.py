@@ -246,6 +246,16 @@ CREATE TABLE IF NOT EXISTS design_vlm_runs (
         REFERENCES design_approvals(document_id, approval_id),
     CHECK (status <> 'EXECUTED' OR findings_json IS NOT NULL)
 );
+
+CREATE TABLE IF NOT EXISTS design_repair_sessions (
+    session_id TEXT PRIMARY KEY,
+    document_id TEXT NOT NULL,
+    principal_id TEXT NOT NULL,
+    policy_digest TEXT NOT NULL,
+    max_rounds INTEGER NOT NULL CHECK (max_rounds BETWEEN 1 AND 3),
+    runs_json TEXT NOT NULL,
+    FOREIGN KEY (document_id) REFERENCES designs(document_id)
+);
 """
 
 

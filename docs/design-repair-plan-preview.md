@@ -145,3 +145,36 @@ uv run --locked python -m pytest -q tests/test_design_repair_planner.py tests/te
 
 Not implemented: autonomous application, layout optimization, mask/image
 inpainting, model-based repair and automated re-verification.
+
+
+## Persistent repair review sessions
+
+The existing design SQLite database now stores a named-reviewer-bound review
+session. Create with POST /api/designs/{document_id}/repair-sessions:
+
+```json
+{"session_id":"repair_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","baseline":{"revision":1,"operation_id":"vlm_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"max_rounds":2}
+```
+
+GET /api/designs/{document_id}/repair-sessions/{session_id} replays the
+persisted chain and its current decision. POST to the same path plus /runs
+with {"expected_version":1,"run":{"revision":2,"operation_id":"vlm_cccccccccccccccccccccccccccccccc"}}
+to record the next completed visual inspection. Each reference is re-read
+from the existing visual journal under the same document, reviewer and
+policy, and checked against the historical design snapshot. The baseline
+must be the current head; subsequent references must be consecutive and
+match the current head at append time. EXECUTING runs are rejected; UNKNOWN
+runs stop the chain for manual review.
+
+The version counts stored observations (baseline is version 1). The budget
+is immutable per session, from one to three observed revision transitions.
+Exact create retries return the latest session; exact append retries return
+the latest session without adding another observation. Conflicting retries,
+nonconsecutive revisions and attempts to extend a stopped/exhausted session
+are rejected. SQLite serializes changes in the existing write transaction.
+OPEN means another observation may be recorded; REVIEW_REQUIRED stops the
+session. current_head=false identifies a historical review that is not the
+current design. A session is not proof that a repair caused a change, nor
+a global execution quota: separate sessions can be created. No inference,
+proposal application, approval, quality verification or release is granted.
+OCR joint review remains a separate endpoint.
