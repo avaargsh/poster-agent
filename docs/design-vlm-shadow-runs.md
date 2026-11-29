@@ -99,3 +99,33 @@ uv run --locked python -m pytest -q
 Tests use a synthetic PNG and mocked local Ollama transport. They prove the integration contract and fail-closed outcomes, **not** actual model inference or predictive accuracy. A pinned local model and at least 20 independently labeled authorized SKUs remain future manual acceptance gates.
 
 Offline operator-only shadow comparison now has a separate [calibration tool and frozen CSV contract](design-vlm-shadow-calibration.md). It does not attest a real model run or replace independent human acceptance. Next: a genuinely authorized, independently adjudicated cohort followed by human-confirmed, version-bound repair proposals and independent OCR/brand-rule rechecks.
+
+
+## Optional vLLM provider (profile v2)
+
+The same visual-runs endpoint and SQLite journal now accept an explicit
+vLLM profile, without changing v1 Ollama profile fingerprints or historical
+records. For the Compose vision service:
+
+```bash
+export POSTER_DESIGN_VLM_RUNS_ENABLED=1
+export POSTER_DESIGN_VLM_MODEL_CONFIG_JSON='{"schema_version":2,"provider":"vllm","model":"Qwen/Qwen2.5-VL-7B-Instruct","deployment_digest":"sha256:<64 lowercase hex>"}'
+# Supply POSTER_DESIGN_REVIEWERS_JSON separately as documented above.
+python3 -m scripts.posterctl start --profile vision
+```
+
+Replace the placeholder with the SHA-256 of an operator-maintained
+deployment manifest that identifies the selected model revision and serving
+configuration. This is an operator declaration, not a provider-reported
+weight digest. The adapter verifies health and a uniquely listed exact model
+name before and after inference, and sends the exact approved PNG bytes
+as an inline data URL to 127.0.0.1:8093/v1/chat/completions. Only one
+completed assistant choice with finish_reason=stop and schema-valid
+findings is accepted. No remote media, redirects, proxy, retry or fallback.
+vLLM runtime records source=local_vllm and operator_deployment_digest;
+Ollama retains source=local_ollama and local_model_digest_claim.
+Both remain explicitly unattested. Provider/profile changes alter the
+fingerprint and prevent comparison as identical model context. Timing is
+client elapsed time only for vLLM; unavailable provider counters remain null.
+The deployment digest cannot detect model changes under an unchanged served
+name. Real GPU execution and calibration still require operator validation.
