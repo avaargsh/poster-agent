@@ -10,6 +10,7 @@ on:
       - compose.gpu-monitoring.yaml
       - deploy/monitoring/**
       - app/ops_metrics.py
+      - app/generation_metrics.py
       - .github/workflows/monitoring-smoke.yml
 
 permissions:
@@ -74,6 +75,59 @@ jobs:
           PY
           ss -ltn | grep -F '127.0.0.1:9090'
           if ss -ltn | grep -E '(0\.0\.0\.0|\[::\]|\*):9090'; then exit 1; fi
+      - name: Generate real local poster and verify idempotent replay metrics
+        run: |
+          docker compose exec -T poster python -m scripts.generate_demo
+          docker compose exec -T poster python - <<'PY'
+          import httpx
+          from pathlib import Path
+
+          product = Path("data/examples/sample_product.png").read_bytes()
+          with httpx.Client(base_url="http://127.0.0.1:8000", timeout=60, trust_env=False) as client:
+              data = {"title": "双十一限时优惠", "subtitle": "智能清洁 · 品质生活", "price": "199", "background_mode": "local"}
+              headers = {"Idempotency-Key": "monitoring-smoke-local"}
+              for index in range(2):
+                  response = client.post("/api/posters", data=data, headers=headers, files={"product": ("product.png", product, "image/png")})
+                  assert response.status_code == 201, response.status_code
+                  result = response.json()
+                  if index == 0:
+                      original = result
+                  else:
+                      assert result == original
+              image = client.get(original["image_url"])
+              assert image.status_code == 200 and image.content.startswith(b"\x89PNG\r\n\x1a\n")
+              metrics = client.get("/metrics").text
+              assert 'poster_generation_attempts_total{mode="local",outcome="completed"} 1' in metrics
+              assert 'poster_generation_replays_total{mode="local"} 1' in metrics
+              assert 'poster_generation_duration_seconds_count{mode="local"} 1' in metrics
+          PY
+          python - <<'PY'
+          import json
+          import time
+          import urllib.parse
+          import urllib.request
+
+          def query(expr):
+              url = "http://127.0.0.1:9090/api/v1/query?" + urllib.parse.urlencode({"query": expr})
+              with urllib.request.urlopen(url, timeout=5) as response:
+                  payload = json.load(response)
+              assert payload["status"] == "success"
+              return payload["data"]["result"]
+
+          checks = [
+              'poster_generation_attempts_total{job="poster-agent",mode="local",outcome="completed"}',
+              'poster_generation_replays_total{job="poster-agent",mode="local"}',
+              'poster_generation_duration_seconds_count{job="poster-agent",mode="local"}',
+          ]
+          for _ in range(30):
+              results = [query(expr) for expr in checks]
+              if all(len(result) == 1 and float(result[0]["value"][1]) == 1 for result in results):
+                  print("Real local generation, replay and Prometheus business metrics passed")
+                  break
+              time.sleep(2)
+          else:
+              raise AssertionError("generation metrics not scraped")
+          PY
       - name: Verify model scrape contracts using synthetic CPU endpoints
         run: |
           python - <<'PY'
@@ -216,6 +270,8 @@ jobs:
           for _ in range(40):
               try:
                   dashboard = request("/api/dashboards/uid/poster-agent-http")
+                  generation = request("/api/dashboards/uid/poster-generation")
+                  assert len(generation["dashboard"]["panels"]) == 6
                   gpu = request("/api/dashboards/uid/poster-gpu")
                   assert len(gpu["dashboard"]["panels"]) == 6
                   models = request("/api/dashboards/uid/poster-model-services")
