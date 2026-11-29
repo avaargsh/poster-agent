@@ -203,12 +203,13 @@ export async function request<T>(
     path: string,
     init: RequestInit,
     read: (response: Response) => Promise<T>,
+    timeoutMs = 20000,
 ): Promise<T> {
     const controller = new AbortController();
     const abort = () => controller.abort();
     init.signal?.addEventListener('abort', abort, { once: true });
     if (init.signal?.aborted) controller.abort();
-    const timer = window.setTimeout(abort, 20000);
+    const timer = window.setTimeout(abort, timeoutMs);
     try {
         const response = await checked(await fetch(path, { ...init, signal: controller.signal }));
         return await read(response);
