@@ -1,0 +1,65 @@
+name: Model preparation container smoke
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [ready_for_review, labeled]
+    paths:
+      - compose.model-prepare.yaml
+      - deploy/model-prepare.Dockerfile
+      - scripts/model_prepare.py
+      - scripts/model_snapshot.py
+      - .dockerignore
+      - .github/workflows/model-prepare-smoke.yml
+
+permissions:
+  contents: read
+
+jobs:
+  preparation-contract:
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' ||
+          github.event.action == 'ready_for_review' ||
+          (github.event.action == 'labeled' && github.event.label.name == 'ci:prepare') }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact source head
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Validate isolated CPU Compose contract
+        run: |
+          docker compose -f compose.model-prepare.yaml config --format json | python3 -c 'import json,sys; d=json.load(sys.stdin); s=d["services"]["model-prepare"]; assert set(d["services"])=={"model-prepare"}; assert d["volumes"]["model-cache"]["external"]; assert d["volumes"]["model-cache"]["name"]=="poster-agent_model-cache"; assert s["read_only"]; assert not s.get("privileged"); assert not s.get("deploy"); assert not s.get("gpus"); assert s["volumes"][0]["target"]=="/cache"'
+      - name: Build helper and check exact SDK version and API
+        run: |
+          docker compose -f compose.model-prepare.yaml build model-prepare
+          docker run --rm --pull=never --network=none --entrypoint python poster-model-prepare:1.24.0 -c "import inspect, huggingface_hub; assert huggingface_hub.__version__ == '1.24.0'; assert {'repo_id','revision','cache_dir','endpoint','token','max_workers'} <= set(inspect.signature(huggingface_hub.snapshot_download).parameters)"
+      - name: Create isolated synthetic cache
+        run: |
+          if docker volume ls --quiet | grep -Fxq poster-agent_model-cache; then
+            echo "Unexpected existing cache on disposable runner"
+            exit 1
+          fi
+          docker volume create --label poster.ci.cache=1 poster-agent_model-cache
+          docker run --rm --network=none --entrypoint python --mount type=volume,source=poster-agent_model-cache,target=/cache,volume-nocopy poster-model-prepare:1.24.0 -c "from pathlib import Path; p=Path('/cache/hub/models--Qwen--Qwen-Image/snapshots')/('a'*40); p.mkdir(parents=True); (p/'model_index.json').write_text('{}'); (p/'model.safetensors').write_bytes(b'synthetic')"
+      - name: Verify explicit download and capacity refusal without network
+        run: |
+          revision=$(printf 'a%.0s' {1..40})
+          if docker run --rm --network=none --read-only --mount type=volume,source=poster-agent_model-cache,target=/cache,readonly poster-model-prepare:1.24.0 Qwen/Qwen-Image "$revision" --min-free-bytes 1; then
+            echo "Missing confirmation accepted"
+            exit 1
+          fi
+          if docker run --rm --network=none --read-only --mount type=volume,source=poster-agent_model-cache,target=/cache,readonly poster-model-prepare:1.24.0 Qwen/Qwen-Image "$revision" --min-free-bytes 999999999999999999999999 --confirm-download; then
+            echo "Impossible disk floor accepted"
+            exit 1
+          fi
+          docker run --rm --network=none --read-only --entrypoint python --mount type=volume,source=poster-agent_model-cache,target=/cache,readonly poster-model-prepare:1.24.0 -m scripts.model_snapshot /cache Qwen/Qwen-Image "$revision" > "$RUNNER_TEMP/snapshot.json"
+          python3 -c 'import json,os; d=json.load(open(os.environ["RUNNER_TEMP"]+"/snapshot.json")); assert d["status"]=="SNAPSHOT_STRUCTURE_OK"; assert d["file_count"]==2; assert d["model_load_verified"] is False'
+      - name: Clean only labeled disposable cache
+        if: always()
+        run: |
+          if [ "$(docker volume inspect --format '{{index .Labels "poster.ci.cache"}}' poster-agent_model-cache 2>/dev/null || true)" = 1 ]; then
+            docker volume rm poster-agent_model-cache
+          fi
