@@ -6,10 +6,7 @@ import argparse
 import hashlib
 import json
 import os
-from io import BytesIO
 from pathlib import Path
-
-from PIL import Image
 
 from app.designs.vlm_local import _SYSTEM_PROMPT, parse_findings
 from app.local_model_provider import (
@@ -17,13 +14,13 @@ from app.local_model_provider import (
     MAX_INPUT_BYTES,
     VISION_BASE,
     ModelCallError,
-    _normalize_png,
     edit_image,
     inspect_image,
     local_client,
     verify_model,
 )
-from app.mask_composite import MAX_MASK_BYTES, compose_masked_candidate, read_binary_mask
+from app.mask_composite import MAX_MASK_BYTES
+from app.masked_repair import execute_masked_repair
 
 
 def main():
@@ -51,29 +48,28 @@ def main():
             args.output.suffix.lower() != ".png" or args.output.exists() or args.output.is_symlink()
         ):
             raise ModelCallError("output must be a new PNG file")
-        mask = None
+        mask_blob = None
         if args.command == "edit" and args.mask is not None:
             with args.mask.open("rb") as stream:
                 mask_blob = stream.read(MAX_MASK_BYTES + 1)
-            with Image.open(BytesIO(_normalize_png(source))) as normalized:
-                source_rgb = normalized.copy()
-            expected_size = tuple(map(int, args.size.split("x")))
-            if source_rgb.size != expected_size:
-                raise ModelCallError("masked edit requires source matching requested output size")
-            mask = read_binary_mask(mask_blob, source_rgb.size)
         with local_client() as client:
             if args.command == "edit":
                 model = os.getenv("OMNI_EDIT_MODEL", "Qwen/Qwen-Image-Edit-2511")
-                verify_model(client, EDIT_BASE, model)
-                image = edit_image(client, model, source, args.prompt, size=args.size)
-                if mask is not None:
-                    image = compose_masked_candidate(source_rgb, image, mask)
+                if mask_blob is not None:
+                    repair = execute_masked_repair(
+                        client, model, source, mask_blob, args.prompt, size=args.size
+                    )
+                    image = repair.image
+                else:
+                    verify_model(client, EDIT_BASE, model)
+                    image = edit_image(client, model, source, args.prompt, size=args.size)
                 # Never overwrite source, existing candidates, or library assets.
                 with args.output.open("xb") as stream:
                     image.save(stream, format="PNG")
                 result = {"candidate": str(args.output), "status": "CANDIDATE_CREATED"}
-                if mask is not None:
-                    result["mask_sha256"] = hashlib.sha256(mask_blob).hexdigest()
+                if mask_blob is not None:
+                    result["mask_sha256"] = repair.mask_sha256
+                    result["editable_pixels"] = repair.editable_pixels
                     result["outside_mask_preserved"] = True
             else:
                 model = os.getenv("VISION_MODEL", "Qwen/Qwen2.5-VL-7B-Instruct")
