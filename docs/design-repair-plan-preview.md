@@ -48,9 +48,27 @@ Neither the plan nor the second inspection proves improvement; compare
 the two sets of findings and review the visual result. The original run
 cannot authorize a repair to a later revision.
 
+## Compare before and after observations
+
+GET /api/designs/{document_id}/revisions/{revision}/visual-runs/{operation_id}/comparison
+with query parameters before_revision and before_operation_id. Both journal
+records must be visible to the same named export reviewer under the same
+policy. No inference or mutation occurs. A historical comparison does not
+reapprove the current design.
+
+The comparator requires two EXECUTED runs in increasing revision order, with
+the same document, model profile, asset manifest, SVG renderer and rasterizer
+identity, and different PNG hashes. Otherwise it reports INCOMPARABLE with a
+reason. Counts are cumulative per category at info-or-higher, minor-or-higher
+and major severity. A decrease without any increases is IMPROVED; increases
+without decreases are REGRESSED; both directions are MIXED. Equal nonempty
+counts are UNCHANGED; two empty sets are NO_FINDINGS. These labels describe
+reported observations, not verified quality, matched individual defects,
+causal repair effects or a publish decision. Human review remains required.
+
 Focused tests:
 ```sh
-uv run --locked python -m pytest -q tests/test_design_repair_planner.py tests/test_design_visual_critic.py tests/test_design_vlm_shadow_runs.py
+uv run --locked python -m pytest -q tests/test_design_repair_planner.py tests/test_design_visual_critic.py tests/test_design_vlm_shadow_runs.py tests/test_design_visual_comparison.py
 ```
 
 Not implemented: autonomous application, layout optimization, mask/image
