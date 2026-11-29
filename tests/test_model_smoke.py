@@ -1,4 +1,5 @@
 """Model smoke tests use synthetic local responses; never require GPU."""
+
 import base64
 import io
 import json
@@ -38,15 +39,19 @@ def test_explicit_inference_contract(service, port):
             assert body["messages"][0]["content"][1]["image_url"]["url"].startswith(
                 "data:image/png;base64,"
             )
-            return httpx.Response(200, json={
-                "model": "test-model",
-                "choices": [{"finish_reason": "stop", "message": {
-                    "role": "assistant", "content": "A red square"
-                }}],
-            })
-        return httpx.Response(200, json={
-            "data": [{"b64_json": base64.b64encode(png()).decode()}]
-        })
+            return httpx.Response(
+                200,
+                json={
+                    "model": "test-model",
+                    "choices": [
+                        {
+                            "finish_reason": "stop",
+                            "message": {"role": "assistant", "content": "A red square"},
+                        }
+                    ],
+                },
+            )
+        return httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(png()).decode()}]})
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         result = check_service(client, service, "test-model", infer=True)
