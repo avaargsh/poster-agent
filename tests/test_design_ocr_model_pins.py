@@ -105,3 +105,19 @@ def test_adapter_passes_only_explicit_directories_for_pinned_design_ocr(monkeypa
         assert created[0]["use_textline_orientation"] is False
     finally:
         ocr_provider._local_engine.cache_clear()
+
+@pytest.mark.parametrize("directory_count", [256, 257])
+def test_model_tree_bounds_empty_subdirectories(tmp_path, directory_count):
+    detector = tmp_path / "detector"
+    detector.mkdir()
+    (detector / "weights.bin").write_bytes(b"weights")
+    baseline_digest = model_directory_sha256(detector)
+    for index in range(directory_count):
+        (detector / f"empty-{index:03}").mkdir()
+
+    if directory_count == 256:
+        assert model_directory_sha256(detector) == baseline_digest
+    else:
+        with pytest.raises(OCRModelProfileError, match="directory count"):
+            model_directory_sha256(detector)
+
