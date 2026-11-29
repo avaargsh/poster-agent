@@ -53,9 +53,7 @@ def test_cutover_launches_only_recovery_project():
     assert calls[-1][-1] == "poster"
 
 
-@pytest.mark.parametrize(
-    "options", [{"original": "running"}, {"attached": "other"}, {"owner": ""}]
-)
+@pytest.mark.parametrize("options", [{"original": "running"}, {"attached": "other"}, {"owner": ""}])
 def test_cutover_rejects_unsafe_state(options):
     calls, run = fake_docker(**options)
     with pytest.raises(BackupError):
