@@ -580,3 +580,64 @@ def test_vlm_journal_state_requires_consistent_terminal_metadata(
         assert replay.status_code == 409, replay.text
         assert replay.json()["error"]["code"] == "VLM_JOURNAL_CORRUPT"
         assert len(calls) == 1
+
+
+def test_journal_repair_plan_reuses_findings_without_another_model_call(
+    local_vlm, product_bytes, monkeypatch
+):
+    calls = []
+    monkeypatch.setattr(visual_runs, "verify_ollama_model", lambda profile: None)
+    findings = _findings()
+    findings[0]["category"] = "text_legibility"
+    monkeypatch.setattr(
+        visual_runs, "inspect_approved_png", lambda png, profile: calls.append(1) or findings
+    )
+    with TestClient(app) as client:
+        doc, payload = _prepare(client, product_bytes)
+        url = _url(doc) + "/" + payload["operation_id"] + "/repair-plan"
+        assert client.get(url, headers=_headers()).status_code == 404
+        run = client.post(_url(doc), json=payload, headers=_headers())
+        assert run.status_code == 201, run.text
+        assert client.get(url, headers=_headers(APPROVER)).status_code == 403
+        reply = client.get(url, headers=_headers())
+        assert reply.status_code == 200, reply.text
+        plan = reply.json()
+        assert plan["source_operation_id"] == payload["operation_id"]
+        assert plan["proposal"]["expected_revision"] == 1
+        assert plan["proposal"]["operations"][0]["node_id"] == "title"
+        assert plan["repair_authorized"] is False
+        assert client.get(url, headers=_headers()).json() == plan
+        assert client.get(f"/api/designs/{doc}").json()["document"]["revision"] == 1
+        created = client.post(f"/api/designs/{doc}/proposals", json=plan["proposal"])
+        assert created.status_code == 201, created.text
+        assert len(calls) == 1
+
+        changed = client.post(
+            f"/api/designs/{doc}/commands",
+            json={
+                "command_id": "repair-plan-stale-0001",
+                "actor": "user",
+                "expected_revision": 1,
+                "operations": [{"op": "set_text", "node_id": "title", "text": "新标题"}],
+            },
+        )
+        assert changed.status_code == 200, changed.text
+        assert client.get(url, headers=_headers()).status_code == 409
+        assert len(calls) == 1
+
+
+def test_journal_repair_plan_refuses_unknown_run(local_vlm, product_bytes, monkeypatch):
+    monkeypatch.setattr(visual_runs, "verify_ollama_model", lambda profile: None)
+
+    def ambiguous(png, profile):
+        raise RuntimeError("unknown completion")
+
+    monkeypatch.setattr(visual_runs, "inspect_approved_png", ambiguous)
+    with TestClient(app) as client:
+        doc, payload = _prepare(client, product_bytes)
+        run = client.post(_url(doc), json=payload, headers=_headers())
+        assert run.json()["status"] == "UNKNOWN"
+        url = _url(doc) + "/" + payload["operation_id"] + "/repair-plan"
+        reply = client.get(url, headers=_headers())
+        assert reply.status_code == 409, reply.text
+        assert reply.json()["error"]["code"] == "VLM_RUN_NOT_EXECUTED"
