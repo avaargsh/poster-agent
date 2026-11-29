@@ -46,9 +46,7 @@ def test_preflight_rejects_mismatched_snapshot(monkeypatch):
     monkeypatch.setattr("scripts.pinned_vision.check_cache", lambda **kwargs: None)
 
     def run(args):
-        return json.dumps(
-            {"status": "SNAPSHOT_STRUCTURE_OK", "model": MODEL, "revision": "b" * 40}
-        )
+        return json.dumps({"status": "SNAPSHOT_STRUCTURE_OK", "model": MODEL, "revision": "b" * 40})
 
     with pytest.raises(PinnedVisionError, match="does not match"):
         check_pin(MODEL, REV, run=run)
