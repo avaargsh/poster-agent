@@ -20,6 +20,9 @@ def _reviews(tasks=None, proposal=None, findings=None):
     ocr = {
         **_SOURCE,
         "operation_id": "ocr_" + "a" * 32,
+        "model_profile_sha256": "e" * 64,
+        "comparison_fingerprint_sha256": "f" * 64,
+        "design_node_overlap_fingerprint_sha256": "1" * 64,
     }
     review = {
         "source_operation_id": ocr["operation_id"],
@@ -27,10 +30,12 @@ def _reviews(tasks=None, proposal=None, findings=None):
     }
     visual = {
         "source_operation_id": "vlm_" + "b" * 32,
+        "source_model_profile_sha256": "2" * 64,
+        "critic_fingerprint_sha256": "3" * 64,
         "findings": findings or [],
         "proposal": proposal,
     }
-    return ocr, review, dict(_SOURCE), visual
+    return ocr, review, {**_SOURCE, "findings": findings or [], "rasterizer": "png/1"}, visual
 
 
 def test_ocr_tasks_take_precedence_without_losing_visual_evidence():
@@ -71,3 +76,29 @@ def test_different_source_cannot_be_combined(key):
     inputs[0][key] = "different"
     with pytest.raises(ValueError, match="inspection source mismatch"):
         combine_repair_reviews(*inputs)
+
+
+def test_joint_report_retains_reviewable_evidence_and_fingerprints():
+    ocr, review, source, visual = _reviews(tasks=[{"field": "price"}])
+    source["findings"] = [
+        {"finding_id": "contrast-1", "severity": "major", "explanation": "Low contrast"}
+    ]
+    visual["findings"] = [{"finding_id": "contrast-1", "disposition": "MANUAL_REVIEW"}]
+    result = combine_repair_reviews(ocr, review, source, visual)
+    assert result["visual_observations"] == source["findings"]
+    assert result["visual_findings"] == visual["findings"]
+    assert result["evidence"]["ocr_model_profile_sha256"] == ocr["model_profile_sha256"]
+    assert result["evidence"]["ocr_comparison_fingerprint_sha256"] == (
+        ocr["comparison_fingerprint_sha256"]
+    )
+    assert result["evidence"]["ocr_layout_fingerprint_sha256"] == (
+        ocr["design_node_overlap_fingerprint_sha256"]
+    )
+    assert result["evidence"]["visual_model_profile_sha256"] == (
+        visual["source_model_profile_sha256"]
+    )
+    assert result["evidence"]["visual_critic_fingerprint_sha256"] == (
+        visual["critic_fingerprint_sha256"]
+    )
+    assert result["evidence"]["rasterizer"] == "png/1"
+    assert result["quality_verified"] is False
