@@ -1,0 +1,223 @@
+{
+  "uid": "poster-generation",
+  "title": "Poster Agent Generation",
+  "description": "POST /api/posters only. Local completion is not quality approval; cancellation or provider error is not proof of no billing. Replays excluded from attempts. Missing traffic is not success.",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "refresh": "15s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "tags": [
+    "poster-agent",
+    "generation"
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "title": "Generation attempts / minute",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "poster-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "poster-prometheus"
+          },
+          "expr": "sum by (mode) (rate(poster_generation_attempts_total{job=\"poster-agent\"}[5m])) * 60",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 2,
+      "title": "Local completion ratio",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "poster-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "poster-prometheus"
+          },
+          "expr": "(sum by (mode) (rate(poster_generation_attempts_total{job=\"poster-agent\",outcome=\"completed\"}[5m])) / sum by (mode) (rate(poster_generation_attempts_total{job=\"poster-agent\"}[5m]))) and (sum by (mode) (rate(poster_generation_attempts_total{job=\"poster-agent\"}[5m])) > 0)",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 3,
+      "title": "Non-completed attempts / minute",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "poster-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "poster-prometheus"
+          },
+          "expr": "sum by (mode,outcome) (rate(poster_generation_attempts_total{job=\"poster-agent\",outcome!=\"completed\"}[5m])) * 60",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 4,
+      "title": "Generation duration P95",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "poster-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "poster-prometheus"
+          },
+          "expr": "histogram_quantile(0.95, sum by (mode,le) (rate(poster_generation_duration_seconds_bucket{job=\"poster-agent\"}[5m])))",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 5,
+      "title": "Idempotent replays / minute",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "poster-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "poster-prometheus"
+          },
+          "expr": "sum by (mode) (rate(poster_generation_replays_total{job=\"poster-agent\"}[5m])) * 60",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 6,
+      "title": "Mean generation duration",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "poster-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "poster-prometheus"
+          },
+          "expr": "(sum by (mode) (rate(poster_generation_duration_seconds_sum{job=\"poster-agent\"}[5m])) / sum by (mode) (rate(poster_generation_duration_seconds_count{job=\"poster-agent\"}[5m]))) and (sum by (mode) (rate(poster_generation_duration_seconds_count{job=\"poster-agent\"}[5m])) > 0)",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {}
+    }
+  ]
+}
