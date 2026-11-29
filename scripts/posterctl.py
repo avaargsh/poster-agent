@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import subprocess
 import sys
 from pathlib import Path
 
+from scripts.data_backup import BackupError
 from scripts.deployment_preflight import PROFILE_SERVICES
+from scripts.volume_backup import backup_volume
+from scripts.volume_restore import restore_volume
 
 ROOT = Path(__file__).resolve().parents[1]
 ALL_PROFILES = tuple(PROFILE_SERVICES)
@@ -120,11 +124,33 @@ def execute(command, profiles, *, run=run_command, env=None, wait_timeout=1800, 
         run(args, actual_env)
 
 
+def execute_data_command(
+    command, operands, *, stopped=False, sha256=None, backup=backup_volume, restore=restore_volume
+):
+    """Delegate to existing backup/recovery implementations without changing live mounts."""
+    try:
+        if command == "backup":
+            if len(operands) != 1 or not stopped or sha256 is not None:
+                raise OpsError("backup requires ARCHIVE --stopped")
+            return backup(Path(operands[0]))
+        if command == "restore":
+            if len(operands) != 2 or not sha256 or stopped:
+                raise OpsError("restore requires ARCHIVE NEW_VOLUME --sha256 DIGEST")
+            return restore(Path(operands[0]), operands[1], sha256)
+    except (BackupError, OSError) as exc:
+        raise OpsError(str(exc)) from exc
+    raise OpsError("unsupported data command")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "command", choices=["doctor", "install", "start", "stop", "status", "smoke"]
+        "command",
+        choices=["doctor", "install", "start", "stop", "status", "smoke", "backup", "restore"],
     )
+    parser.add_argument("operands", nargs="*")
+    parser.add_argument("--stopped", action="store_true")
+    parser.add_argument("--sha256")
     parser.add_argument("--profile", action="append", choices=ALL_PROFILES, default=[])
     parser.add_argument("--wait-timeout", type=int, default=1800)
     parser.add_argument("--infer", action="store_true")
@@ -132,6 +158,19 @@ def main():
     try:
         if not sys.platform.startswith("linux"):
             raise OpsError("native Linux is required")
+        if args.command in {"backup", "restore"}:
+            if args.profile or args.infer or args.wait_timeout != 1800:
+                raise OpsError("model options are not supported for backup/restore")
+            print(
+                json.dumps(
+                    execute_data_command(
+                        args.command, args.operands, stopped=args.stopped, sha256=args.sha256
+                    )
+                )
+            )
+            return 0
+        if args.operands or args.stopped or args.sha256 is not None:
+            raise OpsError("data options are only supported for backup/restore")
         execute(
             args.command,
             args.profile,
