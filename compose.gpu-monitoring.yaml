@@ -1,0 +1,21 @@
+# Explicit GPU-only overlay; not loaded by CPU monitoring commands.
+services:
+  dcgm-exporter:
+    image: nvcr.io/nvidia/k8s/dcgm-exporter:4.6.1-4.8.4-distroless
+    restart: unless-stopped
+    environment:
+      DCGM_EXPORTER_LISTEN: ":9400"
+      DCGM_EXPORTER_COLLECTORS: /etc/dcgm-exporter/poster-counters.csv
+    ports:
+      - "127.0.0.1:9400:9400"
+    volumes:
+      - ./deploy/monitoring/dcgm-counters.csv:/etc/dcgm-exporter/poster-counters.csv:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    security_opt:
+      - no-new-privileges:true

@@ -1,0 +1,223 @@
+{
+  "uid": "poster-gpu",
+  "title": "Poster Agent GPU",
+  "description": "Optional exporter; disabled means expected down. Missing or invalid readings are not zero. GPU device metrics are not per-task attribution.",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "refresh": "15s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "tags": [
+    "poster-agent",
+    "gpu"
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "title": "Exporter scrape status",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "poster-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "poster-prometheus"
+          },
+          "expr": "up{job=\"nvidia-gpu\"}",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 2,
+      "title": "GPU utilization",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "poster-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "poster-prometheus"
+          },
+          "expr": "DCGM_FI_DEV_GPU_UTIL{job=\"nvidia-gpu\"} >= 0 and DCGM_FI_DEV_GPU_UTIL{job=\"nvidia-gpu\"} <= 100",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 3,
+      "title": "Framebuffer used (MiB)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "poster-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "poster-prometheus"
+          },
+          "expr": "DCGM_FI_DEV_FB_USED{job=\"nvidia-gpu\"} >= 0 and DCGM_FI_DEV_FB_USED{job=\"nvidia-gpu\"} < 1e9",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 4,
+      "title": "Framebuffer free (MiB)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "poster-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "poster-prometheus"
+          },
+          "expr": "DCGM_FI_DEV_FB_FREE{job=\"nvidia-gpu\"} >= 0 and DCGM_FI_DEV_FB_FREE{job=\"nvidia-gpu\"} < 1e9",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 5,
+      "title": "GPU temperature",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "poster-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "poster-prometheus"
+          },
+          "expr": "DCGM_FI_DEV_GPU_TEMP{job=\"nvidia-gpu\"} >= 0 and DCGM_FI_DEV_GPU_TEMP{job=\"nvidia-gpu\"} <= 150",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 6,
+      "title": "GPU power",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "poster-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "poster-prometheus"
+          },
+          "expr": "DCGM_FI_DEV_POWER_USAGE{job=\"nvidia-gpu\"} >= 0 and DCGM_FI_DEV_POWER_USAGE{job=\"nvidia-gpu\"} < 10000",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "watt"
+        },
+        "overrides": []
+      },
+      "options": {}
+    }
+  ]
+}

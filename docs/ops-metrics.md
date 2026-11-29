@@ -64,3 +64,18 @@ docker compose -f compose.monitoring.yaml -f compose.grafana.yaml up -d
 Prometheus 固定采集本机三个 /metrics 端点：image-generation 8091、image-edit 8092、vision 8093。每个目标最多接受 10000 个样本，每个样本最多 32 个标签，只保留 vllm: 与 vllm_omni: 命名空间中的指标。未启动的可选模型服务显示 up=0，这是预期情况；up=1 只表示指标抓取成功，不证明模型实际完成推理。Dashboard 预置三项采集状态、vision 运行/等待请求与 token 速率、Omni 端到端 P95；具体指标取决于模型、版本及启动参数，不存在的指标应显示无数据而不是零。vLLM-Omni 官方文档指出统计数据填充需要 --log-stats；当前尚未验证固定镜像及实际模型的参数兼容性，本次不修改模型启动参数。参考：https://docs.vllm.ai/projects/vllm-omni/en/latest/usage/metrics/ 和 https://docs.vllm.ai/en/latest/usage/metrics/ 。
 
 CPU CI 使用明确的合成指标 HTTP 服务验证抓取、job 隔离、过滤及停止后的 down 状态，并检查 Grafana 模型面板已配置；不运行模型、不下载权重、不证明推理吞吐或时延。实际 GPU 服务采集与指标填充需后续验证。
+
+
+## 可选 GPU 硬件监控
+
+官方 DCGM Exporter 4.6.1-4.8.4-distroless 固定候选镜像。需先确认 GPU/驱动/DCGM 兼容性及 NVIDIA Container Toolkit；本项目尚未实测该镜像的 GPU 启动。仅在可信 Linux 单用户 GPU 主机上显式启用：
+
+```bash
+nvidia-smi
+docker compose -f compose.monitoring.yaml -f compose.gpu-monitoring.yaml up -d
+curl --fail http://127.0.0.1:9400/metrics
+```
+
+如需 Grafana，沿用上文密码设置，并在同一 Compose 命令增加 `-f compose.grafana.yaml`。Exporter 只发布本机 9400 端口，使用 GPU 全设备可见性采集基础利用率、显存、温度和功耗，不启用 profiling，不挂载 Docker socket，不使用 privileged 或额外 SYS_ADMIN。若驱动或权限不兼容，先检查官方文档，不默认提升权限。Grafana GPU 面板有六项指标展示（包含抓取状态）；缺失指标不等于零，异常哨兵值被面板过滤。停用时使用相同 overlay 停止 dcgm-exporter；CPU 监控不依赖该容器，未启用时 up=0 属预期状态。
+
+官方参考：https://docs.nvidia.com/datacenter/dcgm/latest/installation/install-dcgm-exporter.html 。CPU CI 只验证 Compose 配置、合成 DCGM 采集、过滤、下线状态和 Grafana provisioning，不证明真实 GPU、驱动兼容性、实际采集或模型推理。真实 GPU 验证须单独执行。
