@@ -55,3 +55,26 @@ def test_restore_rejects_traversal(tmp_path):
         restore_backup(archive, destination)
     assert not destination.exists()
     assert not (tmp_path / "escape").exists()
+
+
+def test_restore_rejects_wrong_expected_digest(tmp_path):
+    source = tmp_path / "data"
+    source.mkdir()
+    (source / "asset").write_bytes(b"sample")
+    archive = tmp_path / "backup.tar.gz"
+    create_backup(source, archive)
+    target = tmp_path / "restored"
+    with pytest.raises(BackupError):
+        restore_backup(archive, target, expected_sha256="0" * 64)
+    assert not target.exists()
+
+
+def test_restore_accepts_expected_digest(tmp_path):
+    source = tmp_path / "data"
+    source.mkdir()
+    archive = tmp_path / "backup.tar.gz"
+    report = create_backup(source, archive)
+    target = tmp_path / "restored"
+    result = restore_backup(archive, target, expected_sha256=report["sha256"])
+    assert result["sha256"] == report["sha256"]
+    assert target.is_dir()
