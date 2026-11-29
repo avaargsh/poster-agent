@@ -37,6 +37,8 @@ uv run --locked python -m app.run_local --port 8000
 
 **实验性 Visual Critic 本地推理：** 在显式启用、配置本机 Ollama 模型和 named export reviewer 后，可对已批准的精确画布版本执行只读视觉诊断并持久化执行记录；默认禁用，失败保持 UNKNOWN，不自动修复或发布。配置与风险见 [本地 VLM Shadow 执行](docs/design-vlm-shadow-runs.md)。
 
+**实验性修复闭环（API）：** 从已执行的 VLM 检查账本读取版本绑定的修复规划，显式创建修改提案，预览并人工确认后应用到新版本；重新审批、执行新的视觉检查，再比较两个历史检查的类别及严重度计数。仅对明确的标题/副标题可读性问题提供受限字号建议，不自动修改商品、价格或 CTA；趋势不是质量验收或发布授权。见 [Repair Planner 与复验](docs/design-repair-plan-preview.md)。
+
 **MCP 修改建议：** 安装 `mcp` 可选依赖后，Codex、OpenCode 等宿主可分页查找已有设计、读取图层并提交结构化修改建议。画布侧栏提供持久设计库。用户在画布预览差异、显式应用后生成新版本，过期建议会被版本检查拒绝。配置与工具契约见 [MCP 修改建议](docs/mcp-edit-proposals.md)。
 
 **画布审核与导出** 可在画布核对并确认精确版本，下载 SVG 或使用可选渲染器下载中文 PNG。支持版本冲突、响应丢失重试和审核凭据，配置见 [画布导出](docs/canvas-export.md)。
@@ -169,7 +171,7 @@ POSTER_M6_OCR_DEVICE=cpu
 
 **M5i 已支持按导入批次筛选审核队列：** 在现有 M5h 页面选择 M5g 的 `batch_import_results.json`，浏览器仅在内存中筛选对应 SKU，不上传该文件，也不改变全量 M5e 评分样本范围。详见 [M5i 本地批次筛选](docs/m5i-batch-review-scope.md)。
 
-所有自动化质量检查仍需人工最终审核；尚未实现 VLM 修复、SKU 视觉保真验证或所有渠道原生响应式排版。
+所有自动化质量检查仍需人工最终审核；尚未实现自主 VLM 修复、SKU 视觉保真验证或所有渠道原生响应式排版。
 
 ## 常用操作
 
