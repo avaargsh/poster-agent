@@ -1,0 +1,74 @@
+name: Model cache smoke
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [ready_for_review, labeled]
+    paths:
+      - scripts/model_cache.py
+      - tests/test_model_cache.py
+      - .github/workflows/model-cache-smoke.yml
+      - Dockerfile
+      - compose.yaml
+
+permissions:
+  contents: read
+
+jobs:
+  cache-inspection:
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' ||
+          github.event.action == 'ready_for_review' ||
+          (github.event.action == 'labeled' && github.event.label.name == 'ci:cache') }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact source head
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Build CPU application image
+        run: docker compose -p poster-agent build poster
+      - name: Reject missing cache without creating it
+        run: |
+          if docker volume ls --quiet | grep -Fxq poster-agent_model-cache; then
+            echo "Unexpected pre-existing cache on disposable runner"
+            exit 1
+          fi
+          if python3 -m scripts.model_cache; then
+            echo "Missing cache unexpectedly accepted"
+            exit 1
+          fi
+          if docker volume ls --quiet | grep -Fxq poster-agent_model-cache; then
+            exit 1
+          fi
+      - name: Create disposable cache and write synthetic sentinel
+        run: |
+          docker volume create poster-agent_model-cache
+          docker run --rm --pull=never --network=none --user=0:0 --entrypoint python --mount type=volume,source=poster-agent_model-cache,target=/cache,volume-nocopy poster-agent-poster -c "from pathlib import Path; Path('/cache/sentinel').write_bytes(b'synthetic-model-cache')"
+      - name: Inspect real filesystem and verify threshold behavior
+        run: |
+          python3 -m scripts.model_cache > "$RUNNER_TEMP/cache-receipt.json"
+          python3 - "$RUNNER_TEMP/cache-receipt.json" <<'PY'
+          import json
+          import sys
+          data = json.load(open(sys.argv[1]))
+          assert data["status"] == "CACHE_INSPECTED"
+          assert data["volume"] == "poster-agent_model-cache"
+          assert 0 < data["available_bytes"] <= data["total_bytes"]
+          assert data["model_download_fit_verified"] is False
+          assert data["disk_space_reserved"] is False
+          PY
+          python3 -m scripts.model_cache --min-free-bytes 1
+          if python3 -m scripts.model_cache --min-free-bytes 999999999999999999999999; then
+            echo "Impossible disk threshold unexpectedly accepted"
+            exit 1
+          fi
+          docker run --rm --pull=never --network=none --entrypoint python --mount type=volume,source=poster-agent_model-cache,target=/cache,readonly,volume-nocopy poster-agent-poster -c "from pathlib import Path; assert sorted(p.name for p in Path('/cache').iterdir()) == ['sentinel']; assert Path('/cache/sentinel').read_bytes() == b'synthetic-model-cache'"
+      - name: Clean only disposable CI volume
+        if: always()
+        run: |
+          if docker volume ls --quiet | grep -Fxq poster-agent_model-cache; then
+            docker volume rm poster-agent_model-cache
+          fi
