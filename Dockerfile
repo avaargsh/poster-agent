@@ -1,5 +1,5 @@
 FROM ghcr.io/astral-sh/uv:0.13.10 AS uv
-FROM python:3.12-slim AS base
+FROM python:3.12-slim-bookworm AS base
 COPY --from=uv /uv /uvx /usr/local/bin/
 RUN apt-get update && apt-get install -y --no-install-recommends fonts-noto-cjk && rm -rf /var/lib/apt/lists/* && useradd --create-home --uid 10001 poster
 WORKDIR /app
