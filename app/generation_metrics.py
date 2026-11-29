@@ -54,7 +54,9 @@ class GenerationMetrics:
                 ]
             )
             for mode in MODES:
-                lines.append(f'poster_generation_replays_total{{mode="{mode}"}} {self._replays[mode]}')
+                lines.append(
+                    f'poster_generation_replays_total{{mode="{mode}"}} {self._replays[mode]}'
+                )
             lines.extend(
                 [
                     "# HELP poster_generation_duration_seconds Admitted attempt wall time.",
