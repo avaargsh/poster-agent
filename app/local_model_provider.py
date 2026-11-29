@@ -31,7 +31,9 @@ class ModelCallError(RuntimeError):
 
 
 def local_client() -> httpx.Client:
-    return httpx.Client(trust_env=False, follow_redirects=False, timeout=httpx.Timeout(300, connect=5))
+    return httpx.Client(
+        trust_env=False, follow_redirects=False, timeout=httpx.Timeout(300, connect=5)
+    )
 
 
 def _request(client, method, url, *, limit=65536, expect_json=True, **kwargs):
