@@ -21,7 +21,11 @@ class OpsError(RuntimeError):
 def run_command(args, env, *, capture=False):
     try:
         result = subprocess.run(
-            args, cwd=ROOT, env=env, check=True, text=True,
+            args,
+            cwd=ROOT,
+            env=env,
+            check=True,
+            text=True,
             stdout=subprocess.PIPE if capture else None,
             stderr=subprocess.PIPE if capture else None,
             timeout=30 if capture else None,
@@ -55,12 +59,14 @@ def execute(command, profiles, *, run=run_command, env=None, wait_timeout=1800, 
 
     actual_env = dict(os.environ if env is None else env)
     # Override inherited and .env Compose profile/project/file choices.
-    actual_env.update({
-        "COMPOSE_PROFILES": "",
-        "COMPOSE_PROJECT_NAME": "poster-agent",
-        "COMPOSE_FILE": str(ROOT / "compose.yaml"),
-        "POSTER_IMAGE_PROVIDER": "vllm_omni" if "generate" in profiles else "dashscope",
-    })
+    actual_env.update(
+        {
+            "COMPOSE_PROFILES": "",
+            "COMPOSE_PROJECT_NAME": "poster-agent",
+            "COMPOSE_FILE": str(ROOT / "compose.yaml"),
+            "POSTER_IMAGE_PROVIDER": "vllm_omni" if "generate" in profiles else "dashscope",
+        }
+    )
     prefix = compose_prefix(profiles)
     all_prefix = compose_prefix(ALL_PROFILES)
     selected = [PROFILE_SERVICES[p] for p in profiles]
@@ -83,15 +89,23 @@ def execute(command, profiles, *, run=run_command, env=None, wait_timeout=1800, 
         for status in ("running", "restarting", "paused", "removing"):
             output = run(
                 all_prefix + ["ps", "--all", "--services", "--status", status],
-                actual_env, capture=True,
+                actual_env,
+                capture=True,
             )
             active.update(output.splitlines())
         if active.intersection(PROFILE_SERVICES.values()) - set(selected):
             raise OpsError("unselected GPU service active; explicitly stop before switching")
         run(
-            prefix + [
-                "up", "-d", "--build", "--wait", "--wait-timeout", str(wait_timeout),
-                "poster", *selected,
+            prefix
+            + [
+                "up",
+                "-d",
+                "--build",
+                "--wait",
+                "--wait-timeout",
+                str(wait_timeout),
+                "poster",
+                *selected,
             ],
             actual_env,
         )
@@ -108,7 +122,9 @@ def execute(command, profiles, *, run=run_command, env=None, wait_timeout=1800, 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["doctor", "install", "start", "stop", "status", "smoke"])
+    parser.add_argument(
+        "command", choices=["doctor", "install", "start", "stop", "status", "smoke"]
+    )
     parser.add_argument("--profile", action="append", choices=ALL_PROFILES, default=[])
     parser.add_argument("--wait-timeout", type=int, default=1800)
     parser.add_argument("--infer", action="store_true")
@@ -117,7 +133,10 @@ def main():
         if not sys.platform.startswith("linux"):
             raise OpsError("native Linux is required")
         execute(
-            args.command, args.profile, wait_timeout=args.wait_timeout, infer=args.infer,
+            args.command,
+            args.profile,
+            wait_timeout=args.wait_timeout,
+            infer=args.infer,
         )
     except OpsError as exc:
         print(f"BLOCKED: {exc}", file=sys.stderr)
