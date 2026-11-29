@@ -1,4 +1,5 @@
 """Read-only Linux deployment preflight. No image pull, model load or container start."""
+
 from __future__ import annotations
 
 import argparse
@@ -56,18 +57,19 @@ def main():
         try:
             config = json.loads(run_command(prefix + ["config", "--format", "json"]))
             services = config["services"]
-            selected = {
-                PROFILE_SERVICES[p]: services[PROFILE_SERVICES[p]] for p in args.profile
-            }
+            selected = {PROFILE_SERVICES[p]: services[PROFILE_SERVICES[p]] for p in args.profile}
         except (KeyError, TypeError, ValueError) as exc:
             raise PreflightError("invalid resolved Compose services") from exc
         aliases = {}
         memory = {}
         if selected:
-            listing = run_command([
-                "nvidia-smi", "--query-gpu=index,uuid,memory.total,memory.free",
-                "--format=csv,noheader,nounits",
-            ])
+            listing = run_command(
+                [
+                    "nvidia-smi",
+                    "--query-gpu=index,uuid,memory.total,memory.free",
+                    "--format=csv,noheader,nounits",
+                ]
+            )
             for line in listing.splitlines():
                 parts = [p.strip() for p in line.split(",")]
                 if len(parts) != 4:
@@ -76,12 +78,17 @@ def main():
                 aliases.update({index: uuid, uuid: uuid})
                 memory[uuid] = {"total_mib": total, "free_mib": free}
         allocations = resolve_allocations(selected, aliases)
-        print(json.dumps({
-            "status": "PREFLIGHT_OK", "allocations": allocations,
-            "gpu_memory": {name: memory[uuid] for name, uuid in allocations.items()},
-            "container_gpu_runtime_verified": False,
-            "model_memory_fit_verified": False,
-        }))
+        print(
+            json.dumps(
+                {
+                    "status": "PREFLIGHT_OK",
+                    "allocations": allocations,
+                    "gpu_memory": {name: memory[uuid] for name, uuid in allocations.items()},
+                    "container_gpu_runtime_verified": False,
+                    "model_memory_fit_verified": False,
+                }
+            )
+        )
         return 0
     except PreflightError as exc:
         print(json.dumps({"status": "BLOCKED", "reason": str(exc)}))
