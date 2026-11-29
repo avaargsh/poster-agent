@@ -17,7 +17,7 @@ CMD ["python", "-m", "app.run_local", "--port", "8000"]
 # Optional OCR runtime. Keep default build on the lightweight app stage.
 FROM base AS ocr
 USER root
-RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libgomp1 && rm -rf /var/lib/apt/lists/*
 RUN uv sync --locked --no-dev --extra ocr && uv pip install --python .venv/bin/python paddlepaddle==3.2.0 --index-url https://www.paddlepaddle.org.cn/packages/stable/cpu/
 ENV HOME=/home/poster OMP_NUM_THREADS=2
 USER poster
