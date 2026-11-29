@@ -111,6 +111,24 @@ turned into an edit command, and no proposal is generated. Empty tasks mean
 review and stop, not verified quality. Use the existing explicit edit and
 reapproval workflow for operator-confirmed changes.
 
+## Unified OCR and visual repair review
+
+GET /api/designs/{document_id}/revisions/{revision}/visual-runs/{operation_id}/unified-repair
+with query parameter ocr_operation_id. Both records must be completed,
+accessible to the same named export reviewer and bound to the same current
+approval, spec, asset manifest, renderer, SVG and PNG hashes. Each existing
+reader revalidates its own rasterizer and source. No model is invoked.
+
+The response contains OCR tasks, visual findings, both operation IDs and a
+next_action. REVIEW_OCR_FIRST suppresses the visual proposal whenever any
+OCR review task remains. Otherwise REVIEW_VISUAL_PROPOSAL exposes the existing
+version-bound draft when one exists; MANUAL_REVIEW covers other visual
+findings; REVIEW_AND_STOP means no reported tasks/findings, not quality
+acceptance. All responses require human review. This is a read-only
+orchestration preview, not a persistent session or enforced policy on other
+proposal endpoints. Explicit proposal creation, application and reinspection
+remain separate.
+
 Focused tests:
 ```sh
 uv run --locked python -m pytest -q tests/test_design_repair_planner.py tests/test_design_visual_critic.py tests/test_design_vlm_shadow_runs.py tests/test_design_visual_comparison.py tests/test_design_repair_progress.py tests/test_design_ocr_repair_review.py tests/test_design_ocr_run_journal.py
