@@ -17,7 +17,20 @@ docker compose -f compose.yaml -f compose.vision-pinned.yaml --profile vision \
 
 Run each command only after the preceding one succeeds. Preflight validates the full SHA and the exact snapshot in the existing read-only cache; it does not prove weights or tokenizer completeness. The overlay pins both revisions, retains the same API model identifier, clears HF_TOKEN and sets HF_HUB_OFFLINE=1. This blocks Hugging Face Hub HTTP access in compatible libraries; it is not OS-level network isolation. The service still uses host networking. Preload the required images first; no image pull is allowed by the example start command. The app uses its normal local background or explicitly configured cloud provider, not an offline guarantee for all features.
 
-This opt-in direct Compose command is not integrated into posterctl start or model_switch. Those commands use the base Compose file and do not preserve the pin. Stop before changing mode, and repeat the preflight before starting pinned vision. No automatic fallback, no actual model loading or runtime identity attestation in CPU CI. Omni image generation/editing configuration is unchanged; do not assume revision flags have equivalent diffusion semantics.
+The preferred operator workflow now uses an explicit exported POSTER_VISION_REVISION with posterctl:
+
+```bash
+export VISION_MODEL=Qwen/Qwen2.5-VL-7B-Instruct
+export POSTER_VISION_REVISION="$MODEL_REVISION"
+export VISION_GPU=0
+python3 -m scripts.posterctl install --profile vision
+python3 -m scripts.posterctl doctor --profile vision
+python3 -m scripts.posterctl start --profile vision
+# Alternative after all active work is finished:
+python3 -m scripts.model_switch vision --gpu 0 --min-free-mib 16000 --confirm-stopped-work
+```
+
+The free-memory value is an example only. Run each command only after the preceding command succeeds; explicit install can pull/build images but does not download model weights. With vision selected and the shell pin set, doctor/start validate the exact model snapshot and use the pinned Compose overlay. Start uses --no-build and --pull never. An invalid or empty exported pin is rejected rather than silently falling back. A pin in a .env file alone does not opt in: export it in the shell. When switching to a non-vision profile, the vision pin has no effect; switching back with the same exported pin selects the same revision. Stop/status remain available with a malformed pin. To intentionally return to unpinned serving, stop the services, then unset POSTER_VISION_REVISION. The model switch confirmation is an operator declaration, not automatic workload draining. Stop before changing mode, and repeat the preflight before starting pinned vision. No automatic fallback, no actual model loading or runtime identity attestation in CPU CI. Omni image generation/editing configuration is unchanged; do not assume revision flags have equivalent diffusion semantics.
 
 ```bash
 uv run --locked python -m pytest -q tests/test_pinned_vision.py
