@@ -39,9 +39,7 @@ def backup_volume(archive: Path, *, run=docker) -> dict:
             if info["State"]["Status"] != "exited":
                 raise BackupError("stop poster before exporting the data volume")
             mounts = [mount for mount in info["Mounts"] if mount["Destination"] == "/app/data"]
-            if len(mounts) != 1 or (
-                mounts[0]["Type"] != "volume" or mounts[0]["Name"] != VOLUME
-            ):
+            if len(mounts) != 1 or (mounts[0]["Type"] != "volume" or mounts[0]["Name"] != VOLUME):
                 raise BackupError("unexpected Compose data volume")
         except (KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
             raise BackupError("invalid container inspection result") from exc

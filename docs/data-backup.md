@@ -25,3 +25,7 @@ python3 -m scripts.volume_backup ./poster-backup.tar.gz --stopped
 ```
 
 固定使用本仓库的 poster-agent Compose 项目，要求已存在且处于 exited 状态的 poster 容器、标准 poster-agent_poster-data 命名卷和没有其他运行中的卷使用者。通过 docker cp 导出到私有临时目录，再复用离线归档与 SHA-256 逻辑。导出前后检查容器状态；不自动停止服务、不覆盖已有归档、不删除卷。仅适用于可信 Linux 本机 Docker；操作期间禁止并发启动容器或外部数据写入，状态检查并不是跨进程锁。需要足够的临时磁盘空间。实际 Docker 卷导出仍需集成验证；本轮只增加模拟 Docker 测试，恢复到新卷仍由操作员负责。
+
+### Docker 备份集成测试
+
+新增 [Volume backup smoke](../.github/workflows/volume-backup-smoke.yml) 工作流，在独立 GitHub-hosted Linux runner 使用合成文件和真实 SQLite 测试库，验证运行中容器拒绝备份、停机命名卷导出、摘要校验、恢复至新目录、SQLite 完整性及数据查询、原应用重启后原始数据仍存在。只使用 default 镜像，不需要 GPU、不下载 OCR 模型。工作流仅在明确 Ready for review、ci:backup 标签或手动触发时运行；清理卷仅用于一次性 CI 环境。通过之前不宣称实际卷导出已验证，且该检查不包含恢复到新 Docker 命名卷。

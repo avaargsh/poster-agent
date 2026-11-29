@@ -25,9 +25,7 @@ def fake_docker(*, state="exited", running="", volume=VOLUME):
                 [
                     {
                         "State": {"Status": state},
-                        "Mounts": [
-                            {"Type": "volume", "Name": volume, "Destination": "/app/data"}
-                        ],
+                        "Mounts": [{"Type": "volume", "Name": volume, "Destination": "/app/data"}],
                     }
                 ]
             )
