@@ -112,9 +112,7 @@ class RepairSessionStore:
                     if chain.runs[0] != payload.baseline or chain.max_rounds != payload.max_rounds:
                         raise IdempotencyConflictError()
                     return self._report(db, payload.session_id, chain), False
-                chain = RepairProgressRequest(
-                    runs=[payload.baseline], max_rounds=payload.max_rounds
-                )
+                chain = RepairProgressRequest(runs=[payload.baseline], max_rounds=payload.max_rounds)
                 report = self._report(db, payload.session_id, chain)
                 if not report["current_head"]:
                     raise RevisionConflictError()
