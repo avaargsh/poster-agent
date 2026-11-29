@@ -23,8 +23,9 @@ https://www.paddleocr.ai/v3.3.0/en/version3.x/pipeline_usage/OCR.html
    selected detection model and recognition model. Disable outbound access at
    the OS/container/firewall boundary. This application does **not** firewall
    the third-party OCR runtime.
-2. Place the two models under **separate canonical absolute directories**.
-   Avoid symlinks, hard-linked writable weights, network mounts, and any
+2. Place the two models under **separate, non-nested canonical absolute directories**.
+   The application refuses overlapping roots (including aliases of the same path)
+   before hashing, consistent with the OS isolation observer. Avoid symlinks, hard-linked writable weights, network mounts, and any
    untrusted process with write access. Keep model files immutable while a
    service is running.
 3. Derive full-tree SHA-256 digests after provisioning:
