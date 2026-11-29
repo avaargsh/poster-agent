@@ -1,0 +1,39 @@
+# Repair Planner preview (v1)
+
+POST /api/designs/{document_id}/revisions/{revision}/repair-plan-preview
+with the same JSON body and export reviewer scope as the
+[Visual Critic preview](design-visual-critic-shadow.md). Obtain the SVG and PNG
+hashes from the current approved raster first.
+
+The server reuses approved source verification and rasterization, then maps
+normalized finding rectangles to visible foreground document node boxes.
+This is approximate geometry, not pixel attribution. A minor or major
+text_legibility finding with REVIEW_STYLE and exactly one intersecting,
+unlocked, unrotated title/subtitle node may draft a 10% font size increase
+(capped at 256). Other findings, missing regions, ambiguous intersections,
+and protected nodes require manual review. Findings cannot directly specify
+edit commands. Multiple findings for one node yield one operation.
+
+The response includes document ID, revision, critic fingerprint, per-finding
+candidate node IDs and dispositions, and either a null proposal or an
+EditProposalRequest with the exact expected revision. This endpoint does not
+persist a proposal, apply edits, contact a model, run OCR or certify quality.
+The generated font size is a heuristic, not a guarantee of fit or improved
+legibility. Preview and visually inspect the resulting layout.
+
+To continue, explicitly POST the returned proposal object to the existing
+/api/designs/{document_id}/proposals endpoint, then use the existing canvas
+preview and explicit apply workflow described in
+[MCP edit proposals](mcp-edit-proposals.md). A changed revision invalidates the
+proposal. Reapproval and OCR/visual checks after application are separate
+operations. Price, original price, CTA, product and logo are never modified
+by this planner. The response always requires human review and never grants
+repair authority, quality verification, model attestation or release readiness.
+
+Focused tests:
+```sh
+uv run --locked python -m pytest -q tests/test_design_repair_planner.py tests/test_design_visual_critic.py
+```
+
+Not implemented: journal-to-plan automation, layout optimization, mask/image
+inpainting, model-based repair and automated re-verification.
