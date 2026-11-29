@@ -106,6 +106,7 @@ def test_adapter_passes_only_explicit_directories_for_pinned_design_ocr(monkeypa
     finally:
         ocr_provider._local_engine.cache_clear()
 
+
 @pytest.mark.parametrize("directory_count", [256, 257])
 def test_model_tree_bounds_empty_subdirectories(tmp_path, directory_count):
     detector = tmp_path / "detector"
@@ -120,4 +121,3 @@ def test_model_tree_bounds_empty_subdirectories(tmp_path, directory_count):
     else:
         with pytest.raises(OCRModelProfileError, match="directory count"):
             model_directory_sha256(detector)
-
