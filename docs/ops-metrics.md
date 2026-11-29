@@ -92,3 +92,10 @@ curl --fail http://127.0.0.1:9400/metrics
 本地 completed 不等于 OCR/品牌审核通过或运营采纳；provider_error/cancelled 也不能证明外部模型未执行、未计费或已退款。进程崩溃前未完成的尝试可能无法计数，重启归零；不能替代持久化执行账本。仅覆盖 M1 海报创建路由，不含 Canvas、批任务或其他入口。
 
 PromQL：完成比例 `sum(rate(poster_generation_attempts_total{outcome="completed"}[5m])) / sum(rate(poster_generation_attempts_total[5m]))`；P95 `histogram_quantile(0.95,sum by(mode,le)(rate(poster_generation_duration_seconds_bucket[5m])))`。没有流量时比例无定义。新增测试使用本地合成替身，不调用付费模型。
+
+
+### Generation Dashboard
+
+Grafana 自动配置 `poster-generation` 面板，分别显示生成尝试速率、本地完成比例、未完成结果分类、P95 耗时、幂等重放速率和平均耗时。按 local/ai 模式区分。无流量时完成比例与平均耗时无定义，不填充为成功或零延迟。
+
+扩展 Monitoring smoke 工作流，通过真实 CPU 应用使用合成 SKU 和本地背景完成一次海报生成，随后以同一幂等键重放；检查 PNG、执行结果、Prometheus 采集值与 Dashboard provisioning。该测试不调用 AI 模型，不代表 OCR、品牌或业务审核通过。真实集成结果以工作流为准。
