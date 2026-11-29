@@ -6,14 +6,14 @@ _SEVERITIES = ("info", "minor", "major")
 _SOURCE_FIELDS = (
     "document_id",
     "model_profile_sha256",
-    "asset_manifest_digest",
+    "asset_content_sha256",
     "renderer_version",
     "rasterizer",
 )
 
 
 def compare_visual_runs(before: dict, after: dict) -> dict:
-    """Consume validated journal results; never call a model or mutate a design.
+    """Consume journal results enriched with verified snapshot asset identities.
 
     Cumulative severity counts avoid treating a major-to-minor downgrade as a
     new independent defect. Category counts are not finding-level matches.
