@@ -652,6 +652,18 @@ def test_journal_repair_plan_reuses_findings_without_another_model_call(
         assert verified.status_code == 201, verified.text
         assert verified.json()["revision"] == 2
         assert verified.json()["quality_verified"] is False
+        comparison_url = (
+            f"/api/designs/{doc}/revisions/2/visual-runs/"
+            f"{verified.json()['operation_id']}/comparison"
+        )
+        params = {"before_revision": 1, "before_operation_id": payload["operation_id"]}
+        assert client.get(comparison_url, params=params).status_code == 401
+        comparison = client.get(comparison_url, params=params, headers=_headers())
+        assert comparison.status_code == 200, comparison.text
+        # Both mock renders deliberately return identical pixels.
+        assert comparison.json()["trend"] == "INCOMPARABLE"
+        assert comparison.json()["reason"] == "SAME_RASTER"
+        assert comparison.json()["quality_verified"] is False
         assert len(calls) == 2
 
 
