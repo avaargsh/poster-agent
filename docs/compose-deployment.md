@@ -57,3 +57,33 @@ docker compose --profile generate --profile edit --profile vision down
 - https://docs.vllm.ai/projects/vllm-omni/en/stable/serving/image_edit_api/
 - https://docs.vllm.ai/projects/recipes/en/stable/Qwen/Qwen-Image.html
 - https://docs.vllm.ai/projects/recipes/en/stable/Qwen/Qwen2.5-VL.html
+
+## 预检与模型 Smoke Test
+
+在仓库根目录执行，不需要启动容器或下载模型：
+
+```bash
+python3 -m scripts.deployment_preflight
+python3 -m scripts.deployment_preflight --profile generate
+python3 -m scripts.deployment_preflight --profile generate --profile edit --profile vision
+```
+
+预检读取 Docker 服务、解析实际 Compose 环境、查询 GPU index/UUID 和显存，拒绝缺失设备及选中 Profile 的 GPU 冲突（包括 index 与 UUID 指向同一设备）。它不检查其他进程的 GPU 租约，也不证明 NVIDIA Container Toolkit 可用、镜像兼容或模型能装入显存。启动时须使用与预检完全相同的环境变量及 Profile；不要同时运行分时部署的旧模型容器。
+
+启动后（使用同一 Compose 配置）：
+
+```bash
+docker compose exec -T poster python -m scripts.model_smoke generate
+docker compose exec -T poster python -m scripts.model_smoke generate --infer
+docker compose exec -T poster python -m scripts.model_smoke edit vision --infer
+```
+
+默认仅访问本地 /health 和 /v1/models，确认模型名称唯一匹配。显式 --infer 才调用文生图、multipart 图像编辑或多模态 Chat Completions；输入均为程序合成样本，不上传客户素材。输出为逐服务 JSON，非零退出表示检查失败；不自动重试、不写入海报库、不声明模型真实性或业务质量。图像结果只接受经过现有字节、像素和格式校验的 Base64 数据，不下载响应中的 URL。Vision 检查响应协议，不评估语义正确性。
+
+离线测试：
+
+```bash
+uv run --locked python -m pytest -q tests/test_deployment_preflight.py tests/test_model_smoke.py tests/test_omni_image_provider.py
+```
+
+参考对应固定版本协议：https://docs.vllm.ai/projects/vllm-omni/en/v0.32.0/serving/ 。当前 Visual Critic 的 Ollama digest 证据契约保持不变；vLLM 模型名称不是权重 digest，后续接入需要独立 provider 身份和运行账本版本，不能复用 Ollama 的真实性字段。
