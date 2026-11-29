@@ -122,6 +122,7 @@ def test_switch_requires_explicit_confirmation(monkeypatch):
         model_switch.main()
     assert exc.value.code == 2
 
+
 def test_switch_carries_vision_revision_through_doctor_and_start():
     calls, read, execute = fake_runtime(
         readings=["0, GPU-abc, 24000, 1000", "0, GPU-abc, 24000, 16000"]
