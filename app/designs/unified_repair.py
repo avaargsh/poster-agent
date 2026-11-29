@@ -9,7 +9,6 @@ _SOURCE_KEYS = (
     "renderer_version",
     "svg_sha256",
     "png_sha256",
-    "rasterizer",
 )
 
 
