@@ -288,3 +288,84 @@ def test_chat_findings_require_assistant_role(monkeypatch, role_value):
     _install_httpx_transport(monkeypatch, lambda request: httpx.Response(200, json=payload))
     with pytest.raises(local.VLMProviderUnavailable):
         local.inspect_approved_png(b"synthetic-png", _profile())
+
+
+def test_vllm_profile_keeps_provider_identity_and_checks_complete_response(monkeypatch):
+    profile = local.load_vlm_profile(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "provider": "vllm",
+                "model": "Qwen/Qwen2.5-VL-7B-Instruct",
+                "deployment_digest": DIGEST,
+            }
+        )
+    )
+    assert profile.provider == "vllm"
+    assert profile.fingerprint != _profile().fingerprint
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        assert request.url.host == "127.0.0.1"
+        assert request.url.port == 8093
+        if request.url.path == "/health":
+            return httpx.Response(200)
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": profile.model}]})
+        assert request.url.path == "/v1/chat/completions"
+        body = json.loads(request.content)
+        assert body["model"] == profile.model
+        assert body["stream"] is False
+        assert body["max_tokens"] == 512
+        data_url = body["messages"][1]["content"][1]["image_url"]["url"]
+        assert base64.b64decode(data_url.split(",", 1)[1]) == b"synthetic-png"
+        return httpx.Response(
+            200,
+            json={
+                "model": profile.model,
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": '{"findings":[]}'},
+                    }
+                ],
+            },
+        )
+
+    _install_httpx_transport(monkeypatch, handler)
+    local.verify_vllm_model(profile)
+    result = local.inspect_approved_png(b"synthetic-png", profile)
+    assert result.findings == []
+    assert len(requests) == 3
+    assert result.metrics.provider_total_duration_ns is None
+
+
+def test_vllm_truncated_response_does_not_become_empty_findings(monkeypatch):
+    profile = local.load_vlm_profile(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "provider": "vllm",
+                "model": "Qwen/Qwen2.5-VL-7B-Instruct",
+                "deployment_digest": DIGEST,
+            }
+        )
+    )
+    _install_httpx_transport(
+        monkeypatch,
+        lambda request: httpx.Response(
+            200,
+            json={
+                "model": profile.model,
+                "choices": [
+                    {
+                        "finish_reason": "length",
+                        "message": {"role": "assistant", "content": '{"findings":[]}'},
+                    }
+                ],
+            },
+        ),
+    )
+    with pytest.raises(local.VLMProviderUnavailable):
+        local.inspect_approved_png(b"synthetic-png", profile)
