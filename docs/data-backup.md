@@ -16,3 +16,12 @@ python3 -m scripts.data_backup restore ./poster-backup.tar.gz ./recovered-data
 恢复后仍须核对 SQLite 完整性、应用版本及素材引用，再由操作员将数据导入新卷并设置 UID 10001 的访问权限。此工具不负责在线一致性快照、增量备份、自动卷迁移或覆盖现有生产数据。
 
 离线测试：`uv run --locked python -m pytest -q tests/test_data_backup.py`。
+
+## Compose 数据卷自动导出
+
+```bash
+python3 -m scripts.posterctl stop
+python3 -m scripts.volume_backup ./poster-backup.tar.gz --stopped
+```
+
+固定使用本仓库的 poster-agent Compose 项目，要求已存在且处于 exited 状态的 poster 容器、标准 poster-agent_poster-data 命名卷和没有其他运行中的卷使用者。通过 docker cp 导出到私有临时目录，再复用离线归档与 SHA-256 逻辑。导出前后检查容器状态；不自动停止服务、不覆盖已有归档、不删除卷。仅适用于可信 Linux 本机 Docker；操作期间禁止并发启动容器或外部数据写入，状态检查并不是跨进程锁。需要足够的临时磁盘空间。实际 Docker 卷导出仍需集成验证；本轮只增加模拟 Docker 测试，恢复到新卷仍由操作员负责。
