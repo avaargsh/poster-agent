@@ -42,9 +42,7 @@ def test_mask_and_candidate_dimensions_must_match_without_resizing():
     with pytest.raises(MaskError):
         read_binary_mask(_png(mask), (3, 4))
     with pytest.raises(MaskError):
-        compose_masked_candidate(
-            Image.new("RGB", (4, 3)), Image.new("RGB", (3, 4)), mask
-        )
+        compose_masked_candidate(Image.new("RGB", (4, 3)), Image.new("RGB", (3, 4)), mask)
 
 
 def test_non_mask_modes_and_invalid_files_are_rejected():

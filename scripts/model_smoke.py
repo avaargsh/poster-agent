@@ -50,7 +50,11 @@ def check_service(client, service, model, *, infer=False):
     if infer:
         if service == "vision":
             inspect_image(
-                client, model, _sample_png(), "Describe the dominant color of this image.", max_tokens=64,
+                client,
+                model,
+                _sample_png(),
+                "Describe the dominant color of this image.",
+                max_tokens=64,
             )
         else:
             if service == "edit":
@@ -82,7 +86,9 @@ def check_service(client, service, model, *, infer=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("services", nargs="+", choices=list(SERVICES))
-    parser.add_argument("--infer", action="store_true", help="explicitly run one synthetic inference")
+    parser.add_argument(
+        "--infer", action="store_true", help="explicitly run one synthetic inference"
+    )
     args = parser.parse_args()
     failed = False
     with httpx.Client(
