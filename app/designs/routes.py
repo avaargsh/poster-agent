@@ -43,6 +43,7 @@ from .proposals import EditProposalRequest
 from .rasterization import RasterFontUnavailable, RasterInvalid, RasterUnavailable, rasterize_svg
 from .rendering import render_svg
 from .repair_planner import plan_visual_repairs
+from .repair_progress import RepairProgressRequest, summarize_repair_progress
 from .reviewer_auth import ReviewerAccessError, reviewer_for_request
 from .service import (
     DesignManager,
@@ -620,6 +621,54 @@ def get_design_visual_shadow_run(
         return _unexpected_error_response()
     return JSONResponse(
         content=result, headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+    )
+
+
+@router.post("/api/designs/{document_id}/repair-progress-preview")
+def preview_repair_progress(document_id: str, payload: RepairProgressRequest, request: Request):
+    """Read a bounded, consecutive chain of visual runs; never execute edits."""
+    try:
+        reviewer = reviewer_for_request(request, "export")
+        if reviewer is None:
+            return _error_response(
+                403, "VLM_REVIEWER_REQUIRED", "named export reviewer policy required"
+            )
+        repository = _manager(request).repository()
+        journal = VisualRunJournal(repository)
+        runs = []
+        assets = []
+        for item in payload.runs:
+            run = journal.get(
+                document_id,
+                item.revision,
+                item.operation_id,
+                principal=reviewer.principal_id,
+                policy=reviewer.policy_digest,
+            )
+            if run is None:
+                raise NotFoundError()
+            snapshot = repository.get(document_id, revision=item.revision)
+            if snapshot_digests(snapshot)[1] != run["asset_manifest_digest"]:
+                raise VisualSourceMismatch()
+            runs.append(run)
+            assets.append(
+                sorted(
+                    (ref.model_dump(mode="json") for ref in snapshot.asset_refs),
+                    key=lambda ref: ref["asset_id"],
+                )
+            )
+        if repository.get(document_id).revision != payload.runs[-1].revision:
+            raise VisualSourceMismatch()
+        result = summarize_repair_progress(runs, assets, max_rounds=payload.max_rounds)
+    except ReviewerAccessError as exc:
+        return _error_response(exc.status, exc.code, exc.message)
+    except DesignError as exc:
+        return _design_error_response(exc)
+    except Exception:
+        return _unexpected_error_response()
+    return JSONResponse(
+        content=result,
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
     )
 
 

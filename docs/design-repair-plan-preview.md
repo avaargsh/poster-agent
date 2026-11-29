@@ -73,9 +73,28 @@ are empty, REVIEW_NEXT_PROPOSAL for an improved result with remaining
 findings, or MANUAL_REVIEW otherwise. It does not apply edits or invoke models,
 and is not a persistent iteration budget or automatic workflow state machine.
 
+## Bounded review progress
+
+POST /api/designs/{document_id}/repair-progress-preview with the same named
+export reviewer authorization and an explicit sequence of one to four
+visual-run references, each with revision and operation_id. Set max_rounds
+to 1–3 (default 3). Revisions must be consecutive, operation IDs unique, and
+the last revision must be the current head. The server verifies each
+journal record and historical asset manifest before comparing adjacent
+observations.
+
+The response includes observed_rounds, remaining_rounds, comparisons and
+next_action. REVIEW_FIRST_PROPOSAL and REVIEW_NEXT_PROPOSAL are suggestions
+only. REVIEW_AND_STOP requests human review before ending the cycle;
+MANUAL_REVIEW stops the suggested sequence on ambiguity, regression,
+unchanged observations, a prior review boundary or exhausted round budget.
+This is a preview of the supplied history, not a persisted workflow or
+enforced global budget. A caller can supply a different valid baseline;
+the server neither applies repairs nor launches inference automatically.
+
 Focused tests:
 ```sh
-uv run --locked python -m pytest -q tests/test_design_repair_planner.py tests/test_design_visual_critic.py tests/test_design_vlm_shadow_runs.py tests/test_design_visual_comparison.py
+uv run --locked python -m pytest -q tests/test_design_repair_planner.py tests/test_design_visual_critic.py tests/test_design_vlm_shadow_runs.py tests/test_design_visual_comparison.py tests/test_design_repair_progress.py
 ```
 
 Not implemented: autonomous application, layout optimization, mask/image

@@ -682,6 +682,22 @@ def test_journal_repair_plan_reuses_findings_without_another_model_call(
             assert result["next_action"] == "MANUAL_REVIEW"
         assert result["quality_verified"] is False
         assert result["repair_authorized"] is False
+        progress = client.post(
+            f"/api/designs/{doc}/repair-progress-preview",
+            json={
+                "runs": [
+                    {"revision": 1, "operation_id": payload["operation_id"]},
+                    {"revision": 2, "operation_id": verified.json()["operation_id"]},
+                ],
+                "max_rounds": 1,
+            },
+            headers=_headers(),
+        )
+        assert progress.status_code == 200, progress.text
+        assert progress.json()["observed_rounds"] == 1
+        assert progress.json()["remaining_rounds"] == 0
+        assert progress.json()["next_action"] == result["next_action"]
+        assert progress.json()["repair_authorized"] is False
         assert len(calls) == 2
 
 
