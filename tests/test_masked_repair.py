@@ -58,3 +58,34 @@ def test_invalid_mask_blocks_all_model_requests():
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         with pytest.raises(ValueError):
             execute_masked_repair(client, "model", source, b"invalid", "Change background")
+
+
+def test_output_size_mismatch_blocks_model_requests():
+    source, mask = inputs()
+
+    def handler(request):
+        pytest.fail("invalid geometry must not reach the service")
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(ValueError):
+            execute_masked_repair(
+                client, "model", source, mask, "Change background", size="1024x1024"
+            )
+
+
+def test_model_candidate_wrong_geometry_is_rejected():
+    source, mask = inputs()
+    candidate = png(Image.new("RGB", (256, 256), "blue"))
+
+    def handler(request):
+        if request.url.path == "/health":
+            return httpx.Response(200)
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "model"}]})
+        return httpx.Response(
+            200, json={"data": [{"b64_json": base64.b64encode(candidate).decode()}]}
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(ValueError):
+            execute_masked_repair(client, "model", source, mask, "Change background")
