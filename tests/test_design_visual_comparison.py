@@ -15,7 +15,7 @@ def _run(base_revision, findings, **changes):
         "asset_manifest_digest": "b" * 64,
         "renderer_version": "svg/1",
         "rasterizer": "png/1",
-        "png_sha256": str(revision) * 64,
+        "png_sha256": str(base_revision) * 64,
         "findings": findings,
     }
     result.update(changes)
@@ -39,9 +39,7 @@ def test_fewer_major_findings_without_new_categories_is_improved():
 
 
 def test_new_defect_category_is_mixed_not_improved():
-    report = _compare(
-        _run(1, [_finding()]), _run(2, [_finding(category="contrast", severity="minor")])
-    )
+    report = _compare(_run(1, [_finding()]), _run(2, [_finding(category="contrast", severity="minor")]))
     assert report["trend"] == "MIXED"
 
 
