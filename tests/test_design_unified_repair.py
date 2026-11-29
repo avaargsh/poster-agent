@@ -87,18 +87,12 @@ def test_joint_report_retains_reviewable_evidence_and_fingerprints():
     result = combine_repair_reviews(ocr, review, source, visual)
     assert result["visual_observations"] == source["findings"]
     assert result["visual_findings"] == visual["findings"]
-    assert result["evidence"]["ocr_model_profile_sha256"] == ocr["model_profile_sha256"]
-    assert result["evidence"]["ocr_comparison_fingerprint_sha256"] == (
-        ocr["comparison_fingerprint_sha256"]
-    )
-    assert result["evidence"]["ocr_layout_fingerprint_sha256"] == (
-        ocr["design_node_overlap_fingerprint_sha256"]
-    )
-    assert result["evidence"]["visual_model_profile_sha256"] == (
-        visual["source_model_profile_sha256"]
-    )
-    assert result["evidence"]["visual_critic_fingerprint_sha256"] == (
-        visual["critic_fingerprint_sha256"]
-    )
-    assert result["evidence"]["rasterizer"] == "png/1"
+    assert result["evidence"] == {
+        "ocr_model_profile_sha256": ocr["model_profile_sha256"],
+        "ocr_comparison_fingerprint_sha256": ocr["comparison_fingerprint_sha256"],
+        "ocr_layout_fingerprint_sha256": ocr["design_node_overlap_fingerprint_sha256"],
+        "visual_model_profile_sha256": visual["source_model_profile_sha256"],
+        "visual_critic_fingerprint_sha256": visual["critic_fingerprint_sha256"],
+        "rasterizer": "png/1",
+    }
     assert result["quality_verified"] is False
