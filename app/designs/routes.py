@@ -681,10 +681,7 @@ def get_journaled_visual_repair_plan(
         if document.revision != revision:
             raise VisualSourceMismatch()
         result = plan_visual_repairs(document, observations, checked["critic_fingerprint_sha256"])
-        if (
-            repository.ocr_target(document_id, revision, required_policy_digest=policy)
-            != target
-        ):
+        if repository.ocr_target(document_id, revision, required_policy_digest=policy) != target:
             raise VisualSourceMismatch()
         result["source_operation_id"] = operation_id
         result["source_model_profile_sha256"] = run["model_profile_sha256"]
