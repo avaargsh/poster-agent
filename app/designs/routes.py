@@ -1016,9 +1016,7 @@ def get_design_ocr_run_comparison(
     return _read_design_ocr_artifact(document_id, request, revision, operation_id)
 
 
-@router.get(
-    "/api/designs/{document_id}/revisions/{revision}/ocr-runs/{operation_id}/repair-review"
-)
+@router.get("/api/designs/{document_id}/revisions/{revision}/ocr-runs/{operation_id}/repair-review")
 def get_design_ocr_repair_review(
     document_id: str,
     request: Request,
@@ -1026,7 +1024,9 @@ def get_design_ocr_repair_review(
     operation_id: Annotated[str, Path(pattern=r"^ocr_[0-9a-f]{32}$")],
 ):
     """Convert current, revalidated OCR observations into manual review tasks."""
-    return _read_design_ocr_artifact(document_id, request, revision, operation_id, repair_review=True)
+    return _read_design_ocr_artifact(
+        document_id, request, revision, operation_id, repair_review=True
+    )
 
 
 @router.get(

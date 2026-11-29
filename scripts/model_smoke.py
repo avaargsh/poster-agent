@@ -3,6 +3,7 @@
 Readiness is not inference, and a response is not a quality or provenance claim.
 No cloud fallback, redirects, environment proxy, automatic retry or user media.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -66,20 +67,32 @@ def check_service(client, service, model, *, infer=False):
     _request(client, "GET", base + "/health", expect_json=False)
     listing = _request(client, "GET", base + "/v1/models")
     rows = listing.get("data")
-    if not isinstance(rows, list) or sum(
-        isinstance(row, dict) and row.get("id") == model for row in rows
-    ) != 1:
+    if (
+        not isinstance(rows, list)
+        or sum(isinstance(row, dict) and row.get("id") == model for row in rows) != 1
+    ):
         raise SmokeError("expected model not uniquely listed")
     result = {"service": service, "model": model, "status": "READY"}
     if infer:
         if service == "vision":
             encoded = base64.b64encode(_sample_png()).decode("ascii")
             payload = {
-                "model": model, "max_tokens": 64, "temperature": 0, "stream": False,
-                "messages": [{"role": "user", "content": [
-                    {"type": "text", "text": "Describe the dominant color of this image."},
-                    {"type": "image_url", "image_url": {"url": "data:image/png;base64," + encoded}},
-                ]}],
+                "model": model,
+                "max_tokens": 64,
+                "temperature": 0,
+                "stream": False,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": "Describe the dominant color of this image."},
+                            {
+                                "type": "image_url",
+                                "image_url": {"url": "data:image/png;base64," + encoded},
+                            },
+                        ],
+                    }
+                ],
             }
             reply = _request(client, "POST", base + "/v1/chat/completions", json=payload)
             choices = reply.get("choices")
@@ -88,28 +101,38 @@ def check_service(client, service, model, *, infer=False):
             choice = choices[0]
             message = choice.get("message") if isinstance(choice, dict) else None
             if (
-                not isinstance(message, dict) or message.get("role") != "assistant"
-                or not isinstance(message.get("content"), str) or not message["content"].strip()
+                not isinstance(message, dict)
+                or message.get("role") != "assistant"
+                or not isinstance(message.get("content"), str)
+                or not message["content"].strip()
                 or choice.get("finish_reason") != "stop"
             ):
                 raise SmokeError("incomplete vision response")
         else:
             payload = {
-                "model": model, "prompt": "Create a simple blue gradient background, no text.",
-                "size": "512x512", "n": 1, "response_format": "b64_json",
+                "model": model,
+                "prompt": "Create a simple blue gradient background, no text.",
+                "size": "512x512",
+                "n": 1,
+                "response_format": "b64_json",
             }
             if service == "edit":
                 payload["prompt"] = "Change the red square to blue."
                 reply = _request(
-                    client, "POST", base + "/v1/images/edits",
+                    client,
+                    "POST",
+                    base + "/v1/images/edits",
                     limit=MAX_IMAGE_RESPONSE_BYTES,
                     data={k: str(v) for k, v in payload.items()},
                     files={"image": ("sample.png", _sample_png(), "image/png")},
                 )
             else:
                 reply = _request(
-                    client, "POST", base + "/v1/images/generations",
-                    limit=MAX_IMAGE_RESPONSE_BYTES, json=payload,
+                    client,
+                    "POST",
+                    base + "/v1/images/generations",
+                    limit=MAX_IMAGE_RESPONSE_BYTES,
+                    json=payload,
                 )
             items = reply.get("data")
             if not isinstance(items, list) or len(items) != 1 or not isinstance(items[0], dict):
@@ -129,7 +152,9 @@ def check_service(client, service, model, *, infer=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("services", nargs="+", choices=list(SERVICES))
-    parser.add_argument("--infer", action="store_true", help="explicitly run one synthetic inference")
+    parser.add_argument(
+        "--infer", action="store_true", help="explicitly run one synthetic inference"
+    )
     args = parser.parse_args()
     failed = False
     with httpx.Client(
