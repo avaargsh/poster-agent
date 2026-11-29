@@ -60,9 +60,7 @@ def create_backup(source: Path, archive: Path) -> dict:
             temporary.unlink(missing_ok=True)
 
 
-def restore_backup(
-    archive: Path, destination: Path, *, expected_sha256: str | None = None
-) -> dict:
+def restore_backup(archive: Path, destination: Path, *, expected_sha256: str | None = None) -> dict:
     """Restore regular files into a NEW directory, never into live application data."""
     if destination.exists() or destination.is_symlink():
         raise BackupError("restore destination must not exist")
