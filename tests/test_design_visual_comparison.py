@@ -39,7 +39,9 @@ def test_fewer_major_findings_without_new_categories_is_improved():
 
 
 def test_new_defect_category_is_mixed_not_improved():
-    report = _compare(_run(1, [_finding()]), _run(2, [_finding(category="contrast", severity="minor")]))
+    report = _compare(
+        _run(1, [_finding()]), _run(2, [_finding(category="contrast", severity="minor")])
+    )
     assert report["trend"] == "MIXED"
 
 
