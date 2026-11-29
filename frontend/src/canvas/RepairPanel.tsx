@@ -8,6 +8,8 @@ import type { RepairSession, SessionSummary } from './repairSessions';
 import { ocrPattern, readUnifiedReview } from './unifiedReview';
 import { listInspections, matchingOcrRuns } from './inspectionDiscovery';
 import type { InspectionKind, InspectionRun } from './inspectionDiscovery';
+import { prepareInspection, submitInspection, readInspection } from './inspectionExecution';
+import type { PreparedInspection } from './inspectionExecution';
 
 type Plan = Awaited<ReturnType<typeof readRepairPlan>>;
 
@@ -38,6 +40,8 @@ export function RepairPanel({
     const [cursor, setCursor] = useState<string | null>(null);
     const [listed, setListed] = useState(false);
     const [maxRounds, setMaxRounds] = useState(3);
+    const [pendingInspection, setPendingInspection] = useState<PreparedInspection | null>(null);
+    const [inspectionStatus, setInspectionStatus] = useState('');
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
     const controller = useRef<AbortController | null>(null);
@@ -81,6 +85,43 @@ export function RepairPanel({
         setPlan(null);
         setJoint(null);
         setError('');
+    }
+
+    function recordInspection(prepared: PreparedInspection, status: string) {
+        setInspectionStatus(status);
+        if (status !== 'EXECUTING') {
+            setPendingInspection(null);
+            if (status === 'EXECUTED') {
+                if (prepared.kind === 'visual') selectVisual(prepared.operation_id);
+                else selectOcr(prepared.operation_id);
+            }
+        }
+    }
+
+    function executeInspection(kind: InspectionKind) {
+        if (pendingInspection) return;
+        setPlan(null);
+        setJoint(null);
+        setInspectionStatus('');
+        void perform(async (signal) => {
+            const id = (kind === 'ocr' ? 'ocr_' : 'vlm_') + crypto.randomUUID().replaceAll('-', '');
+            const prepared = await prepareInspection(scope, kind, id, token, request, signal);
+            if (signal.aborted) return;
+            setPendingInspection(prepared);
+            setInspectionStatus('SUBMITTED');
+            const receipt = await submitInspection(prepared, token,
+                (path, init, read) => request(path, init, read, 180000), signal);
+            if (!signal.aborted) recordInspection(prepared, receipt.status);
+        });
+    }
+
+    function reconcileInspection() {
+        if (!pendingInspection) return;
+        const prepared = pendingInspection;
+        void perform(async (signal) => {
+            const receipt = await readInspection(prepared, token, request, signal);
+            if (!signal.aborted) recordInspection(prepared, receipt.status);
+        });
     }
 
     function discoverInspections() {
@@ -194,7 +235,7 @@ export function RepairPanel({
                 <h2>视觉修复</h2>
                 <button type="button" disabled={busy} onClick={onClose}>返回属性</button>
             </div>
-            <p className="canvas-hint">当前版本 {design.revision}。查询并选择已有检测记录，读取受限修复建议；不重新调用模型，不自动应用或发布。</p>
+            <p className="canvas-hint">当前版本 {design.revision}。可执行已审批版本的本地检测，或查询已有检测记录；不会自动修改或发布海报。</p>
             <p className="canvas-hint">可选填入同版本 OCR 检查记录，优先人工核对文字、价格和 CTA；仅允许保存受限字号建议。</p>
             {error && <p role="alert" className="canvas-field-error">{error}</p>}
             <fieldset disabled={busy || disabled}>
@@ -215,7 +256,7 @@ export function RepairPanel({
                 <label className="canvas-field">
                     导出审核凭据
                     <input type="password" autoComplete="off" value={token}
-                        aria-label="视觉修复审核凭据" onChange={(event) => {
+                        aria-label="视觉修复审核凭据" disabled={!!pendingInspection} onChange={(event) => {
                             setToken(event.target.value);
                             setOperationId('');
                             setOcrId('');
@@ -234,6 +275,25 @@ export function RepairPanel({
                             setError('');
                         }} />
                 </label>
+                <h3>执行当前版本检测</h3>
+                <p className="canvas-hint">需要当前版本已审批，且本地模型已启用。执行只记录检测证据，不代表质量通过。</p>
+                <button type="button" disabled={!token.trim() || !!pendingInspection}
+                    onClick={() => executeInspection('ocr')}>执行 OCR 检测</button>
+                <button type="button" disabled={!token.trim() || !!pendingInspection}
+                    onClick={() => executeInspection('visual')}>执行 VLM 检测</button>
+                {inspectionStatus && <p className="canvas-hint" role="status">检测状态：{inspectionStatus}</p>}
+                {pendingInspection && (
+                    <>
+                        <p className="canvas-hint">操作 ID：{pendingInspection.operation_id}。请求中断时只查询此记录，不自动重新执行。</p>
+                        <button type="button" disabled={!token.trim()} onClick={reconcileInspection}>核对原检测状态</button>
+                        <button type="button" onClick={() => {
+                            if (window.confirm('结束本地跟踪不会取消服务端执行。请先核对检测历史，避免重复调用模型。确认结束跟踪？')) {
+                                setPendingInspection(null);
+                                setInspectionStatus('TRACKING_ENDED');
+                            }
+                        }}>结束本地跟踪</button>
+                    </>
+                )}
                 <button type="button" disabled={!token.trim()} onClick={discoverInspections}>查询当前版本检测记录</button>
                 {inspectionsListed && (
                     <>
