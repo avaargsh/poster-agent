@@ -7,6 +7,13 @@
 | 内容 | 文档 | 适用范围 |
 | --- | --- | --- |
 | 平台与配置入口 | [根 README](../README.md) | 当前运行、限制、模块、下一步 |
+| DesignDocument 已审批栅格 | [design-approved-raster.md](design-approved-raster.md) | 精确审批版本、SVG/PNG 哈希与渲染边界 |
+| DesignDocument 本地 OCR 模型固定 | [design-ocr-offline-model-pins.md](design-ocr-offline-model-pins.md) | 预装检测/识别权重、模型指纹，不自动下载 |
+| DesignDocument OCR 操作账本 | [design-ocr-operation-journal.md](design-ocr-operation-journal.md) | 显式操作、幂等与 UNKNOWN 恢复 |
+| DesignDocument 真实 OCR smoke（#57） | [design-ocr-manual-smoke.md](design-ocr-manual-smoke.md) | 隔离服务、真实执行、证据回放与负向验证 |
+| OCR 运行环境清单 | [design-ocr-runtime-manifest.md](design-ocr-runtime-manifest.md) | 环境、模型、字体与渲染器版本的本地测量 |
+| OCR Linux 隔离观察 | [design-ocr-os-isolation.md](design-ocr-os-isolation.md) | 进程、网络命名空间与只读模型挂载的本地观察 |
+| OCR 来源漂移验证 | [design-ocr-source-drift-probe.md](design-ocr-source-drift-probe.md) | 已审批来源变化的负向验证，不自动重复推理 |
 | Visual Critic 只读预览（实验性） | [design-visual-critic-shadow.md](design-visual-critic-shadow.md) | 已审批图像哈希绑定、视觉缺陷结构化提示，绝不授权修复或发布 |
 | 本地 VLM Shadow 执行（实验性） | [design-vlm-shadow-runs.md](design-vlm-shadow-runs.md) | 显式 Ollama 推理、模型摘要锁定、SQLite 操作记录与 UNKNOWN 恢复；不自动修复 |
 | VLM 质量标注对照（只读） | [design-vlm-shadow-calibration.md](design-vlm-shadow-calibration.md) | 冻结 SKU 人工标签对照、逐类 TP/FP/FN/TN、UNKNOWN 不计负例、完整分母 |
@@ -41,7 +48,8 @@
 ## 证据边界
 
 - **模拟测试**：pytest、手工编写的 OCR 文本样本及程序渲染的 PNG。不能宣称为真实客户准确率。
-- **真实模型执行**：Linux CPU PaddleOCR 3.3.0 已完成单图 7 行/7 框的推理验证（[Actions run](https://github.com/musuntana/poster-agent/actions/runs/39586650764)）。20 图真实 OCR 需要手动触发；Mac M1 的本地成功状态未核实。
+- **历史真实模型执行（旧版海报链路）**：Linux CPU PaddleOCR 3.3.0 已完成单张程序海报 7 行/7 框推理（[Actions run](https://github.com/musuntana/poster-agent/actions/runs/39586650764)）。根 README 另记录本机 macOS arm64 对 20 个 SKU、40 张导出图的 293 行识别结果；这是操作员侧记录，不是独立运行证明或已完成的质量验收。
+- **DesignDocument 新链路**：上述旧版结果不能用于关闭 [#57](https://github.com/avaargsh/poster-agent/issues/57) 或 [#14](https://github.com/avaargsh/poster-agent/issues/14)。按 [手动 smoke 指南](design-ocr-manual-smoke.md) 准备隔离服务、环境清单与固定模型，执行一次显式 OCR，保留精确版本的账本、证据包及独立渠道保存的预期摘要，完成来源漂移与过期版本负向验证。UNKNOWN 不得盲目重试。真实执行、OS 隔离观察及独立人工校准仍待完成；20 个授权 SKU 的人工评测属于 #14，不由合成 smoke 代替。
 - **人工数据**：已实现界面与 CSV 评分器，但没有独立审计的真实业务标注集。不要把合成集分数冒充产品准确率。
 - **安全**：仍为单机、无鉴权版本；不得部署公开互联网。真实 Qwen API 需要自己的 Key，并可能产生费用。
 
