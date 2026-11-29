@@ -75,3 +75,17 @@ def test_escape_link_rejected(cache):
     (snapshot / "outside").symlink_to(root / "outside")
     with pytest.raises(ManifestError):
         build_manifest(root, MODEL, REV)
+
+
+def test_hash_matches_weight_content(cache):
+    import hashlib
+
+    root, _, _ = cache
+    manifest = build_manifest(root, MODEL, REV)
+    assert manifest["files"][0]["sha256"] == hashlib.sha256(b"weights").hexdigest()
+
+
+def test_malformed_baseline_rejected(cache):
+    root, _, _ = cache
+    with pytest.raises(ManifestError, match="identity"):
+        verify_manifest(root, MODEL, REV, [])
