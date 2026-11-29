@@ -140,7 +140,9 @@ def model_directory_sha256(directory: Path) -> str:
                     if total_bytes > _MAX_TOTAL_BYTES or len(entries) >= _MAX_ENTRIES:
                         raise OCRModelProfileError("model directory exceeds verification limits")
                     digest = _hash_regular_file(file_path, expected=metadata)
-                    entries.append((file_path.relative_to(path).as_posix(), metadata.st_size, digest))
+                    entries.append(
+                        (file_path.relative_to(path).as_posix(), metadata.st_size, digest)
+                    )
         if not entries:
             raise OCRModelProfileError("model directory is empty")
 
