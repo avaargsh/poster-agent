@@ -31,6 +31,7 @@ import { ExportPanel } from './ExportPanel';
 import { HistoryPanel } from './HistoryPanel';
 import type { HistoryView } from './history';
 import { AgentPanel } from './AgentPanel';
+import { RepairPanel } from './RepairPanel';
 
 interface Session {
     design: Design;
@@ -98,7 +99,7 @@ export function CanvasApp() {
     const [recent, setRecent] = useState(recentDesigns);
     const [openId, setOpenId] = useState('');
     const [storageNotice, setStorageNotice] = useState('');
-    const [panel, setPanel] = useState<'inspector' | 'proposals' | 'export' | 'history' | 'agent'>(
+    const [panel, setPanel] = useState<'inspector' | 'proposals' | 'export' | 'history' | 'agent' | 'repair'>(
         () => (new URL(location.href).searchParams.has('proposal') ? 'proposals' : 'inspector'),
     );
     const [proposalView, setProposalView] = useState<ProposalView | null>(null);
@@ -406,6 +407,17 @@ export function CanvasApp() {
                     </button>
                     <button
                         type="button"
+                        disabled={!design || writeDisabled || hasDraft}
+                        onClick={() => {
+                            setPanel((current) => (current === 'repair' ? 'inspector' : 'repair'));
+                            setProposalView(null);
+                            setHistoryView(null);
+                        }}
+                    >
+                        视觉修复
+                    </button>
+                    <button
+                        type="button"
                         disabled={!design || Boolean(busy)}
                         onClick={() => {
                             setPanel((current) =>
@@ -454,7 +466,8 @@ export function CanvasApp() {
                             writeDisabled ||
                             Boolean(proposalView) ||
                             panel === 'export' ||
-                            panel === 'history'
+                            panel === 'history' ||
+                            panel === 'repair'
                         }
                         onClick={() => void submit([{ op: 'undo' }])}
                     >
@@ -469,7 +482,8 @@ export function CanvasApp() {
                             writeDisabled ||
                             Boolean(proposalView) ||
                             panel === 'export' ||
-                            panel === 'history'
+                            panel === 'history' ||
+                            panel === 'repair'
                         }
                         onClick={() => void submit([{ op: 'redo' }])}
                     >
@@ -674,7 +688,7 @@ export function CanvasApp() {
                         selected={selected}
                         busy={Boolean(busy)}
                         readOnly={Boolean(
-                            proposalView || failedEdit || panel === 'export' || panel === 'history',
+                            proposalView || failedEdit || panel === 'export' || panel === 'history' || panel === 'repair',
                         )}
                         onSelect={setSelected}
                         onEdit={submit}
@@ -688,7 +702,21 @@ export function CanvasApp() {
                         <p>上传图片，填写标题和活动价，即可创建可编辑的海报。</p>
                     </section>
                 )}
-                {design && panel === 'agent' ? (
+                {design && panel === 'repair' ? (
+                    <RepairPanel
+                        key={`${design.document_id}:${design.revision}`}
+                        design={design}
+                        disabled={writeDisabled || hasDraft}
+                        onClose={() => setPanel('inspector')}
+                        onProposal={(id) => {
+                            const url = new URL(location.href);
+                            url.searchParams.set('proposal', id);
+                            history.replaceState(null, '', url);
+                            setProposalView(null);
+                            setPanel('proposals');
+                        }}
+                    />
+                ) : design && panel === 'agent' ? (
                     <AgentPanel
                         key={design.document_id}
                         design={design}
