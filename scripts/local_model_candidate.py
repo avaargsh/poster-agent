@@ -48,9 +48,7 @@ def main():
         if not 0 < len(source) <= MAX_INPUT_BYTES:
             raise ModelCallError("input image exceeds limit or is empty")
         if args.command == "edit" and (
-            args.output.suffix.lower() != ".png"
-            or args.output.exists()
-            or args.output.is_symlink()
+            args.output.suffix.lower() != ".png" or args.output.exists() or args.output.is_symlink()
         ):
             raise ModelCallError("output must be a new PNG file")
         mask = None
