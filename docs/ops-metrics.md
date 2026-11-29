@@ -27,3 +27,17 @@ scrape_configs:
 在本机或 Linux host-network 的可信监控进程运行。不要通过公开端口暴露应用。Prometheus/Grafana 容器及模型指标独立后续接入。
 
 测试：`uv run --locked python -m pytest -q tests/test_ops_metrics.py`。
+
+
+## 可选独立监控项目
+
+```bash
+python3 -m scripts.posterctl start
+docker compose -f compose.monitoring.yaml up -d
+# http://127.0.0.1:9090
+docker compose -f compose.monitoring.yaml stop
+```
+
+固定 Prometheus v3.16.0（官方发布：https://github.com/prometheus/prometheus/releases/tag/v3.16.0），配置只读挂载；独立 TSDB 卷、7 天及 2 GB 保留策略（不是磁盘硬配额）。仅绑定 Linux 回环地址，不开启管理或生命周期 API。与应用项目分离，监控启停不改变业务容器、模型服务或备份逻辑。监控数据不属于业务数据卷。需要本机可信环境；不支持外部访问或公网暴露。
+
+PromQL 示例：`sum(rate(poster_http_requests_total[5m]))`；`histogram_quantile(0.95,sum by(le)(rate(poster_http_request_duration_seconds_bucket[5m])))`。集成工作流验证实际镜像启动、promtool 配置检查、应用 scrape、Counter/Histogram 查询及监听地址；尚待执行确认。未接入 Grafana、模型服务或 GPU 指标。
