@@ -54,3 +54,9 @@ def snapshot_digests(document: DesignDocument) -> tuple[str, str]:
         }
     )
     return spec_digest, manifest_digest
+
+
+def asset_content_sha256(document: DesignDocument) -> str:
+    """Compare asset references across revisions without weakening approval digests."""
+    assets = [asset.model_dump(mode="json") for asset in document.asset_refs]
+    return _sha256(sorted(assets, key=lambda item: item["asset_id"]))
