@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 
+from app.candidate_recheck import recheck_candidate
 from app.designs.vlm_local import _SYSTEM_PROMPT, parse_findings
 from app.local_model_provider import (
     EDIT_BASE,
@@ -34,16 +35,28 @@ def main():
     edit.add_argument("--size", choices=["512x512", "1024x1024"], default="1024x1024")
     critique = commands.add_parser("critique")
     critique.add_argument("source", type=Path)
+    recheck = commands.add_parser("recheck", help="offline pixel comparison; no inference")
+    recheck.add_argument("source", type=Path)
+    recheck.add_argument("--candidate", type=Path, required=True)
+    recheck.add_argument("--mask", type=Path, required=True)
     for command in (edit, critique):
         command.add_argument("--apply", action="store_true", help="explicitly run local inference")
     args = parser.parse_args()
-    if not args.apply:
+    if args.command != "recheck" and not args.apply:
         parser.error("explicit --apply is required to run inference")
     try:
         with args.source.open("rb") as stream:
             source = stream.read(MAX_INPUT_BYTES + 1)
         if not 0 < len(source) <= MAX_INPUT_BYTES:
             raise ModelCallError("input image exceeds limit or is empty")
+        if args.command == "recheck":
+            with args.candidate.open("rb") as stream:
+                candidate = stream.read(MAX_INPUT_BYTES + 1)
+            with args.mask.open("rb") as stream:
+                mask_blob = stream.read(MAX_MASK_BYTES + 1)
+            result = recheck_candidate(source, candidate, mask_blob)
+            print(json.dumps(result, ensure_ascii=False))
+            return int(result["status"] != "MASK_PRESERVED")
         if args.command == "edit" and (
             args.output.suffix.lower() != ".png" or args.output.exists() or args.output.is_symlink()
         ):
