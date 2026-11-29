@@ -22,7 +22,13 @@ class MaskedRepairResult:
 
 
 def execute_masked_repair(
-    client: httpx.Client, model: str, source: bytes, mask_blob: bytes, prompt: str
+    client: httpx.Client,
+    model: str,
+    source: bytes,
+    mask_blob: bytes,
+    prompt: str,
+    *,
+    size: str | None = None,
 ) -> MaskedRepairResult:
     """Validate geometry before I/O, then return a new protected RGB candidate.
 
@@ -35,9 +41,11 @@ def execute_masked_repair(
     if source_rgb.size not in {(512, 512), (1024, 1024)}:
         raise MaskError("masked repair requires a supported square source size")
     mask = read_binary_mask(mask_blob, source_rgb.size)
-    size = f"{source_rgb.width}x{source_rgb.height}"
+    actual_size = f"{source_rgb.width}x{source_rgb.height}"
+    if size is not None and size != actual_size:
+        raise MaskError("masked repair source does not match requested output size")
     verify_model(client, EDIT_BASE, model)
-    candidate = edit_image(client, model, source, prompt, size=size)
+    candidate = edit_image(client, model, source, prompt, size=actual_size)
     image = compose_masked_candidate(source_rgb, candidate, mask)
     return MaskedRepairResult(
         image=image,
