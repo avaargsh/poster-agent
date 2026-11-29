@@ -1,0 +1,81 @@
+name: Volume backup smoke
+
+# Use only disposable GitHub-hosted runners and synthetic application data.
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [ready_for_review, labeled]
+    paths:
+      - scripts/volume_backup.py
+      - scripts/data_backup.py
+      - scripts/sqlite_verify.py
+      - .github/workflows/volume-backup-smoke.yml
+
+permissions:
+  contents: read
+
+jobs:
+  backup-roundtrip:
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' ||
+          github.event.action == 'ready_for_review' ||
+          (github.event.action == 'labeled' && github.event.label.name == 'ci:backup') }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    env:
+      COMPOSE_PROJECT_NAME: poster-agent
+      POSTER_BUILD_TARGET: default
+      POSTER_IMAGE_PROVIDER: dashscope
+    steps:
+      - name: Checkout exact source head
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Start CPU application with fresh synthetic volume
+        run: |
+          docker compose config --quiet
+          docker compose up -d --build --wait --wait-timeout 180 poster
+          docker compose exec -T poster python -c "import sqlite3; from pathlib import Path; Path('/app/data/backup-smoke.txt').write_text('synthetic'); db=sqlite3.connect('/app/data/backup-smoke.sqlite3'); db.execute('CREATE TABLE smoke (value TEXT)'); db.execute('INSERT INTO smoke VALUES (?)', ('synthetic',)); db.commit(); db.close()"
+      - name: Reject backup while application is running
+        run: |
+          if python -m scripts.volume_backup "$RUNNER_TEMP/live.tar.gz" --stopped; then
+            echo "Unexpected live-volume backup success"
+            exit 1
+          fi
+          test ! -e "$RUNNER_TEMP/live.tar.gz"
+      - name: Stop and export actual named volume
+        run: |
+          docker compose stop poster
+          python -m scripts.volume_backup "$RUNNER_TEMP/poster.tar.gz" --stopped > "$RUNNER_TEMP/backup-receipt.json"
+          cat "$RUNNER_TEMP/backup-receipt.json"
+          digest=$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["sha256"])' "$RUNNER_TEMP/backup-receipt.json")
+          python -m scripts.data_backup restore "$RUNNER_TEMP/poster.tar.gz" "$RUNNER_TEMP/recovered" --sha256 "$digest"
+      - name: Verify restored file and actual SQLite contents
+        run: |
+          python -m scripts.sqlite_verify --stopped "$RUNNER_TEMP/recovered/backup-smoke.sqlite3"
+          python - "$RUNNER_TEMP/recovered" <<'PY'
+          import sqlite3
+          import sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+          assert (root / "backup-smoke.txt").read_text() == "synthetic"
+          with sqlite3.connect(root / "backup-smoke.sqlite3") as db:
+              assert db.execute("SELECT value FROM smoke").fetchall() == [("synthetic",)]
+          PY
+      - name: Restart original application and confirm original data unchanged
+        run: |
+          docker compose up -d --wait --wait-timeout 180 poster
+          docker compose exec -T poster python -c "import sqlite3; from pathlib import Path; assert Path('/app/data/backup-smoke.txt').read_text() == 'synthetic'; db=sqlite3.connect('/app/data/backup-smoke.sqlite3'); assert db.execute('SELECT value FROM smoke').fetchall() == [('synthetic',)]; db.close()"
+          curl --fail --silent --show-error http://127.0.0.1:8000/health
+      - name: Container logs on failure
+        if: failure()
+        run: docker compose logs --tail=100 poster
+      - name: Clean only the disposable runner project
+        if: always()
+        run: docker compose down --volumes --remove-orphans
