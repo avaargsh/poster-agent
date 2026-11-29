@@ -79,3 +79,16 @@ curl --fail http://127.0.0.1:9400/metrics
 如需 Grafana，沿用上文密码设置，并在同一 Compose 命令增加 `-f compose.grafana.yaml`。Exporter 只发布本机 9400 端口，使用 GPU 全设备可见性采集基础利用率、显存、温度和功耗，不启用 profiling，不挂载 Docker socket，不使用 privileged 或额外 SYS_ADMIN。若驱动或权限不兼容，先检查官方文档，不默认提升权限。Grafana GPU 面板有六项指标展示（包含抓取状态）；缺失指标不等于零，异常哨兵值被面板过滤。停用时使用相同 overlay 停止 dcgm-exporter；CPU 监控不依赖该容器，未启用时 up=0 属预期状态。
 
 官方参考：https://docs.nvidia.com/datacenter/dcgm/latest/installation/install-dcgm-exporter.html 。CPU CI 只验证 Compose 配置、合成 DCGM 采集、过滤、下线状态和 Grafana provisioning，不证明真实 GPU、驱动兼容性、实际采集或模型推理。真实 GPU 验证须单独执行。
+
+
+## 海报业务生成指标
+
+`POST /api/posters` 在输入校验、幂等声明成功后才计入实际生成尝试，从本地背景或 AI 背景调用开始计时，到合成、存储及执行账本完成（或异常退出）为止。固定标签 mode=local/ai/other、outcome=completed/provider_error/internal_error/cancelled/other。回放已完成幂等结果单独计数，不重复计入生成；校验拒绝、并发冲突、限额拒绝不进入尝试指标。
+
+- `poster_generation_attempts_total`：结束的生成尝试，按模式与本地结果分类。
+- `poster_generation_replays_total`：重复使用已有幂等结果的次数。
+- `poster_generation_duration_seconds`：生成尝试墙钟耗时分布（包含失败及取消，不含前置校验）。
+
+本地 completed 不等于 OCR/品牌审核通过或运营采纳；provider_error/cancelled 也不能证明外部模型未执行、未计费或已退款。进程崩溃前未完成的尝试可能无法计数，重启归零；不能替代持久化执行账本。仅覆盖 M1 海报创建路由，不含 Canvas、批任务或其他入口。
+
+PromQL：完成比例 `sum(rate(poster_generation_attempts_total{outcome="completed"}[5m])) / sum(rate(poster_generation_attempts_total[5m]))`；P95 `histogram_quantile(0.95,sum by(mode,le)(rate(poster_generation_duration_seconds_bucket[5m])))`。没有流量时比例无定义。新增测试使用本地合成替身，不调用付费模型。

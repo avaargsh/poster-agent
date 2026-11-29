@@ -45,6 +45,7 @@ from .designs.agent_routes import router as design_agent_router
 from .designs.agent_runs import DesignAgentManager
 from .designs.routes import router as design_router
 from .designs.service import create_design_manager
+from .generation_metrics import GenerationMetrics
 from .human_review_routes import router as human_review_router
 from .image_provider import ImageProviderError, generate_ai_background
 from .layout_collision import repair_square_layout
@@ -113,6 +114,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Poster Agent M3c", version="0.3.2", lifespan=lifespan)
 http_metrics = HttpMetrics()
+generation_metrics = GenerationMetrics()
 app.mount(
     "/static", StaticFiles(directory=Path(__file__).resolve().parent / "static"), name="static"
 )
@@ -236,7 +238,9 @@ async def enforce_local_only_network_boundary(request: Request, call_next):
 
 @app.get("/metrics", include_in_schema=False)
 def metrics_endpoint():
-    return Response(http_metrics.render(), headers={"Content-Type": CONTENT_TYPE})
+    return Response(
+        http_metrics.render() + generation_metrics.render(), headers={"Content-Type": CONTENT_TYPE}
+    )
 
 
 app.include_router(brief_router)
@@ -565,6 +569,7 @@ async def create_poster(
                 paid=spec.background_mode == "ai",
             )
             if previous is not None:
+                generation_metrics.replay(spec.background_mode)
                 return previous
         except execution_store.InvalidExecutionKey as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -577,6 +582,8 @@ async def create_poster(
             ) from exc
         except execution_store.ExecutionConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+    started = time.perf_counter()
+    outcome = "internal_error"
     try:
         if spec.background_mode == "ai":
             background = await generate_ai_background(spec.style)
@@ -597,8 +604,10 @@ async def create_poster(
         )
         if idempotency_key is not None:
             execution_store.finish(idempotency_key, result)
+        outcome = "completed"
         return result
     except asyncio.CancelledError:
+        outcome = "cancelled"
         # Cancelling an in-flight paid request does not prove the provider
         # stopped or refunded the call. Release the local worker slot while
         # retaining the idempotency claim and possible-billing reservation.
@@ -606,6 +615,7 @@ async def create_poster(
             execution_store.mark_unknown(idempotency_key)
         raise
     except ImageProviderError as exc:
+        outcome = "provider_error"
         if idempotency_key is not None:
             execution_store.mark_unknown(idempotency_key)
         logger.warning("Qwen background generation failed: %s", exc)
@@ -617,6 +627,8 @@ async def create_poster(
         raise HTTPException(
             status_code=500, detail="海报生成异常，可能存在未知结果，请查询执行记录"
         ) from None
+    finally:
+        generation_metrics.observe(spec.background_mode, outcome, time.perf_counter() - started)
 
 
 @app.get("/api/posters/{poster_id}")
