@@ -46,7 +46,9 @@ class HttpMetrics:
                 ]
             )
             for upper, count in zip(BUCKETS, self._buckets, strict=True):
-                lines.append(f'poster_http_request_duration_seconds_bucket{{le="{upper:g}"}} {count}')
+                lines.append(
+                    f'poster_http_request_duration_seconds_bucket{{le="{upper:g}"}} {count}'
+                )
             lines.extend(
                 [
                     f'poster_http_request_duration_seconds_bucket{{le="+Inf"}} {self._count}',
