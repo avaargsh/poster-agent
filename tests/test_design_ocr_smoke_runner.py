@@ -485,7 +485,9 @@ def test_smoke_refuses_malformed_approval_target_before_approval(tmp_path, monke
     def request(client, method, path, expected, **kwargs):
         calls.append((method, path))
         if path == "/api/designs":
-            return json.dumps({"document": {"document_id": "synthetic", "revision": 1}}).encode(), {}
+            return json.dumps(
+                {"document": {"document_id": "synthetic", "revision": 1}}
+            ).encode(), {}
         if path.endswith("/approval-target"):
             return json.dumps(target).encode(), {}
         raise smoke.SmokeError("unexpected request after invalid approval target")
