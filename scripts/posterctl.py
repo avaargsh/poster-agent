@@ -80,9 +80,9 @@ def execute(command, profiles, *, run=run_command, env=None, wait_timeout=1800, 
     elif command == "start":
         # Do not silently leave an old GPU service active when switching profiles.
         active = set()
-        for status in ("running", "restarting"):
+        for status in ("running", "restarting", "paused", "removing"):
             output = run(
-                all_prefix + ["ps", "--services", "--status", status],
+                all_prefix + ["ps", "--all", "--services", "--status", status],
                 actual_env, capture=True,
             )
             active.update(output.splitlines())
