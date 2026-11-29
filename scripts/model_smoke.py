@@ -3,6 +3,7 @@
 Readiness is not inference, and a response is not a quality or provenance claim.
 No cloud fallback, redirects, environment proxy, automatic retry or user media.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -14,9 +15,7 @@ import time
 import httpx
 from PIL import Image
 
-from app.image_provider import (
-    MAX_IMAGE_RESPONSE_BYTES,
-)
+from app.image_provider import MAX_IMAGE_RESPONSE_BYTES
 from app.local_model_provider import (
     ModelCallError,
     _decode_image_reply,
@@ -51,20 +50,25 @@ def check_service(client, service, model, *, infer=False):
     if infer:
         if service == "vision":
             inspect_image(
-                client, model, _sample_png(), "Describe the dominant color of this image.",
-                max_tokens=64,
+                client, model, _sample_png(), "Describe the dominant color of this image.", max_tokens=64,
             )
         else:
             if service == "edit":
                 image = edit_image(client, model, _sample_png(), "Change the red square to blue.")
             else:
                 payload = {
-                    "model": model, "prompt": "Create a simple blue gradient background, no text.",
-                    "size": "512x512", "n": 1, "response_format": "b64_json",
+                    "model": model,
+                    "prompt": "Create a simple blue gradient background, no text.",
+                    "size": "512x512",
+                    "n": 1,
+                    "response_format": "b64_json",
                 }
                 reply = _request(
-                    client, "POST", base + "/v1/images/generations",
-                    limit=MAX_IMAGE_RESPONSE_BYTES, json=payload,
+                    client,
+                    "POST",
+                    base + "/v1/images/generations",
+                    limit=MAX_IMAGE_RESPONSE_BYTES,
+                    json=payload,
                 )
                 image = _decode_image_reply(reply)
             result["image_size"] = list(image.size)
