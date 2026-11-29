@@ -43,3 +43,14 @@ python3 -m scripts.volume_restore ./poster-backup.tar.gz poster-recovery-migrati
 只允许 `poster-recovery-` 前缀且尚不存在的卷；拒绝现有卷与原业务卷。先复用归档恢复及摘要检查，再创建带本次操作标识的独立卷，通过禁止网络、禁止拉取镜像的临时容器导入。恢复目录只读挂载，卷内容必须为空；业务文件归属 UID/GID 10001，文件权限 0600、目录权限 0700。要求可信本机 Docker 和本地 `poster-agent-poster` 镜像。操作期间禁止其他进程挂载或写入该卷，不支持远程 Docker 守护进程。失败时保留可能部分写入的新卷供检查，不自动删除或重试。不会启动服务、切换 Compose 挂载、覆盖现有卷或证明业务恢复成功。切换前需人工确认 SQLite、业务记录及版本兼容性。
 
 集成测试额外验证新卷内合成数据可由 UID 10001 读取、重复恢复被拒绝，并确认原始应用数据仍存在；待新工作流实际运行通过后才能宣称新卷恢复经过真实 Docker 验证。
+
+
+## 统一运维入口
+
+```bash
+python3 -m scripts.posterctl stop
+python3 -m scripts.posterctl backup ./poster-backup.tar.gz --stopped
+python3 -m scripts.posterctl restore ./poster-backup.tar.gz poster-recovery-migration --sha256 "$EXPECTED_SHA256"
+```
+
+这两个命令直接复用已有的数据卷备份和恢复模块，不重复实现归档逻辑。恢复只进入新卷，不自动切换服务、不覆盖原卷；仍需完成迁移验证后再由操作员切换。原独立命令继续可用。
