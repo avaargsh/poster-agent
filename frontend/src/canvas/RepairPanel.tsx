@@ -10,6 +10,7 @@ import { listInspections, matchingOcrRuns } from './inspectionDiscovery';
 import type { InspectionKind, InspectionRun } from './inspectionDiscovery';
 import { prepareInspection, submitInspection, readInspection } from './inspectionExecution';
 import type { PreparedInspection } from './inspectionExecution';
+import { executeJointInspection } from './jointInspection';
 
 type Plan = Awaited<ReturnType<typeof readRepairPlan>>;
 
@@ -42,6 +43,7 @@ export function RepairPanel({
     const [maxRounds, setMaxRounds] = useState(3);
     const [pendingInspection, setPendingInspection] = useState<PreparedInspection | null>(null);
     const [inspectionStatus, setInspectionStatus] = useState('');
+    const [jointOcrForPending, setJointOcrForPending] = useState('');
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
     const controller = useRef<AbortController | null>(null);
@@ -91,15 +93,19 @@ export function RepairPanel({
         setInspectionStatus(status);
         if (status !== 'EXECUTING') {
             setPendingInspection(null);
+            setJointOcrForPending('');
             if (status === 'EXECUTED') {
-                if (prepared.kind === 'visual') selectVisual(prepared.operation_id);
-                else selectOcr(prepared.operation_id);
+                if (prepared.kind === 'visual') {
+                    selectVisual(prepared.operation_id);
+                    if (jointOcrForPending) setOcrId(jointOcrForPending);
+                } else selectOcr(prepared.operation_id);
             }
         }
     }
 
     function executeInspection(kind: InspectionKind) {
-        if (pendingInspection) return;
+        if (pendingInspection || controller.current || disabled) return;
+        setJointOcrForPending('');
         setPlan(null);
         setJoint(null);
         setInspectionStatus('');
@@ -112,6 +118,43 @@ export function RepairPanel({
             const receipt = await submitInspection(prepared, token,
                 (path, init, read) => request(path, init, read, 180000), signal);
             if (!signal.aborted) recordInspection(prepared, receipt.status);
+        });
+    }
+
+    function executeBoth() {
+        if (pendingInspection || controller.current || disabled) return;
+        setOperationId('');
+        setOcrId('');
+        setPlan(null);
+        setJoint(null);
+        setInspectionStatus('');
+        setJointOcrForPending('');
+        void perform(async (signal) => {
+            const ids = {
+                ocr: 'ocr_' + crypto.randomUUID().replaceAll('-', ''),
+                visual: 'vlm_' + crypto.randomUUID().replaceAll('-', ''),
+            };
+            await executeJointInspection(scope, ids, token, request,
+                (path, init, read) => request(path, init, read, 180000),
+                prepared => {
+                    setPendingInspection(prepared);
+                    setJointOcrForPending(prepared.kind === 'visual' ? ids.ocr : '');
+                    setInspectionStatus(prepared.kind === 'ocr' ? 'OCR_SUBMITTED' : 'VLM_SUBMITTED');
+                },
+                (prepared, status) => {
+                    setInspectionStatus((prepared.kind === 'ocr' ? 'OCR_' : 'VLM_') + status);
+                    if (status !== 'EXECUTING') {
+                        setPendingInspection(null);
+                        setJointOcrForPending('');
+                    }
+                    if (status === 'EXECUTED') {
+                        if (prepared.kind === 'ocr') setOcrId(ids.ocr);
+                        else {
+                            setOperationId(ids.visual);
+                            setOcrId(ids.ocr);
+                        }
+                    }
+                }, signal);
         });
     }
 
@@ -281,6 +324,9 @@ export function RepairPanel({
                     onClick={() => executeInspection('ocr')}>执行 OCR 检测</button>
                 <button type="button" disabled={!token.trim() || !!pendingInspection}
                     onClick={() => executeInspection('visual')}>执行 VLM 检测</button>
+                <button type="button" disabled={!token.trim() || !!pendingInspection}
+                    onClick={executeBoth}>一键联合检测（OCR + VLM）</button>
+                <p className="canvas-hint">先执行 OCR，再执行同源视觉检测。未确认完成时停止，不自动重试或继续；核对原记录后可单独执行剩余检测。</p>
                 {inspectionStatus && <p className="canvas-hint" role="status">检测状态：{inspectionStatus}</p>}
                 {pendingInspection && (
                     <>
@@ -289,6 +335,7 @@ export function RepairPanel({
                         <button type="button" onClick={() => {
                             if (window.confirm('结束本地跟踪不会取消服务端执行。请先核对检测历史，避免重复调用模型。确认结束跟踪？')) {
                                 setPendingInspection(null);
+                                setJointOcrForPending('');
                                 setInspectionStatus('TRACKING_ENDED');
                             }
                         }}>结束本地跟踪</button>
