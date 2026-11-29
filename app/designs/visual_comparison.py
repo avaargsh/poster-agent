@@ -55,9 +55,7 @@ def compare_visual_runs(before: dict, after: dict) -> dict:
     for category in categories:
         first, second = (
             {
-                severity: sum(
-                    counter[category, level] for level in _SEVERITIES[index:]
-                )
+                severity: sum(counter[category, level] for level in _SEVERITIES[index:])
                 for index, severity in enumerate(_SEVERITIES)
             }
             for counter in counts

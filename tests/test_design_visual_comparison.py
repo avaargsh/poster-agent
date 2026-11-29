@@ -27,9 +27,7 @@ def _finding(category="text_legibility", severity="major"):
 
 
 def test_fewer_major_findings_without_new_categories_is_improved():
-    report = compare_visual_runs(
-        _run(1, [_finding()]), _run(2, [_finding(severity="minor")])
-    )
+    report = compare_visual_runs(_run(1, [_finding()]), _run(2, [_finding(severity="minor")]))
     assert report["trend"] == "IMPROVED"
     assert report["quality_verified"] is False
     assert report["release_ready"] is False
