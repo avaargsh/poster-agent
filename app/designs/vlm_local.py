@@ -18,6 +18,8 @@ from typing import Annotated, Literal
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from app.local_model_provider import VISION_BASE, ModelCallError, local_client, verify_model
+
 from .visual_critic import QualityFinding
 
 _OLLAMA_BASE = "http://127.0.0.1:11434"
@@ -60,6 +62,7 @@ class VLMModelProfile:
     model: str
     digest: str
     fingerprint: str
+    provider: Literal["ollama", "vllm"] = "ollama"
 
 
 class VLMExecutionMetrics(BaseModel):
@@ -125,6 +128,24 @@ def load_vlm_profile(raw: str | None) -> VLMModelProfile:
     except (TypeError, ValueError):
         raise VLMModelProfileError("invalid local model profile") from None
     if (
+        isinstance(cfg, dict)
+        and set(cfg) == {"schema_version", "provider", "model", "deployment_digest"}
+        and type(cfg["schema_version"]) is int
+        and cfg["schema_version"] == 2
+        and cfg["provider"] == "vllm"
+        and isinstance(cfg["model"], str)
+        and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,127}", cfg["model"])
+        and isinstance(cfg["deployment_digest"], str)
+        and _DIGEST_PATTERN.fullmatch(cfg["deployment_digest"])
+    ):
+        canonical = json.dumps(cfg, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        return VLMModelProfile(
+            model=cfg["model"],
+            digest=cfg["deployment_digest"],
+            fingerprint=hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
+            provider="vllm",
+        )
+    if (
         not isinstance(cfg, dict)
         or set(cfg) != {"schema_version", "model", "digest"}
         or type(cfg["schema_version"]) is not int
@@ -159,12 +180,18 @@ def parse_findings(content: str) -> list[dict]:
 
 
 def _bounded_response(
-    client: httpx.Client, method: str, path: str, *, limit: int, json_body: dict | None = None
+    client: httpx.Client,
+    method: str,
+    path: str,
+    *,
+    limit: int,
+    json_body: dict | None = None,
+    base: str = _OLLAMA_BASE,
 ) -> dict:
     """Bound response bytes before JSON parsing. Never follow redirects or use proxies."""
     try:
         with client.stream(
-            method, _OLLAMA_BASE + path, json=json_body, timeout=_MODEL_TIMEOUT_SECONDS
+            method, base + path, json=json_body, timeout=_MODEL_TIMEOUT_SECONDS
         ) as response:
             if response.status_code != 200:
                 raise VLMProviderUnavailable("local model endpoint rejected request")
@@ -214,6 +241,8 @@ def inspect_approved_png(png: bytes, profile: VLMModelProfile) -> VLMInspectionR
     """Explicit, bounded local /api/chat request; no retry or automatic fallback."""
     if not isinstance(png, bytes) or not 0 < len(png) <= _MAX_INPUT_BYTES:
         raise VLMProviderUnavailable("approved raster exceeds VLM input limit")
+    if profile.provider == "vllm":
+        return _inspect_vllm_png(png, profile)
     payload = {
         "model": profile.model,
         "stream": False,
@@ -274,4 +303,66 @@ def inspect_approved_png(png: bytes, profile: VLMModelProfile) -> VLMInspectionR
     return VLMInspectionResult(
         findings=parse_findings(message["content"]),
         metrics=metrics,
+    )
+
+
+def verify_vllm_model(profile: VLMModelProfile) -> None:
+    """Check the configured served name, not the operator's deployment digest."""
+    try:
+        with local_client() as client:
+            verify_model(client, VISION_BASE, profile.model)
+    except ModelCallError:
+        raise VLMProviderUnavailable("local vLLM model unavailable") from None
+
+
+def _inspect_vllm_png(png: bytes, profile: VLMModelProfile) -> VLMInspectionResult:
+    """Use the exact approved raster without re-encoding or fetching remote media."""
+    payload = {
+        "model": profile.model,
+        "stream": False,
+        "temperature": 0,
+        "max_tokens": _MAX_OUTPUT_TOKENS,
+        "messages": [
+            {"role": "system", "content": _SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Review only soft visual composition issues."},
+                    {
+                        "type": "image_url",
+                        "image_url": {
+                            "url": "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+                        },
+                    },
+                ],
+            },
+        ],
+    }
+    started = time.perf_counter_ns()
+    with httpx.Client(trust_env=False, follow_redirects=False) as client:
+        response = _bounded_response(
+            client,
+            "POST",
+            "/v1/chat/completions",
+            limit=_MAX_CHAT_BYTES,
+            json_body=payload,
+            base=VISION_BASE,
+        )
+    choices = response.get("choices")
+    if response.get("model") != profile.model or not isinstance(choices, list) or len(choices) != 1:
+        raise VLMProviderUnavailable("invalid vLLM response")
+    choice = choices[0]
+    message = choice.get("message") if isinstance(choice, dict) else None
+    if (
+        not isinstance(message, dict)
+        or choice.get("finish_reason") != "stop"
+        or message.get("role") != "assistant"
+        or not isinstance(message.get("content"), str)
+    ):
+        raise VLMProviderUnavailable("incomplete vLLM response")
+    return VLMInspectionResult(
+        findings=parse_findings(message["content"]),
+        metrics=VLMExecutionMetrics(
+            client_elapsed_ms=(time.perf_counter_ns() - started) // 1_000_000
+        ),
     )
