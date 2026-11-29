@@ -1,0 +1,89 @@
+# Linux Docker Compose 部署（单用户开发）
+
+本部署沿用 app.run_local 的回环绑定与应用层网络保护。仅支持可信的 Linux 单用户主机（Docker Engine + Compose v2）；不开放公网、不使用反向代理、不取消鉴权边界。host network 允许宿主机上的其他进程访问回环服务，因此不适合共享主机。容器仍以非 root 用户运行应用。SQLite 与素材使用同一个本地命名卷；不要扩展到多个 Worker。
+
+## CPU 快速启动
+
+```bash
+docker compose config --quiet
+docker compose up -d --build poster
+docker compose ps
+curl -fsS http://127.0.0.1:8000/health
+```
+
+打开 http://127.0.0.1:8000，选择本地背景。无需 GPU 或云端 Key。远程服务器仅建议通过 SSH 本地端口转发访问（例如 ssh -L 8000:127.0.0.1:8000 user@server）。
+
+## NVIDIA GPU 模型服务
+
+安装匹配驱动和 NVIDIA Container Toolkit，运行 nvidia-smi 核对可用设备；先选择一个有足够显存的 GPU，默认配置不代表显存已验证。版本固定为 v0.32.0，可按官方 recipe 显式覆盖镜像及模型；不要混装不兼容的 vLLM / Omni 版本。
+
+```bash
+# 仅文生图；首次模型下载/加载可能较慢
+POSTER_IMAGE_PROVIDER=vllm_omni GENERATION_GPU=0 docker compose --profile generate up -d --build
+docker compose ps
+curl -fsS http://127.0.0.1:8091/health
+```
+
+工作台的 AI 背景选项将调用本机 Omni，而不是 DashScope。当前业务流程仍是生成背景 + 确定性文字、价格、Logo 与商品合成，不是全画幅 AI 生图。已有幂等、限流、超时和图片大小校验仍生效。不要在服务就绪前提交任务。
+
+```bash
+# 可选服务：先确认另外两张 GPU 具备足够显存
+POSTER_IMAGE_PROVIDER=vllm_omni GENERATION_GPU=0 EDIT_GPU=1 VISION_GPU=2 \
+  docker compose --profile generate --profile edit --profile vision up -d --build
+```
+
+端口：
+- 8000：Poster Agent
+- 8091：Qwen-Image，/v1/images/generations
+- 8092：Qwen-Image-Edit-2511，/v1/images/edits
+- 8093：Qwen2.5-VL-7B-Instruct，/v1/chat/completions
+
+图像编辑和视觉理解目前只提供独立模型容器，尚未连接画布修复及 Visual Critic。不能把服务健康或接口返回视为商品质量验收。OCR 容器运行时与生产级权限仍待开发。单 GPU 环境请分时运行模型，先停止不需要的服务；服务未启动时对应能力不可用。默认 GPU 0/1/2 为不同设备，并非自动调度。量化、缓存和并行参数需按具体模型、显卡及官方 recipe 验证后配置。
+
+## 运维
+
+```bash
+docker compose --profile generate --profile edit --profile vision ps
+docker compose logs --tail=100 poster
+docker compose logs --tail=100 image-generation
+docker compose --profile generate --profile edit --profile vision down
+```
+
+不要使用 down -v 删除数据。备份前停止 poster，备份 poster-data 命名卷（含 SQLite 与图片）；模型缓存 model-cache 可单独清理或重建。HF_TOKEN 和云端 Key 仅通过本机环境提供，不写入仓库。默认模型端口均为回环地址，不设置公开 ports。容器镜像下载、GPU 推理、全流程回归尚需实际运行验证。
+
+官方文档：
+- https://docs.vllm.ai/projects/vllm-omni/en/stable/getting_started/installation/gpu/
+- https://docs.vllm.ai/projects/vllm-omni/en/stable/serving/image_generation_api/
+- https://docs.vllm.ai/projects/vllm-omni/en/stable/serving/image_edit_api/
+- https://docs.vllm.ai/projects/recipes/en/stable/Qwen/Qwen-Image.html
+- https://docs.vllm.ai/projects/recipes/en/stable/Qwen/Qwen2.5-VL.html
+
+## 预检与模型 Smoke Test
+
+在仓库根目录执行，不需要启动容器或下载模型：
+
+```bash
+python3 -m scripts.deployment_preflight
+python3 -m scripts.deployment_preflight --profile generate
+python3 -m scripts.deployment_preflight --profile generate --profile edit --profile vision
+```
+
+预检读取 Docker 服务、解析实际 Compose 环境、查询 GPU index/UUID 和显存，拒绝缺失设备及选中 Profile 的 GPU 冲突（包括 index 与 UUID 指向同一设备）。它不检查其他进程的 GPU 租约，也不证明 NVIDIA Container Toolkit 可用、镜像兼容或模型能装入显存。启动时须使用与预检完全相同的环境变量及 Profile；不要同时运行分时部署的旧模型容器。
+
+启动后（使用同一 Compose 配置）：
+
+```bash
+docker compose exec -T poster python -m scripts.model_smoke generate
+docker compose exec -T poster python -m scripts.model_smoke generate --infer
+docker compose exec -T poster python -m scripts.model_smoke edit vision --infer
+```
+
+默认仅访问本地 /health 和 /v1/models，确认模型名称唯一匹配。显式 --infer 才调用文生图、multipart 图像编辑或多模态 Chat Completions；输入均为程序合成样本，不上传客户素材。输出为逐服务 JSON，非零退出表示检查失败；不自动重试、不写入海报库、不声明模型真实性或业务质量。图像结果只接受经过现有字节、像素和格式校验的 Base64 数据，不下载响应中的 URL。Vision 检查响应协议，不评估语义正确性。
+
+离线测试：
+
+```bash
+uv run --locked python -m pytest -q tests/test_deployment_preflight.py tests/test_model_smoke.py tests/test_omni_image_provider.py
+```
+
+参考对应固定版本协议：https://docs.vllm.ai/projects/vllm-omni/en/v0.32.0/serving/ 。当前 Visual Critic 的 Ollama digest 证据契约保持不变；vLLM 模型名称不是权重 digest，后续接入需要独立 provider 身份和运行账本版本，不能复用 Ollama 的真实性字段。

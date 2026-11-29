@@ -92,22 +92,53 @@ def _open_image(blob: bytes) -> Image.Image:
 
 
 async def generate_ai_background(style: str) -> Image.Image:
-    key = os.getenv("DASHSCOPE_API_KEY", "")
-    endpoint = os.getenv("QWEN_IMAGE_ENDPOINT", "")
-    model = os.getenv("QWEN_IMAGE_MODEL", "qwen-image-3.0")
-    if not key or not endpoint:
-        raise ImageProviderError(
-            "AI 模式需要 DASHSCOPE_API_KEY 和 QWEN_IMAGE_ENDPOINT，参见 README"
+    provider = os.getenv("POSTER_IMAGE_PROVIDER", "dashscope")
+    if provider == "vllm_omni":
+        endpoint = os.getenv(
+            "POSTER_OMNI_IMAGE_ENDPOINT", "http://127.0.0.1:8091/v1/images/generations"
         )
-    if not _allowed_provider_url(endpoint) or not endpoint.endswith("/images/generations"):
-        raise ImageProviderError(
-            "QWEN_IMAGE_ENDPOINT 必须是阿里云 HTTPS compatible-mode /images/generations 地址"
-        )
-    headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+        model = os.getenv("POSTER_OMNI_IMAGE_MODEL", "Qwen/Qwen-Image")
+        try:
+            parsed = urlparse(endpoint)
+            valid = (
+                parsed.scheme == "http"
+                and parsed.hostname == "127.0.0.1"
+                and parsed.port is not None
+                and 1 <= parsed.port <= 65535
+                and parsed.path == "/v1/images/generations"
+                and not any((parsed.params, parsed.query, parsed.fragment))
+                and parsed.username is None
+                and parsed.password is None
+            )
+        except ValueError:
+            valid = False
+        if not valid or not model:
+            raise ImageProviderError("Omni 仅支持显式配置的本机回环图像生成接口")
+        headers = {"Content-Type": "application/json"}
+    elif provider == "dashscope":
+        key = os.getenv("DASHSCOPE_API_KEY", "")
+        endpoint = os.getenv("QWEN_IMAGE_ENDPOINT", "")
+        model = os.getenv("QWEN_IMAGE_MODEL", "qwen-image-3.0")
+        if not key or not endpoint:
+            raise ImageProviderError(
+                "AI 模式需要 DASHSCOPE_API_KEY 和 QWEN_IMAGE_ENDPOINT，参见 README"
+            )
+        if not _allowed_provider_url(endpoint) or not endpoint.endswith("/images/generations"):
+            raise ImageProviderError(
+                "QWEN_IMAGE_ENDPOINT 必须是阿里云 HTTPS compatible-mode /images/generations 地址"
+            )
+        headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+    else:
+        raise ImageProviderError("不支持的 POSTER_IMAGE_PROVIDER")
     payload = {"model": model, "prompt": make_prompt(style), "size": "1024x1024", "n": 1}
+    if provider == "vllm_omni":
+        payload["response_format"] = "b64_json"
     timeout = httpx.Timeout(300.0, connect=20.0)
     try:
-        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+        client_options = {"trust_env": False} if provider == "vllm_omni" else {}
+        async with httpx.AsyncClient(
+            timeout=timeout, follow_redirects=False, **client_options
+        ) as client:
             # AsyncClient.post() eagerly buffers the whole response. Stream the
             # potentially Base64-backed JSON and enforce the limit first.
             async with client.stream("POST", endpoint, json=payload, headers=headers) as response:
@@ -128,6 +159,8 @@ async def generate_ai_background(style: str) -> Image.Image:
             # an ambiguous payload must not silently change its trusted source.
             if "b64_json" in result:
                 blob = _decode_inline_image(result["b64_json"])
+            elif provider == "vllm_omni":
+                raise ImageProviderError("Omni 必须返回内联 Base64 图片")
             else:
                 img_url = result.get("url")
                 if not isinstance(img_url, str) or not _allowed_provider_url(img_url):
@@ -153,6 +186,8 @@ async def generate_ai_background(style: str) -> Image.Image:
         UnidentifiedImageError,
         OSError,
     ) as exc:
+        if provider == "vllm_omni":
+            raise ImageProviderError("调用本机 Omni 图像服务失败，请检查服务状态") from exc
         # 不回显完整异常、带签名的图片 URL 或 API 密钥
         raise ImageProviderError(
             "调用图像模型失败，请检查 API Key、Workspace 区域、模型名称和网络连接"

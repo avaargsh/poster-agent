@@ -1,0 +1,94 @@
+# Linux single-user deployment only. All listeners bind host loopback.
+name: poster-agent
+x-omni: &omni
+  image: ${OMNI_IMAGE:-vllm/vllm-omni:v0.32.0}
+  network_mode: host
+  shm_size: 8gb
+  restart: unless-stopped
+  volumes:
+    - model-cache:/root/.cache/huggingface
+  environment:
+    HF_TOKEN: ${HF_TOKEN:-}
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request,os; urllib.request.urlopen('http://127.0.0.1:'+os.environ['HEALTH_PORT']+'/health',timeout=5)"]
+    interval: 30s
+    timeout: 10s
+    retries: 5
+    start_period: 30m
+services:
+  poster:
+    build: .
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - poster-data:/app/data
+    environment:
+      POSTER_IMAGE_PROVIDER: ${POSTER_IMAGE_PROVIDER:-dashscope}
+      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+      QWEN_IMAGE_ENDPOINT: ${QWEN_IMAGE_ENDPOINT:-}
+      QWEN_IMAGE_MODEL: ${QWEN_IMAGE_MODEL:-qwen-image-3.0}
+      POSTER_OMNI_IMAGE_ENDPOINT: http://127.0.0.1:8091/v1/images/generations
+      POSTER_OMNI_IMAGE_MODEL: ${OMNI_GENERATION_MODEL:-Qwen/Qwen-Image}
+      OMNI_GENERATION_MODEL: ${OMNI_GENERATION_MODEL:-Qwen/Qwen-Image}
+      OMNI_EDIT_MODEL: ${OMNI_EDIT_MODEL:-Qwen/Qwen-Image-Edit-2511}
+      VISION_MODEL: ${VISION_MODEL:-Qwen/Qwen2.5-VL-7B-Instruct}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+  image-generation:
+    <<: *omni
+    profiles: ["generate"]
+    environment:
+      HF_TOKEN: ${HF_TOKEN:-}
+      HEALTH_PORT: "8091"
+    command: ["vllm", "serve", "${OMNI_GENERATION_MODEL:-Qwen/Qwen-Image}", "--omni", "--host", "127.0.0.1", "--port", "8091"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${GENERATION_GPU:-0}"]
+              capabilities: [gpu]
+  image-edit:
+    <<: *omni
+    profiles: ["edit"]
+    environment:
+      HF_TOKEN: ${HF_TOKEN:-}
+      HEALTH_PORT: "8092"
+    command: ["vllm", "serve", "${OMNI_EDIT_MODEL:-Qwen/Qwen-Image-Edit-2511}", "--omni", "--host", "127.0.0.1", "--port", "8092"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${EDIT_GPU:-1}"]
+              capabilities: [gpu]
+  vision:
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:v0.32.0}
+    profiles: ["vision"]
+    network_mode: host
+    shm_size: 8gb
+    restart: unless-stopped
+    volumes:
+      - model-cache:/root/.cache/huggingface
+    environment:
+      HF_TOKEN: ${HF_TOKEN:-}
+    command: ["--model", "${VISION_MODEL:-Qwen/Qwen2.5-VL-7B-Instruct}", "--host", "127.0.0.1", "--port", "8093", "--max-model-len", "8192"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8093/health',timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30m
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${VISION_GPU:-2}"]
+              capabilities: [gpu]
+volumes:
+  poster-data:
+  model-cache:

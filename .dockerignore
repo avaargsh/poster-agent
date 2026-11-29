@@ -1,0 +1,16 @@
+**
+!Dockerfile
+!pyproject.toml
+!uv.lock
+!README.md
+!app/
+!app/**
+!scripts/
+!scripts/**
+!evals/
+!evals/**
+**/__pycache__/
+**/*.pyc
+**/.env*
+**/*.key
+**/*.pem
