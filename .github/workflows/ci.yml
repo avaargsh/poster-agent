@@ -194,13 +194,6 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 1
-      - name: Transfer exact public canvas build for PR 168
-        if: ${{ failure() && steps.verify_merge.outcome == 'failure' && github.event.pull_request.number == 168 && github.event.pull_request.head.repo.full_name == github.repository }}
-        run: |
-          bundle=../app/static/canvas/assets/canvas-main-DsRk6vfv.js
-          test "$(git hash-object "$bundle")" = 7a21759a6fa7357b0b33c6765babf68e97d9ab42
-          base64 -w 2048 "$bundle" | sed 's/^/CANVAS_BUNDLE_168:/'
-          echo CANVAS_BUNDLE_168_END
       - name: Checkout exact PR source head
         if: ${{ github.event_name == 'pull_request' }}
         uses: actions/checkout@v4
