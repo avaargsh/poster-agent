@@ -247,6 +247,11 @@ CREATE TABLE IF NOT EXISTS design_vlm_runs (
     CHECK (status <> 'EXECUTED' OR findings_json IS NOT NULL)
 );
 
+CREATE INDEX IF NOT EXISTS idx_design_ocr_runs_discovery
+ON design_ocr_runs (document_id, revision, principal_id, policy_digest, operation_id);
+CREATE INDEX IF NOT EXISTS idx_design_vlm_runs_discovery
+ON design_vlm_runs (document_id, revision, principal_id, policy_digest, operation_id);
+
 CREATE TABLE IF NOT EXISTS design_repair_sessions (
     session_id TEXT PRIMARY KEY,
     document_id TEXT NOT NULL,
