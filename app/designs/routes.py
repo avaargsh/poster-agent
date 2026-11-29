@@ -622,6 +622,88 @@ def get_design_visual_shadow_run(
     )
 
 
+@router.get(
+    "/api/designs/{document_id}/revisions/{revision}/visual-runs/{operation_id}/repair-plan"
+)
+def get_journaled_visual_repair_plan(
+    document_id: str,
+    request: Request,
+    revision: Annotated[int, Path(ge=1)],
+    operation_id: Annotated[str, Path(pattern=r"^vlm_[0-9a-f]{32}$")],
+):
+    """Draft from an executed journal entry without another model invocation."""
+    try:
+        reviewer = reviewer_for_request(request, "export")
+        if reviewer is None:
+            return _error_response(
+                403, "VLM_REVIEWER_REQUIRED", "named export reviewer policy required"
+            )
+        repository = _manager(request).repository()
+        policy = reviewer.policy_digest
+        run = VisualRunJournal(repository).get(
+            document_id,
+            revision,
+            operation_id,
+            principal=reviewer.principal_id,
+            policy=policy,
+        )
+        if run is None:
+            raise NotFoundError()
+        if run["status"] != "EXECUTED":
+            return _error_response(
+                409, "VLM_RUN_NOT_EXECUTED", "visual run has no completed findings"
+            )
+        target = repository.ocr_target(document_id, revision, required_policy_digest=policy)
+        if any(
+            target[key] != run[key]
+            for key in (
+                "document_id",
+                "revision",
+                "approval_id",
+                "spec_digest",
+                "asset_manifest_digest",
+                "renderer_version",
+                "svg_sha256",
+            )
+        ):
+            raise VisualSourceMismatch()
+        svg = repository.approved_svg(document_id, revision, required_policy_digest=policy)
+        raster = rasterize_svg(svg)
+        if raster.rasterizer != run["rasterizer"]:
+            raise VisualSourceMismatch()
+        observations = VisualCriticObservationRequest(
+            svg_sha256=run["svg_sha256"],
+            png_sha256=run["png_sha256"],
+            findings=run["findings"],
+        )
+        checked = preview_unattested_visual(target, raster, observations)
+        document = repository.get(document_id)
+        if document.revision != revision:
+            raise VisualSourceMismatch()
+        result = plan_visual_repairs(document, observations, checked["critic_fingerprint_sha256"])
+        if (
+            repository.ocr_target(document_id, revision, required_policy_digest=policy)
+            != target
+        ):
+            raise VisualSourceMismatch()
+        result["source_operation_id"] = operation_id
+        result["source_model_profile_sha256"] = run["model_profile_sha256"]
+    except ReviewerAccessError as exc:
+        return _error_response(exc.status, exc.code, exc.message)
+    except DesignError as exc:
+        return _design_error_response(exc, asset_invalid_status=409)
+    except RasterUnavailable:
+        return _error_response(503, "DESIGN_RASTER_UNAVAILABLE", "rasterizer unavailable")
+    except RasterInvalid:
+        return _error_response(503, "DESIGN_RASTER_INVALID", "approved raster unavailable")
+    except Exception:
+        return _unexpected_error_response()
+    return JSONResponse(
+        content=result,
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+    )
+
+
 @router.post("/api/designs/{document_id}/revisions/{revision}/visual-critic-preview")
 def preview_design_visual_critic(
     document_id: str,

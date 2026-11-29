@@ -30,10 +30,28 @@ operations. Price, original price, CTA, product and logo are never modified
 by this planner. The response always requires human review and never grants
 repair authority, quality verification, model attestation or release readiness.
 
+## Plan from a persisted VLM run
+
+After an explicit shadow operation returns EXECUTED, the named export reviewer
+can GET /api/designs/{document_id}/revisions/{revision}/visual-runs/{operation_id}/repair-plan.
+No new inference is performed. The server reads the validated journal and
+checks the current approval, document revision, asset and spec digests,
+SVG/PNG hashes and rasterizer identity. UNKNOWN or EXECUTING returns
+409 VLM_RUN_NOT_EXECUTED; stale sources are rejected. The response identifies
+the original operation and model profile, but remains unattested.
+
+If the returned proposal is non-null, explicitly create it, inspect its SVG
+preview, and apply it through the existing proposal API. Application creates
+a new revision. Reapprove that revision, obtain its approved raster, and
+submit a new explicit visual run with a fresh operation ID to inspect it.
+Neither the plan nor the second inspection proves improvement; compare
+the two sets of findings and review the visual result. The original run
+cannot authorize a repair to a later revision.
+
 Focused tests:
 ```sh
-uv run --locked python -m pytest -q tests/test_design_repair_planner.py tests/test_design_visual_critic.py
+uv run --locked python -m pytest -q tests/test_design_repair_planner.py tests/test_design_visual_critic.py tests/test_design_vlm_shadow_runs.py
 ```
 
-Not implemented: journal-to-plan automation, layout optimization, mask/image
+Not implemented: autonomous application, layout optimization, mask/image
 inpainting, model-based repair and automated re-verification.

@@ -580,3 +580,95 @@ def test_vlm_journal_state_requires_consistent_terminal_metadata(
         assert replay.status_code == 409, replay.text
         assert replay.json()["error"]["code"] == "VLM_JOURNAL_CORRUPT"
         assert len(calls) == 1
+
+
+def test_journal_repair_plan_reuses_findings_without_another_model_call(
+    local_vlm, product_bytes, monkeypatch
+):
+    calls = []
+    monkeypatch.setattr(visual_runs, "verify_ollama_model", lambda profile: None)
+    findings = _findings()
+    findings[0]["category"] = "text_legibility"
+    monkeypatch.setattr(
+        visual_runs, "inspect_approved_png", lambda png, profile: calls.append(1) or findings
+    )
+    with TestClient(app) as client:
+        doc, payload = _prepare(client, product_bytes)
+        url = _url(doc) + "/" + payload["operation_id"] + "/repair-plan"
+        assert client.get(url, headers=_headers()).status_code == 404
+        run = client.post(_url(doc), json=payload, headers=_headers())
+        assert run.status_code == 201, run.text
+        assert client.get(url, headers=_headers(APPROVER)).status_code == 403
+        reply = client.get(url, headers=_headers())
+        assert reply.status_code == 200, reply.text
+        plan = reply.json()
+        assert plan["source_operation_id"] == payload["operation_id"]
+        assert plan["proposal"]["expected_revision"] == 1
+        assert plan["proposal"]["operations"][0]["node_id"] == "title"
+        assert plan["repair_authorized"] is False
+        assert client.get(url, headers=_headers()).json() == plan
+        assert client.get(f"/api/designs/{doc}").json()["document"]["revision"] == 1
+        created = client.post(f"/api/designs/{doc}/proposals", json=plan["proposal"])
+        assert created.status_code == 201, created.text
+        assert len(calls) == 1
+
+        proposal = created.json()
+        preview = client.get(proposal["preview_url"])
+        assert preview.status_code == 200, preview.text
+        applied = client.post(
+            f"/api/designs/{doc}/proposals/{proposal['proposal_id']}/apply"
+        )
+        assert applied.status_code == 200, applied.text
+        updated = applied.json()["document"]
+        assert updated["revision"] == 2
+        title = next(node for node in updated["nodes"] if node["node_id"] == "title")
+        assert title["font_size"] == plan["proposal"]["operations"][0]["font_size"]
+        assert client.get(url, headers=_headers()).status_code == 409
+        assert len(calls) == 1
+
+        target = client.get(f"/api/designs/{doc}/approval-target").json()
+        assert target["revision"] == 2
+        approved = client.post(
+            f"/api/designs/{doc}/approvals",
+            json={
+                "approval_id": "repair-reapproval-" + uuid.uuid4().hex,
+                "expected_revision": 2,
+                "spec_digest": target["spec_digest"],
+                "asset_manifest_digest": target["asset_manifest_digest"],
+            },
+            headers=_headers(APPROVER),
+        )
+        assert approved.status_code == 201, approved.text
+        raster = client.get(f"/api/designs/{doc}/revisions/2/approved.png", headers=_headers())
+        assert raster.status_code == 200, raster.text
+        assert raster.headers["x-approved-svg-sha256"] != payload["svg_sha256"]
+        verified = client.post(
+            f"/api/designs/{doc}/revisions/2/visual-runs",
+            json={
+                "operation_id": "vlm_" + uuid.uuid4().hex,
+                "svg_sha256": raster.headers["x-approved-svg-sha256"],
+                "png_sha256": raster.headers["x-raster-png-sha256"],
+            },
+            headers=_headers(),
+        )
+        assert verified.status_code == 201, verified.text
+        assert verified.json()["revision"] == 2
+        assert verified.json()["quality_verified"] is False
+        assert len(calls) == 2
+
+
+def test_journal_repair_plan_refuses_unknown_run(local_vlm, product_bytes, monkeypatch):
+    monkeypatch.setattr(visual_runs, "verify_ollama_model", lambda profile: None)
+
+    def ambiguous(png, profile):
+        raise RuntimeError("unknown completion")
+
+    monkeypatch.setattr(visual_runs, "inspect_approved_png", ambiguous)
+    with TestClient(app) as client:
+        doc, payload = _prepare(client, product_bytes)
+        run = client.post(_url(doc), json=payload, headers=_headers())
+        assert run.json()["status"] == "UNKNOWN"
+        url = _url(doc) + "/" + payload["operation_id"] + "/repair-plan"
+        reply = client.get(url, headers=_headers())
+        assert reply.status_code == 409, reply.text
+        assert reply.json()["error"]["code"] == "VLM_RUN_NOT_EXECUTED"
