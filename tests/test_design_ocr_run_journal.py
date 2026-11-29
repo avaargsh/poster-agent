@@ -1764,8 +1764,39 @@ def test_joint_repair_reads_both_real_journals(ocr_paths, product_bytes, monkeyp
         assert report["quality_verified"] is False
         assert calls == ["ocr", "visual"]
 
+        discovery = f"/api/designs/{doc}/revisions/1/inspection-runs"
+        assert client.get(discovery).status_code == 401
+        assert client.get(discovery, headers=_headers(APPROVER)).status_code == 403
+        for kind, expected in (("ocr", ocr.json()), ("visual", visual.json())):
+            page = client.get(discovery, params={"kind": kind}, headers=_headers())
+            assert page.status_code == 200, page.text
+            result = page.json()
+            assert result["document_id"] == doc
+            assert result["revision"] == 1
+            assert result["kind"] == kind
+            assert result["next_cursor"] is None
+            assert len(result["runs"]) == 1
+            run = result["runs"][0]
+            assert run["operation_id"] == expected["operation_id"]
+            assert run["status"] == "EXECUTED"
+            assert run["png_sha256"] == expected["png_sha256"]
+            assert run["svg_sha256"] == expected["svg_sha256"]
+            assert run["model_profile_sha256"] == expected["model_profile_sha256"]
+            assert "findings" not in run and "observations" not in run
+            assert "principal_id" not in run and "policy_digest" not in run
+        invalid_kind = client.get(discovery, params={"kind": "other"}, headers=_headers())
+        assert invalid_kind.status_code == 422
+        missing = client.get(
+            discovery.replace("/1/", "/99/"), params={"kind": "ocr"}, headers=_headers()
+        )
+        assert missing.status_code == 404
+        assert calls == ["ocr", "visual"]
+
     with TestClient(app) as restarted:
         replay = restarted.get(endpoint, params=params, headers=_headers())
         assert replay.status_code == 200, replay.text
         assert replay.json() == report
+        page = restarted.get(discovery, params={"kind": "ocr"}, headers=_headers())
+        assert page.status_code == 200
+        assert page.json()["runs"][0]["operation_id"] == payload["operation_id"]
         assert calls == ["ocr", "visual"]
