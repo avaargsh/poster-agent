@@ -6,6 +6,7 @@ on:
     types: [ready_for_review, labeled]
     paths:
       - compose.monitoring.yaml
+      - compose.grafana.yaml
       - deploy/monitoring/**
       - app/ops_metrics.py
       - .github/workflows/monitoring-smoke.yml
@@ -72,11 +73,63 @@ jobs:
           PY
           ss -ltn | grep -F '127.0.0.1:9090'
           if ss -ltn | grep -E '(0\.0\.0\.0|\[::\]|\*):9090'; then exit 1; fi
+      - name: Start Grafana with ephemeral admin password
+        run: |
+          password=$(python -c 'import secrets; print(secrets.token_hex(24))')
+          echo "::add-mask::$password"
+          echo "GRAFANA_ADMIN_PASSWORD=$password" >> "$GITHUB_ENV"
+          GRAFANA_ADMIN_PASSWORD="$password" docker compose -f compose.monitoring.yaml -f compose.grafana.yaml up -d grafana
+      - name: Verify provisioned dashboard and datasource query
+        run: |
+          python - <<'PY'
+          import base64
+          import json
+          import os
+          import time
+          import urllib.parse
+          import urllib.request
+
+          credentials = base64.b64encode(("admin:" + os.environ["GRAFANA_ADMIN_PASSWORD"]).encode()).decode()
+
+          def request(path):
+              req = urllib.request.Request("http://127.0.0.1:3000" + path, headers={"Authorization": "Basic " + credentials})
+              with urllib.request.urlopen(req, timeout=5) as response:
+                  return json.load(response)
+
+          for _ in range(40):
+              try:
+                  dashboard = request("/api/dashboards/uid/poster-agent-http")
+                  datasource = request("/api/datasources/uid/poster-prometheus")
+                  assert dashboard["dashboard"]["uid"] == "poster-agent-http"
+                  assert len(dashboard["dashboard"]["panels"]) == 4
+                  assert datasource["url"] == "http://127.0.0.1:9090"
+                  query = urllib.parse.urlencode({"query": 'up{job="poster-agent"}'})
+                  data = request("/api/datasources/proxy/uid/poster-prometheus/api/v1/query?" + query)
+                  result = data["data"]["result"]
+                  if result and float(result[0]["value"][1]) == 1:
+                      print("Grafana provisioned dashboard and real datasource query passed")
+                      break
+              except OSError:
+                  pass
+              time.sleep(3)
+          else:
+              raise SystemExit("Grafana provisioning or datasource query failed")
+          PY
+          ss -ltn | grep -F '127.0.0.1:3000'
+          if ss -ltn | grep -E '(0\.0\.0\.0|\[::\]|\*):3000'; then exit 1; fi
       - name: Logs on failure
         if: failure()
-        run: docker compose -f compose.monitoring.yaml logs --tail=100
+        run: |
+          docker compose -f compose.monitoring.yaml logs --tail=100
+          if [ -n "${GRAFANA_ADMIN_PASSWORD:-}" ]; then
+            docker compose -f compose.monitoring.yaml -f compose.grafana.yaml logs --tail=100 grafana
+          fi
       - name: Clean disposable runner
         if: always()
         run: |
-          docker compose -f compose.monitoring.yaml down --volumes
+          if [ -n "${GRAFANA_ADMIN_PASSWORD:-}" ]; then
+            docker compose -f compose.monitoring.yaml -f compose.grafana.yaml down --volumes
+          else
+            docker compose -f compose.monitoring.yaml down --volumes
+          fi
           docker compose down --volumes --remove-orphans
