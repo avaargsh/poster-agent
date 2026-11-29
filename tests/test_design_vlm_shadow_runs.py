@@ -582,8 +582,9 @@ def test_vlm_journal_state_requires_consistent_terminal_metadata(
         assert len(calls) == 1
 
 
+@pytest.mark.parametrize("changed_pixels", [False, True])
 def test_journal_repair_plan_reuses_findings_without_another_model_call(
-    local_vlm, product_bytes, monkeypatch
+    local_vlm, product_bytes, monkeypatch, changed_pixels
 ):
     calls = []
     monkeypatch.setattr(visual_runs, "verify_ollama_model", lambda profile: None)
@@ -637,6 +638,16 @@ def test_journal_repair_plan_reuses_findings_without_another_model_call(
             headers=_headers(APPROVER),
         )
         assert approved.status_code == 201, approved.text
+        if changed_pixels:
+            with BytesIO() as buffer:
+                Image.new("RGB", (1024, 1024), (50, 60, 70)).save(buffer, "PNG")
+                updated_png = buffer.getvalue()
+            monkeypatch.setattr(
+                rasterization,
+                "_convert_svg_to_png",
+                lambda svg, width, height: (updated_png, "test-raster/1"),
+            )
+            findings.clear()
         raster = client.get(f"/api/designs/{doc}/revisions/2/approved.png", headers=_headers())
         assert raster.status_code == 200, raster.text
         assert raster.headers["x-approved-svg-sha256"] != payload["svg_sha256"]
@@ -660,10 +671,17 @@ def test_journal_repair_plan_reuses_findings_without_another_model_call(
         assert client.get(comparison_url, params=params).status_code == 401
         comparison = client.get(comparison_url, params=params, headers=_headers())
         assert comparison.status_code == 200, comparison.text
-        # Both mock renders deliberately return identical pixels.
-        assert comparison.json()["trend"] == "INCOMPARABLE"
-        assert comparison.json()["reason"] == "SAME_RASTER"
-        assert comparison.json()["quality_verified"] is False
+        result = comparison.json()
+        if changed_pixels:
+            assert result["trend"] == "IMPROVED"
+            assert result["next_action"] == "REVIEW_AND_STOP"
+            assert result["reason"] is None
+        else:
+            assert result["trend"] == "INCOMPARABLE"
+            assert result["reason"] == "SAME_RASTER"
+            assert result["next_action"] == "MANUAL_REVIEW"
+        assert result["quality_verified"] is False
+        assert result["repair_authorized"] is False
         assert len(calls) == 2
 
 
