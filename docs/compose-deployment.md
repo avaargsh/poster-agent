@@ -197,3 +197,29 @@ docker compose exec -T poster python -m scripts.ocr_probe --infer --image data/e
 
 新增 [Container smoke](../.github/workflows/container-smoke.yml)，仅显式 Ready for review、添加 `ci:container` 标签或手动运行触发。针对 default/ocr 两种 CPU 镜像分别验证构建、Compose 启动、HTTP 健康、工作台入口、非 root UID 和两个命名卷在容器重建后仍可读写。默认验证 OCR 包版本及 NOT_RUN 诊断，不运行真实模型。手动 workflow_dispatch 可选 real_ocr，使用合成图片执行真实 OCR 与证据检查。测试使用独立 GitHub-hosted runner 和临时项目卷，清理命令只用于该 CI 环境，用户部署仍不得随意删除数据卷。
 
+
+
+## Canvas 联合检测：Compose 中的固定 OCR 模型
+
+DesignDocument OCR 与普通 OCR probe 使用不同的配置契约。启用 Canvas OCR 前，
+先选择 `POSTER_BUILD_TARGET=ocr`，在容器可见的独立绝对目录中预置两个可信模型；
+例如使用现有 `ocr-cache` 卷下的 `/home/poster/.paddlex/pinned/detector`
+和 `/home/poster/.paddlex/pinned/recognizer`。先启动 OCR 镜像（检测默认关闭），
+由操作员将已准备好的完整模型文件放入上述目录并确保 UID 10001 可读。
+不要把云端密钥或模型权重提交至 Git。
+
+```bash
+# 在已经启动的 OCR 容器内生成与运行时一致的目录摘要，不下载、不推理
+export POSTER_DESIGN_OCR_MODEL_CONFIG_JSON="$(docker compose exec -T poster python -m scripts.ocr_profile --detector /home/poster/.paddlex/pinned/detector --recognizer /home/poster/.paddlex/pinned/recognizer)"
+export POSTER_DESIGN_OCR_RUNS_ENABLED=1
+# 另外按 design-vlm-shadow-runs.md 设置 VLM profile 和 named reviewer policy。
+POSTER_BUILD_TARGET=ocr python3 -m scripts.posterctl start --profile vision
+```
+
+Compose 传递 OCR 开关及 JSON profile；不设置时保持关闭，模型配置缺失时执行
+拒绝。脚本复用运行时目录哈希与 profile 校验，不会下载模型、写入配置、启动检测或
+自动授予审核权限。生成配置并不证明权重真实性；请先确认模型来源。
+现有 ocr-cache 卷可写，并非 OS 级只读模型存储；禁止运行时修改模型，实际部署仍需
+操作员提供只读/不可变模型存储及网络隔离。具体约束见
+[固定模型文档](design-ocr-offline-model-pins.md)。容器 CI 使用合成文件验证配置传递，
+不将该结果视为真实模型推理证据。
