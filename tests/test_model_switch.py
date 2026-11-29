@@ -121,3 +121,19 @@ def test_switch_requires_explicit_confirmation(monkeypatch):
     with pytest.raises(SystemExit) as exc:
         model_switch.main()
     assert exc.value.code == 2
+
+def test_switch_carries_vision_revision_through_doctor_and_start():
+    calls, read, execute = fake_runtime(
+        readings=["0, GPU-abc, 24000, 1000", "0, GPU-abc, 24000, 16000"]
+    )
+    revision = "a" * 40
+    switch_model(
+        "vision",
+        "0",
+        16000,
+        env={"POSTER_VISION_REVISION": revision},
+        inventory=read,
+        operator=execute,
+    )
+    assert calls[0][2]["POSTER_VISION_REVISION"] == revision
+    assert calls[-1][2]["POSTER_VISION_REVISION"] == revision
