@@ -197,3 +197,18 @@ docker compose exec -T poster python -m scripts.ocr_probe --infer --image data/e
 
 新增 [Container smoke](../.github/workflows/container-smoke.yml)，仅显式 Ready for review、添加 `ci:container` 标签或手动运行触发。针对 default/ocr 两种 CPU 镜像分别验证构建、Compose 启动、HTTP 健康、工作台入口、非 root UID 和两个命名卷在容器重建后仍可读写。默认验证 OCR 包版本及 NOT_RUN 诊断，不运行真实模型。手动 workflow_dispatch 可选 real_ocr，使用合成图片执行真实 OCR 与证据检查。测试使用独立 GitHub-hosted runner 和临时项目卷，清理命令只用于该 CI 环境，用户部署仍不得随意删除数据卷。
 
+
+
+## Optional GPU free-memory floor
+
+The existing `posterctl doctor/install/start` preflight checks GPU allocation and validates the NVIDIA inventory. Set a positive integer MiB floor explicitly in the operator's shell for each selected service:
+
+```bash
+# Example threshold only; not a recommended model memory requirement.
+export POSTER_VISION_MIN_FREE_MIB=16000
+VISION_GPU=0 python3 -m scripts.posterctl doctor --profile vision
+```
+
+Available variables: `POSTER_GENERATE_MIN_FREE_MIB`, `POSTER_EDIT_MIN_FREE_MIB`, `POSTER_VISION_MIN_FREE_MIB`. Unset variables preserve advisory-only behavior (`NOT_CONFIGURED`). Invalid inventory or a configured floor exceeding currently free memory blocks preflight; meeting the floor reports `MINIMUM_MET`, not model fit. This is a read-only observation, not a reservation. Set thresholds from measured workload requirements and account for weights, KV/activation buffers, resolution, batching, quantization and allocator overhead. Existing running models can consume memory, so a configured floor can also block a restart until they are stopped. Real NVIDIA runtime compatibility and actual model-memory fit remain unverified; no automatic GPU eviction or model loading is performed.
+
+Focused verification: `uv run --locked python -m pytest -q tests/test_gpu_capacity.py tests/test_deployment_preflight.py`.
