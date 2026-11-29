@@ -82,7 +82,9 @@ def restore_volume(archive: Path, volume: str, sha256: str, *, run=docker) -> di
                 ]
             )
         except (BackupError, OSError) as exc:
-            raise BackupError("volume recovery failed; inspect the new volume before reuse") from exc
+            raise BackupError(
+                "volume recovery failed; inspect the new volume before reuse"
+            ) from exc
     return {
         **receipt,
         "status": "VOLUME_RESTORED",
