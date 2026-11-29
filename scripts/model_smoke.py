@@ -3,11 +3,9 @@
 Readiness is not inference, and a response is not a quality or provenance claim.
 No cloud fallback, redirects, environment proxy, automatic retry or user media.
 """
-
 from __future__ import annotations
 
 import argparse
-import base64
 import io
 import json
 import os
@@ -18,9 +16,14 @@ from PIL import Image
 
 from app.image_provider import (
     MAX_IMAGE_RESPONSE_BYTES,
-    ImageProviderError,
-    _decode_inline_image,
-    _open_image,
+)
+from app.local_model_provider import (
+    ModelCallError,
+    _decode_image_reply,
+    _request,
+    edit_image,
+    inspect_image,
+    verify_model,
 )
 
 SERVICES = {
@@ -30,28 +33,7 @@ SERVICES = {
 }
 
 
-class SmokeError(RuntimeError):
-    pass
-
-
-def _request(client, method, url, *, limit=65536, expect_json=True, **kwargs):
-    try:
-        with client.stream(method, url, **kwargs) as response:
-            if response.status_code != 200:
-                raise SmokeError(f"HTTP {response.status_code}")
-            data = bytearray()
-            for chunk in response.iter_bytes():
-                if len(data) + len(chunk) > limit:
-                    raise SmokeError("response exceeds limit")
-                data.extend(chunk)
-        if not expect_json:
-            return None
-        parsed = json.loads(data)
-        if not isinstance(parsed, dict):
-            raise SmokeError("invalid JSON envelope")
-        return parsed
-    except (httpx.HTTPError, ValueError, RecursionError) as exc:
-        raise SmokeError("local service request failed") from exc
+SmokeError = ModelCallError
 
 
 def _sample_png():
@@ -64,83 +46,27 @@ def check_service(client, service, model, *, infer=False):
     port, _, _ = SERVICES[service]
     base = f"http://127.0.0.1:{port}"
     started = time.monotonic()
-    _request(client, "GET", base + "/health", expect_json=False)
-    listing = _request(client, "GET", base + "/v1/models")
-    rows = listing.get("data")
-    if (
-        not isinstance(rows, list)
-        or sum(isinstance(row, dict) and row.get("id") == model for row in rows) != 1
-    ):
-        raise SmokeError("expected model not uniquely listed")
+    verify_model(client, base, model)
     result = {"service": service, "model": model, "status": "READY"}
     if infer:
         if service == "vision":
-            encoded = base64.b64encode(_sample_png()).decode("ascii")
-            payload = {
-                "model": model,
-                "max_tokens": 64,
-                "temperature": 0,
-                "stream": False,
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": "Describe the dominant color of this image."},
-                            {
-                                "type": "image_url",
-                                "image_url": {"url": "data:image/png;base64," + encoded},
-                            },
-                        ],
-                    }
-                ],
-            }
-            reply = _request(client, "POST", base + "/v1/chat/completions", json=payload)
-            choices = reply.get("choices")
-            if reply.get("model") != model or not isinstance(choices, list) or len(choices) != 1:
-                raise SmokeError("invalid vision response")
-            choice = choices[0]
-            message = choice.get("message") if isinstance(choice, dict) else None
-            if (
-                not isinstance(message, dict)
-                or message.get("role") != "assistant"
-                or not isinstance(message.get("content"), str)
-                or not message["content"].strip()
-                or choice.get("finish_reason") != "stop"
-            ):
-                raise SmokeError("incomplete vision response")
+            inspect_image(
+                client, model, _sample_png(), "Describe the dominant color of this image.",
+                max_tokens=64,
+            )
         else:
-            payload = {
-                "model": model,
-                "prompt": "Create a simple blue gradient background, no text.",
-                "size": "512x512",
-                "n": 1,
-                "response_format": "b64_json",
-            }
             if service == "edit":
-                payload["prompt"] = "Change the red square to blue."
-                reply = _request(
-                    client,
-                    "POST",
-                    base + "/v1/images/edits",
-                    limit=MAX_IMAGE_RESPONSE_BYTES,
-                    data={k: str(v) for k, v in payload.items()},
-                    files={"image": ("sample.png", _sample_png(), "image/png")},
-                )
+                image = edit_image(client, model, _sample_png(), "Change the red square to blue.")
             else:
+                payload = {
+                    "model": model, "prompt": "Create a simple blue gradient background, no text.",
+                    "size": "512x512", "n": 1, "response_format": "b64_json",
+                }
                 reply = _request(
-                    client,
-                    "POST",
-                    base + "/v1/images/generations",
-                    limit=MAX_IMAGE_RESPONSE_BYTES,
-                    json=payload,
+                    client, "POST", base + "/v1/images/generations",
+                    limit=MAX_IMAGE_RESPONSE_BYTES, json=payload,
                 )
-            items = reply.get("data")
-            if not isinstance(items, list) or len(items) != 1 or not isinstance(items[0], dict):
-                raise SmokeError("invalid image envelope")
-            try:
-                image = _open_image(_decode_inline_image(items[0].get("b64_json")))
-            except ImageProviderError as exc:
-                raise SmokeError("invalid inline image") from exc
+                image = _decode_image_reply(reply)
             result["image_size"] = list(image.size)
         result["status"] = "INFERENCE_RESPONSE_VALIDATED"
     result["elapsed_ms"] = round((time.monotonic() - started) * 1000)
@@ -152,9 +78,7 @@ def check_service(client, service, model, *, infer=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("services", nargs="+", choices=list(SERVICES))
-    parser.add_argument(
-        "--infer", action="store_true", help="explicitly run one synthetic inference"
-    )
+    parser.add_argument("--infer", action="store_true", help="explicitly run one synthetic inference")
     args = parser.parse_args()
     failed = False
     with httpx.Client(
