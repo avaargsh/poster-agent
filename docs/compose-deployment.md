@@ -156,3 +156,10 @@ uv run --locked python -m pytest -q tests/test_posterctl.py tests/test_deploymen
 ```
 
 Docker 参数参考：https://docs.docker.com/reference/cli/docker/compose/up/ 与 https://docs.docker.com/reference/cli/docker/compose/ps/ 。
+
+
+### 共享 Mask 修复执行器
+
+`app/masked_repair.py` 提供 `execute_masked_repair`，CLI 与未来工作台可复用同一执行逻辑。输入原图与二值 Mask 必须在调用模型前通过几何校验，候选输出不得缩放。返回候选 RGB 图、原始输入 SHA-256、Mask SHA-256 和可编辑像素数量。这些字段是本地输入与像素合成记录，不是模型权重证明、持久化操作账本或发布授权。调用方仍负责 revision 绑定、明确授权、持久化及幂等处理。
+
+离线测试：`uv run --locked python -m pytest -q tests/test_masked_repair.py tests/test_mask_composite.py tests/test_local_model_provider.py`。
