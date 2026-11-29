@@ -63,3 +63,25 @@ python3 -m scripts.recovery_smoke poster-recovery-migration
 ```
 
 要求恢复卷带有恢复工具创建的操作标识、没有容器挂载，且本机已构建 poster-agent-poster 镜像。将恢复卷只读挂载到临时容器，复制数据到容器自身的 /app/data 后以 UID 10001 启动真实应用，检查 /health 和首页；网络禁用、不发布端口、不拉取镜像、不发起模型请求。退出后临时容器删除，原恢复卷及现有业务卷均不修改。需要足够容器可写层磁盘空间；恢复卷检查期间不得并发挂载或写入。仅证明恢复数据可复制且应用基本启动，不能替代实际业务记录、素材引用、数据库和模型功能的验证。未自动切换业务卷，生产迁移仍需人工确认。新增 Docker CI 步骤待执行确认。
+
+
+## CPU 恢复应用切换与回滚
+
+先检查恢复卷数据库、业务记录与隔离启动，再显式停止原项目并启动独立恢复项目：
+
+```bash
+python3 -m scripts.recovery_smoke poster-recovery-migration
+python3 -m scripts.posterctl stop
+python3 -m scripts.recovery_cutover start poster-recovery-migration --confirm
+```
+
+恢复项目固定为 poster-agent-recovery，仅启动本机已构建的 poster-agent-poster 应用镜像，使用原端口 8000 的 loopback 监听，不继承原 Compose 的模型、凭据或 OCR 缓存配置。恢复卷须存在且带操作标识，原应用必须已停止，拒绝其他容器挂载与不同恢复卷切换。恢复应用会写入新卷；此流程不是完整生产迁移。不得并发执行运维命令或启动原应用，不支持远程 Docker。
+
+回滚：
+
+```bash
+python3 -m scripts.recovery_cutover stop poster-recovery-migration --confirm
+python3 -m scripts.posterctl start
+```
+
+回滚不会合并恢复期间的新数据，也不会删除新旧数据卷。原项目的 posterctl backup 仍只支持原业务卷，恢复项目的数据备份、正式接管及模型服务迁移尚未实现。若启动失败，检查恢复项目容器状态，必要时先停止恢复项目，再启动原项目；不要在未确认停止前启动两套应用。集成测试将检查真实恢复项目启动、数据读取、恢复卷独立写入、停止及原项目重启；待实际执行通过后才宣称切换验证成功。
