@@ -252,6 +252,32 @@ ON design_ocr_runs (document_id, revision, principal_id, policy_digest, operatio
 CREATE INDEX IF NOT EXISTS idx_design_vlm_runs_discovery
 ON design_vlm_runs (document_id, revision, principal_id, policy_digest, operation_id);
 
+CREATE TABLE IF NOT EXISTS design_background_candidates (
+    operation_id TEXT PRIMARY KEY,
+    document_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    approval_id TEXT NOT NULL,
+    principal_id TEXT NOT NULL,
+    policy_digest TEXT NOT NULL,
+    request_fingerprint TEXT NOT NULL,
+    svg_sha256 TEXT NOT NULL,
+    png_sha256 TEXT NOT NULL,
+    mask_sha256 TEXT NOT NULL,
+    model_name TEXT NOT NULL,
+    rasterizer TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('EXECUTING','EXECUTED','UNKNOWN')),
+    reason TEXT,
+    candidate_png BLOB,
+    candidate_sha256 TEXT,
+    FOREIGN KEY (document_id, revision) REFERENCES revisions(document_id, revision),
+    FOREIGN KEY (document_id, approval_id)
+        REFERENCES design_approvals(document_id, approval_id),
+    CHECK ((status = 'EXECUTED' AND candidate_png IS NOT NULL AND candidate_sha256 IS NOT NULL)
+        OR (status <> 'EXECUTED' AND candidate_png IS NULL AND candidate_sha256 IS NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_background_candidates_document
+ON design_background_candidates (document_id);
+
 CREATE TABLE IF NOT EXISTS design_repair_sessions (
     session_id TEXT PRIMARY KEY,
     document_id TEXT NOT NULL,
@@ -360,6 +386,13 @@ class DesignRepository:
         try:
             with self._connect() as connection:
                 connection.executescript(_SCHEMA)
+                connection.execute(
+                    """
+                    UPDATE design_background_candidates
+                    SET status = 'UNKNOWN', reason = 'RECOVERED_AFTER_RESTART'
+                    WHERE status = 'EXECUTING'
+                    """
+                )
                 # Existing local design databases predate the pinned-model
                 # column. Keep old run records readable with NULL provenance;
                 # all newly admitted runs must carry the profile digest.
