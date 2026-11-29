@@ -60,8 +60,11 @@ POSTER_DESIGN_OCR_MODEL_CONFIG_JSON={"schema_version":1,"text_detection_model_di
 The directory digest is SHA-256 of compact, UTF-8 JSON containing a sorted
 list of `[relative POSIX path, file byte length, file SHA-256]` for all
 regular files under the model directory. The scanner rejects symlinks,
-special files, empty trees, unreadable entries, more than 256 files, deep
-nesting, individual files larger than 2 GiB and bundles larger than 4 GiB.
+special files, empty trees, unreadable entries, more than 256 files or
+256 subdirectories (including empty ones, excluding the root), deep nesting,
+individual files larger than 2 GiB and bundles larger than 4 GiB.
+Accepted trees retain the same file-based digest format. The directory count
+limits traversal, not filesystem enumeration memory for a single directory.
 Those limits are a v1 local policy and must be reviewed for larger models.
 The scanner also compares device, inode, mode, size, mtime and ctime across
 file enumeration, descriptor open, read completion and final path lookup.
