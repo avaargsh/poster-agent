@@ -91,7 +91,19 @@ jobs:
           cid=$(docker ps --quiet --filter label=com.docker.compose.project=poster-agent-recovery --filter label=com.docker.compose.service=poster)
           test -n "$cid"
           docker exec "$cid" python -c "from pathlib import Path; import sqlite3; assert Path('/app/data/backup-smoke.txt').read_text() == 'synthetic'; db=sqlite3.connect('/app/data/backup-smoke.sqlite3'); assert db.execute('SELECT value FROM smoke').fetchall() == [('synthetic',)]; db.close(); Path('/app/data/cutover-only.txt').write_text('recovered')"
+          if python -m scripts.volume_backup "$RUNNER_TEMP/recovery-live.tar.gz" --stopped --recovery-volume poster-recovery-ci; then
+            echo "Unexpected live recovery-volume backup success"
+            exit 1
+          fi
+          test ! -e "$RUNNER_TEMP/recovery-live.tar.gz"
           python -m scripts.recovery_cutover stop poster-recovery-ci --confirm
+      - name: Re-export stopped recovery project and verify new business data
+        run: |
+          python -m scripts.volume_backup "$RUNNER_TEMP/recovery.tar.gz" --stopped --recovery-volume poster-recovery-ci > "$RUNNER_TEMP/recovery-receipt.json"
+          digest=$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["sha256"])' "$RUNNER_TEMP/recovery-receipt.json")
+          python -m scripts.data_backup restore "$RUNNER_TEMP/recovery.tar.gz" "$RUNNER_TEMP/recovered-again" --sha256 "$digest"
+          test "$(cat "$RUNNER_TEMP/recovered-again/cutover-only.txt")" = recovered
+          python -m scripts.sqlite_verify --stopped "$RUNNER_TEMP/recovered-again/backup-smoke.sqlite3"
       - name: Restart original application and confirm original data unchanged
         run: |
           docker compose up -d --wait --wait-timeout 180 poster

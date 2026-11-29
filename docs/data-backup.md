@@ -84,4 +84,17 @@ python3 -m scripts.recovery_cutover stop poster-recovery-migration --confirm
 python3 -m scripts.posterctl start
 ```
 
-回滚不会合并恢复期间的新数据，也不会删除新旧数据卷。原项目的 posterctl backup 仍只支持原业务卷，恢复项目的数据备份、正式接管及模型服务迁移尚未实现。若启动失败，检查恢复项目容器状态，必要时先停止恢复项目，再启动原项目；不要在未确认停止前启动两套应用。集成测试将检查真实恢复项目启动、数据读取、恢复卷独立写入、停止及原项目重启；待实际执行通过后才宣称切换验证成功。
+回滚不会合并恢复期间的新数据，也不会删除新旧数据卷。原项目的 posterctl backup 仍只支持原业务卷；恢复项目可使用下文显式卷备份命令，正式接管及模型服务迁移尚未实现。若启动失败，检查恢复项目容器状态，必要时先停止恢复项目，再启动原项目；不要在未确认停止前启动两套应用。集成测试将检查真实恢复项目启动、数据读取、恢复卷独立写入、停止及原项目重启；待实际执行通过后才宣称切换验证成功。
+
+
+## 恢复项目再次备份
+
+切换后新产生的数据仍保存在恢复卷。回滚前或计划迁移时，停止恢复应用并显式选择该卷：
+
+```bash
+python3 -m scripts.recovery_cutover stop poster-recovery-migration --confirm
+python3 -m scripts.volume_backup ./recovery-backup.tar.gz --stopped \
+    --recovery-volume poster-recovery-migration
+```
+
+工具验证恢复卷的名称、操作标识、恢复项目容器及实际挂载，拒绝活动写入容器，复制前后复查停止状态。默认备份命令仍仅面向原项目；不会自动选择卷或合并两套业务数据。归档可使用已有摘要校验、SQLite 检查与新卷恢复流程；要求可信本机 Docker、串行运维和全部写入停止，不提供跨进程锁。新增真实 CI 步骤覆盖切换后的新增文件再次归档与恢复，待执行确认。
