@@ -645,6 +645,25 @@ def _session_response(result: dict, status: int = 200):
     )
 
 
+@router.get("/api/designs/{document_id}/repair-sessions")
+def list_repair_sessions(
+    document_id: str,
+    request: Request,
+    limit: Annotated[int, Query(ge=1, le=20)] = 10,
+    after: Annotated[str | None, Query(pattern=r"^repair_[0-9a-f]{32}$")] = None,
+):
+    """Discover persisted sessions without executing models or accepting quality."""
+    try:
+        result = _repair_session_store(document_id, request).list(limit=limit, after=after)
+        return _session_response(result)
+    except ReviewerAccessError as exc:
+        return _error_response(exc.status, exc.code, exc.message)
+    except DesignError as exc:
+        return _design_error_response(exc)
+    except Exception:
+        return _unexpected_error_response()
+
+
 @router.post("/api/designs/{document_id}/repair-sessions")
 def create_repair_session(document_id: str, payload: CreateRepairSession, request: Request):
     try:
