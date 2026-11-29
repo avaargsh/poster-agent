@@ -12,6 +12,7 @@ from PIL import Image
 
 import app.designs.ocr_runs as ocr_runs
 import app.designs.rasterization as rasterization
+import app.designs.visual_runs as visual_runs
 from app.designs.ocr_model_policy import model_directory_sha256
 from app.main import app
 from app.ocr_provider import OCRLines, OCRUnavailable
@@ -1708,3 +1709,66 @@ def test_manual_ocr_smoke_rejects_untrusted_raster_before_inference(
     assert not anchor.exists()
     assert submitted == []
     assert inference_calls == []
+
+
+def test_joint_repair_reads_both_real_journals(ocr_paths, product_bytes, monkeypatch):
+    monkeypatch.setenv("POSTER_DESIGN_VLM_RUNS_ENABLED", "1")
+    monkeypatch.setenv(
+        "POSTER_DESIGN_VLM_MODEL_CONFIG_JSON",
+        json.dumps({"schema_version": 1, "model": "llava:latest", "digest": "sha256:" + "d" * 64}),
+    )
+    calls = []
+
+    def recognize(image, **kwargs):
+        calls.append("ocr")
+        return _ocr_lines()
+
+    def inspect(png, profile):
+        calls.append("visual")
+        return [
+            {
+                "finding_id": "contrast-1",
+                "category": "contrast",
+                "severity": "minor",
+                "confidence": 0.7,
+                "explanation": "Low title contrast",
+                "suggested_action": "REVIEW_STYLE",
+                "region": {"x": 0.1, "y": 0.1, "width": 0.3, "height": 0.2},
+            }
+        ]
+
+    monkeypatch.setattr(ocr_runs, "recognize", recognize)
+    monkeypatch.setattr(visual_runs, "verify_ollama_model", lambda profile: None)
+    monkeypatch.setattr(visual_runs, "inspect_approved_png", inspect)
+    with TestClient(app) as client:
+        doc, payload = _prepare(client, product_bytes)
+        ocr = client.post(_url(doc), json=payload, headers=_headers())
+        assert ocr.status_code == 201, ocr.text
+        assert ocr.json()["status"] == "EXECUTED"
+        visual_payload = {**payload, "operation_id": "vlm_" + uuid.uuid4().hex}
+        visual_url = f"/api/designs/{doc}/revisions/1/visual-runs"
+        visual = client.post(visual_url, json=visual_payload, headers=_headers())
+        assert visual.status_code == 201, visual.text
+        assert visual.json()["status"] == "EXECUTED"
+        endpoint = visual_url + "/" + visual_payload["operation_id"] + "/unified-repair"
+        params = {"ocr_operation_id": payload["operation_id"]}
+        response = client.get(endpoint, params=params, headers=_headers())
+        assert response.status_code == 200, response.text
+        report = response.json()
+        assert report["next_action"] == "REVIEW_OCR_FIRST"
+        assert report["proposal"] is None
+        assert report["visual_observations"][0]["explanation"] == "Low title contrast"
+        assert report["evidence"]["ocr_model_profile_sha256"] == (
+            ocr.json()["model_profile_sha256"]
+        )
+        assert report["evidence"]["visual_model_profile_sha256"] == (
+            visual.json()["model_profile_sha256"]
+        )
+        assert report["quality_verified"] is False
+        assert calls == ["ocr", "visual"]
+
+    with TestClient(app) as restarted:
+        replay = restarted.get(endpoint, params=params, headers=_headers())
+        assert replay.status_code == 200, replay.text
+        assert replay.json() == report
+        assert calls == ["ocr", "visual"]
