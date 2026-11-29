@@ -42,6 +42,7 @@ from .ocr_runs import OCRRunJournal, OCRRunRequest, submit_ocr_run
 from .proposals import EditProposalRequest
 from .rasterization import RasterFontUnavailable, RasterInvalid, RasterUnavailable, rasterize_svg
 from .rendering import render_svg
+from .repair_planner import plan_visual_repairs
 from .reviewer_auth import ReviewerAccessError, reviewer_for_request
 from .service import (
     DesignManager,
@@ -628,11 +629,22 @@ def preview_design_visual_critic(
     request: Request,
     revision: Annotated[int, Path(ge=1)],
 ):
-    """Compare untrusted visual suggestions with the current approved raster.
+    """Compare untrusted visual suggestions with the current approved raster."""
+    return _visual_preview(document_id, payload, request, revision, repair=False)
 
-    No VLM is executed and no edit, journal event or release decision is made.
-    Recheck the authoritative revision after rasterization to reject races.
-    """
+
+@router.post("/api/designs/{document_id}/revisions/{revision}/repair-plan-preview")
+def preview_design_repair_plan(
+    document_id: str,
+    payload: VisualCriticObservationRequest,
+    request: Request,
+    revision: Annotated[int, Path(ge=1)],
+):
+    """Draft a version-bound proposal without persisting or applying edits."""
+    return _visual_preview(document_id, payload, request, revision, repair=True)
+
+
+def _visual_preview(document_id, payload, request, revision, *, repair: bool):
     try:
         reviewer = reviewer_for_request(request, "export")
         repository = _manager(request).repository()
@@ -640,12 +652,17 @@ def preview_design_visual_critic(
         target = repository.ocr_target(document_id, revision, required_policy_digest=policy_digest)
         svg = repository.approved_svg(document_id, revision, required_policy_digest=policy_digest)
         raster = rasterize_svg(svg)
+        result = preview_unattested_visual(target, raster, payload)
+        if repair:
+            document = repository.get(document_id)
+            if document.revision != revision:
+                raise VisualSourceMismatch()
+            result = plan_visual_repairs(document, payload, result["critic_fingerprint_sha256"])
         if (
             repository.ocr_target(document_id, revision, required_policy_digest=policy_digest)
             != target
         ):
             raise VisualSourceMismatch()
-        result = preview_unattested_visual(target, raster, payload)
     except ReviewerAccessError as exc:
         return _error_response(exc.status, exc.code, exc.message)
     except DesignError as exc:
