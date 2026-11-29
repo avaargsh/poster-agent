@@ -11,6 +11,7 @@ from pathlib import Path
 
 from scripts.data_backup import BackupError
 from scripts.deployment_preflight import PROFILE_SERVICES
+from scripts.pinned_vision import DEFAULT_MODEL, PinnedVisionError, validate_pin
 from scripts.volume_backup import backup_volume
 from scripts.volume_restore import restore_volume
 
@@ -71,6 +72,27 @@ def execute(command, profiles, *, run=run_command, env=None, wait_timeout=1800, 
             "POSTER_IMAGE_PROVIDER": "vllm_omni" if "generate" in profiles else "dashscope",
         }
     )
+    # An explicit shell pin opts selected vision into the offline overlay.
+    # Stop/status must remain usable even when a pin is missing or invalid.
+    pinned = "vision" in profiles and "POSTER_VISION_REVISION" in actual_env
+    if pinned:
+        try:
+            model, revision = validate_pin(
+                actual_env.get("VISION_MODEL") or DEFAULT_MODEL,
+                actual_env["POSTER_VISION_REVISION"],
+            )
+        except PinnedVisionError as exc:
+            raise OpsError(str(exc)) from exc
+        actual_env.update(
+            {
+                "VISION_MODEL": model,
+                "POSTER_VISION_REVISION": revision,
+                "COMPOSE_FILE": os.pathsep.join(
+                    [str(ROOT / "compose.yaml"), str(ROOT / "compose.vision-pinned.yaml")]
+                ),
+                "COMPOSE_PATH_SEPARATOR": os.pathsep,
+            }
+        )
     prefix = compose_prefix(profiles)
     all_prefix = compose_prefix(ALL_PROFILES)
     selected = [PROFILE_SERVICES[p] for p in profiles]
@@ -80,6 +102,8 @@ def execute(command, profiles, *, run=run_command, env=None, wait_timeout=1800, 
         for profile in profiles:
             preflight.extend(["--profile", profile])
         run(preflight, actual_env)
+        if pinned and command in {"doctor", "start"}:
+            run([sys.executable, "-m", "scripts.pinned_vision"], actual_env)
         if command == "doctor":
             return
 
@@ -101,10 +125,9 @@ def execute(command, profiles, *, run=run_command, env=None, wait_timeout=1800, 
             raise OpsError("unselected GPU service active; explicitly stop before switching")
         run(
             prefix
+            + ["up", "-d"]
+            + (["--no-build", "--pull", "never"] if pinned else ["--build"])
             + [
-                "up",
-                "-d",
-                "--build",
                 "--wait",
                 "--wait-timeout",
                 str(wait_timeout),
