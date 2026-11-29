@@ -623,9 +623,7 @@ def get_design_visual_shadow_run(
     )
 
 
-@router.get(
-    "/api/designs/{document_id}/revisions/{revision}/visual-runs/{operation_id}/comparison"
-)
+@router.get("/api/designs/{document_id}/revisions/{revision}/visual-runs/{operation_id}/comparison")
 def compare_design_visual_shadow_runs(
     document_id: str,
     request: Request,
