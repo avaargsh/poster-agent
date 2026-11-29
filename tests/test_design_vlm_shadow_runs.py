@@ -615,9 +615,7 @@ def test_journal_repair_plan_reuses_findings_without_another_model_call(
         proposal = created.json()
         preview = client.get(proposal["preview_url"])
         assert preview.status_code == 200, preview.text
-        applied = client.post(
-            f"/api/designs/{doc}/proposals/{proposal['proposal_id']}/apply"
-        )
+        applied = client.post(f"/api/designs/{doc}/proposals/{proposal['proposal_id']}/apply")
         assert applied.status_code == 200, applied.text
         updated = applied.json()["document"]
         assert updated["revision"] == 2
