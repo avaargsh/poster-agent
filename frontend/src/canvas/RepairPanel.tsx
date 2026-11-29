@@ -6,6 +6,8 @@ import { validateDraftForDesign } from './repairDraftGuard';
 import { appendSession, createSession, listSessions, readSession, sessionPattern } from './repairSessions';
 import type { RepairSession, SessionSummary } from './repairSessions';
 import { ocrPattern, readUnifiedReview } from './unifiedReview';
+import { listInspections, matchingOcrRuns } from './inspectionDiscovery';
+import type { InspectionKind, InspectionRun } from './inspectionDiscovery';
 
 type Plan = Awaited<ReturnType<typeof readRepairPlan>>;
 
@@ -23,6 +25,11 @@ export function RepairPanel({
     const [operationId, setOperationId] = useState('');
     const [token, setToken] = useState('');
     const [ocrId, setOcrId] = useState('');
+    const [visualRuns, setVisualRuns] = useState<InspectionRun[]>([]);
+    const [ocrRuns, setOcrRuns] = useState<InspectionRun[]>([]);
+    const [visualCursor, setVisualCursor] = useState<string | null>(null);
+    const [ocrCursor, setOcrCursor] = useState<string | null>(null);
+    const [inspectionsListed, setInspectionsListed] = useState(false);
     const [joint, setJoint] = useState<Awaited<ReturnType<typeof readUnifiedReview>> | null>(null);
     const [plan, setPlan] = useState<Plan | null>(null);
     const [sessionId, setSessionId] = useState('');
@@ -59,6 +66,55 @@ export function RepairPanel({
             if (controller.current === current) controller.current = null;
             if (!current.signal.aborted) setBusy(false);
         }
+    }
+
+    function selectVisual(id: string) {
+        setOperationId(id);
+        setOcrId('');
+        setPlan(null);
+        setJoint(null);
+        setError('');
+    }
+
+    function selectOcr(id: string) {
+        setOcrId(id);
+        setPlan(null);
+        setJoint(null);
+        setError('');
+    }
+
+    function discoverInspections() {
+        setVisualRuns([]);
+        setOcrRuns([]);
+        setVisualCursor(null);
+        setOcrCursor(null);
+        setInspectionsListed(false);
+        setPlan(null);
+        setJoint(null);
+        void perform(async (signal) => {
+            const visual = await listInspections(scope, 'visual', token, request, undefined, signal);
+            const ocr = await listInspections(scope, 'ocr', token, request, undefined, signal);
+            if (signal.aborted) return;
+            setVisualRuns(visual.runs);
+            setOcrRuns(ocr.runs);
+            setVisualCursor(visual.next_cursor);
+            setOcrCursor(ocr.next_cursor);
+            setInspectionsListed(true);
+        });
+    }
+
+    function moreInspections(kind: InspectionKind, after: string) {
+        void perform(async (signal) => {
+            const page = await listInspections(scope, kind, token, request, after, signal);
+            if (signal.aborted) return;
+            if (kind === 'visual') {
+                setVisualRuns(previous => [...previous, ...page.runs].slice(-100));
+                setVisualCursor(page.next_cursor);
+            } else {
+                setOcrRuns(previous => [...previous, ...page.runs].slice(-100));
+                setOcrCursor(page.next_cursor);
+            }
+        });
     }
 
     function load() {
@@ -125,6 +181,8 @@ export function RepairPanel({
         });
     }
 
+    const selectedVisual = visualRuns.find(run => run.operation_id === operationId);
+    const matchedOcr = selectedVisual ? matchingOcrRuns(selectedVisual, ocrRuns) : [];
     const validRun = /^vlm_[a-f0-9]{32}$/.test(operationId);
     const canAppend = session?.state === 'OPEN' && session.remaining_rounds > 0 &&
         design.revision === session.current_revision + 1 && validRun &&
@@ -136,7 +194,7 @@ export function RepairPanel({
                 <h2>视觉修复</h2>
                 <button type="button" disabled={busy} onClick={onClose}>返回属性</button>
             </div>
-            <p className="canvas-hint">当前版本 {design.revision}。输入已执行的视觉检查记录，读取受限修复建议；不重新调用模型，不自动应用或发布。</p>
+            <p className="canvas-hint">当前版本 {design.revision}。查询并选择已有检测记录，读取受限修复建议；不重新调用模型，不自动应用或发布。</p>
             <p className="canvas-hint">可选填入同版本 OCR 检查记录，优先人工核对文字、价格和 CTA；仅允许保存受限字号建议。</p>
             {error && <p role="alert" className="canvas-field-error">{error}</p>}
             <fieldset disabled={busy || disabled}>
@@ -144,20 +202,14 @@ export function RepairPanel({
                     视觉检查操作 ID
                     <input aria-label="视觉检查操作 ID" value={operationId} maxLength={36}
                         placeholder="vlm_…" onChange={(event) => {
-                            setOperationId(event.target.value.trim());
-                            setJoint(null);
-                            setPlan(null);
-                            setError('');
+                            selectVisual(event.target.value.trim());
                         }} />
                 </label>
                 <label className="canvas-field">
                     OCR 检查操作 ID（可选）
                     <input aria-label="OCR 检查操作 ID" value={ocrId} maxLength={36}
                         placeholder="ocr_…" onChange={event => {
-                            setOcrId(event.target.value.trim());
-                            setJoint(null);
-                            setPlan(null);
-                            setError('');
+                            selectOcr(event.target.value.trim());
                         }} />
                 </label>
                 <label className="canvas-field">
@@ -165,6 +217,13 @@ export function RepairPanel({
                     <input type="password" autoComplete="off" value={token}
                         aria-label="视觉修复审核凭据" onChange={(event) => {
                             setToken(event.target.value);
+                            setOperationId('');
+                            setOcrId('');
+                            setVisualRuns([]);
+                            setOcrRuns([]);
+                            setVisualCursor(null);
+                            setOcrCursor(null);
+                            setInspectionsListed(false);
                             setJoint(null);
                             setSession(null);
                             setSessionId('');
@@ -175,6 +234,34 @@ export function RepairPanel({
                             setError('');
                         }} />
                 </label>
+                <button type="button" disabled={!token.trim()} onClick={discoverInspections}>查询当前版本检测记录</button>
+                {inspectionsListed && (
+                    <>
+                        <p className="canvas-hint">仅可选择已完成的视觉记录和同一审批、SVG、PNG、渲染器的 OCR 记录。列表不是验收证明。</p>
+                        <h3>视觉检测记录</h3>
+                        {visualRuns.length === 0 && <p className="canvas-hint">暂无视觉检测记录。</p>}
+                        <ul className="canvas-proposal-changes">
+                            {visualRuns.map(run => <li key={run.operation_id}>
+                                <button type="button" disabled={run.status !== 'EXECUTED'}
+                                    aria-pressed={operationId === run.operation_id} onClick={() => selectVisual(run.operation_id)}>
+                                    {run.started_at} · {run.status} · {run.operation_id}
+                                </button>
+                            </li>)}
+                        </ul>
+                        {visualCursor && <button type="button" onClick={() => moreInspections('visual', visualCursor)}>更多视觉记录</button>}
+                        <h3>同源 OCR 检测</h3>
+                        {matchedOcr.length === 0 && <p className="canvas-hint">当前已加载记录中暂无匹配项。</p>}
+                        <ul className="canvas-proposal-changes">
+                            {matchedOcr.map(run => <li key={run.operation_id}>
+                                <button type="button" aria-pressed={ocrId === run.operation_id} onClick={() => selectOcr(run.operation_id)}>
+                                    {run.started_at} · {run.operation_id}
+                                </button>
+                            </li>)}
+                        </ul>
+                        {ocrCursor && <button type="button" onClick={() => moreInspections('ocr', ocrCursor)}>更多 OCR 记录</button>}
+                        <button type="button" onClick={() => selectOcr('')}>仅视觉修复</button>
+                    </>
+                )}
                 <button type="button" disabled={!validRun || !token.trim() || (!!ocrId && !ocrPattern.test(ocrId))}
                     onClick={load}>{ocrId ? '读取联合修复计划' : '读取修复计划'}</button>
                 {joint && (
