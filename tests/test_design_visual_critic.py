@@ -279,3 +279,26 @@ def test_preview_obeys_export_scope(design_paths, product_bytes, monkeypatch):
         allowed = client.post(url, json=payload, headers={"Authorization": f"Bearer {exporter}"})
         assert allowed.status_code == 200, allowed.text
         assert allowed.json()["repair_authorized"] is False
+
+
+def test_repair_plan_preview_is_read_only_and_rejects_wrong_raster(
+    design_paths, product_bytes, monkeypatch
+):
+    _use_fake_raster(monkeypatch)
+    with TestClient(app) as client:
+        doc = _create(client, product_bytes)
+        _approve(client, doc)
+        payload = _payload(client, doc)
+        url = f"/api/designs/{doc}/revisions/1/repair-plan-preview"
+        response = client.post(url, json=payload)
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result["revision"] == 1
+        assert result["proposal"] is None
+        assert result["findings"][0]["disposition"] == "MANUAL_REVIEW"
+        assert result["repair_authorized"] is False
+        assert result["requires_human_review"] is True
+        assert response.headers["cache-control"] == "no-store"
+        assert client.get(f"/api/designs/{doc}").json()["document"]["revision"] == 1
+        wrong = client.post(url, json={**payload, "png_sha256": "f" * 64})
+        assert wrong.status_code == 409
