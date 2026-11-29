@@ -835,7 +835,10 @@ def _journaled_repair_plan(
                 result = combine_repair_reviews(ocr, plan_ocr_review(ocr), checked, result)
             except ValueError:
                 raise VisualSourceMismatch() from None
-            if repository.ocr_target(document_id, revision, required_policy_digest=policy) != target:
+            if (
+                repository.ocr_target(document_id, revision, required_policy_digest=policy)
+                != target
+            ):
                 raise VisualSourceMismatch()
     except OCRModelProfileError:
         return _error_response(
