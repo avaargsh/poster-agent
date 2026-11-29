@@ -87,3 +87,38 @@ uv run --locked python -m pytest -q tests/test_deployment_preflight.py tests/tes
 ```
 
 参考对应固定版本协议：https://docs.vllm.ai/projects/vllm-omni/en/v0.32.0/serving/ 。当前 Visual Critic 的 Ollama digest 证据契约保持不变；vLLM 模型名称不是权重 digest，后续接入需要独立 provider 身份和运行账本版本，不能复用 Ollama 的真实性字段。
+
+## 统一运维命令 posterctl
+
+使用宿主机 Python 3（仅标准库）、本地 Linux Docker Engine 与支持 --wait 的 Compose v2。先由操作员安装 Docker、NVIDIA 驱动及 Container Toolkit；不自动 sudo、不修改系统、不安装驱动。以下命令在仓库根目录执行。
+
+```bash
+# CPU-only 安装与启动（不下载模型权重）
+python3 -m scripts.posterctl doctor
+python3 -m scripts.posterctl install
+python3 -m scripts.posterctl start
+
+# 切换至本地图像生成
+python3 -m scripts.posterctl stop
+GENERATION_GPU=0 python3 -m scripts.posterctl start --profile generate
+
+# 完整三模型部署（需三张可用 GPU）
+python3 -m scripts.posterctl stop
+GENERATION_GPU=0 EDIT_GPU=1 VISION_GPU=2 python3 -m scripts.posterctl start \
+  --profile generate --profile edit --profile vision --wait-timeout 3600
+
+python3 -m scripts.posterctl status
+python3 -m scripts.posterctl smoke --profile generate
+python3 -m scripts.posterctl smoke --profile generate --infer
+python3 -m scripts.posterctl stop
+```
+
+doctor 仅预检；install 构建应用并拉取显式选择的模型服务镜像，不启动服务；start 预检后构建并等待所选服务健康，默认等待上限 1800 秒；stop 停止所有项目服务并保留容器和数据卷；status 列出所有项目容器。未选择 generate 时保留 DashScope 路由（本地渲染无需 Key），选择 generate 自动启用 Omni。命令固定本仓库 Compose 文件和项目名，显式 Profile 覆盖继承的 COMPOSE_PROFILES。镜像和 GPU 配置仍来自环境变量/本仓库 .env。
+
+切换 Profile 前显式 stop；拒绝未选中的运行中、重启中、暂停或删除中的 GPU 容器。不提供跨进程 GPU 租约，禁止并行运行运维命令；其他项目、手动 Docker 命令或外部进程仍需操作员协调。start 超时或失败不自动删除服务、重试推理或回滚，请先 status 检查。健康状态只证明本机服务响应，不证明真实模型推理；smoke --infer 单独执行。远程 Docker context、共享服务器和公网部署不受支持。
+
+```bash
+uv run --locked python -m pytest -q tests/test_posterctl.py tests/test_deployment_preflight.py
+```
+
+Docker 参数参考：https://docs.docker.com/reference/cli/docker/compose/up/ 与 https://docs.docker.com/reference/cli/docker/compose/ps/ 。
