@@ -93,7 +93,9 @@ def test_unlocked_background_is_removed_but_non_background_is_retained(monkeypat
     background_mask.plan_background_mask(document, _svg(document), _raster(alpha))
 
 
-@pytest.mark.parametrize("mode,fill", [("RGB", 0), ("RGBA", (0, 0, 0, 0)), ("RGBA", (0, 0, 0, 255))])
+@pytest.mark.parametrize(
+    "mode,fill", [("RGB", 0), ("RGBA", (0, 0, 0, 0)), ("RGBA", (0, 0, 0, 255))]
+)
 def test_refuses_missing_alpha_or_degenerate_mask(monkeypatch, mode, fill):
     document = _document()
     monkeypatch.setattr(
