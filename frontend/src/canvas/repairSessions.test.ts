@@ -5,6 +5,7 @@ import type { RepairTransport } from './repairRequests';
 
 const doc = 'doc_demo';
 const id = 'repair_' + 'a'.repeat(32);
+const cursor = 'repair_' + '0'.repeat(32);
 const op = 'vlm_' + 'b'.repeat(32);
 const summary = {
     session_id: id, baseline_revision: 1, current_revision: 1,
@@ -29,9 +30,9 @@ test('discovers only matching document and passes cursor without storing credent
     const calls: { path: string; init: RequestInit }[] = [];
     const result = await listSessions(doc, 'token', transport({
         schema_version: 1, document_id: doc, sessions: [summary], next_cursor: null,
-    }, calls), id);
+    }, calls), cursor);
     assert.equal(result.sessions[0].session_id, id);
-    assert.equal(calls[0].path, '/api/designs/doc_demo/repair-sessions?limit=10&after=' + id);
+    assert.equal(calls[0].path, '/api/designs/doc_demo/repair-sessions?limit=10&after=' + cursor);
     assert.equal(calls[0].init.cache, 'no-store');
     assert.equal(new Headers(calls[0].init.headers).get('Authorization'), 'Bearer token');
 });
