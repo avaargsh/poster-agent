@@ -21,13 +21,20 @@ def sample_backup(tmp_path):
 
 def fake_docker(*, existing="", fail_import=False):
     calls = []
+    labels = {}
 
     def run(args):
         calls.append(args)
         if args[1:3] == ["volume", "ls"]:
             return existing
         if args[1:3] == ["volume", "create"]:
+            key, value = args[args.index("--label") + 1].split("=", 1)
+            labels[key] = value
             return args[-1]
+        if args[1:3] == ["volume", "inspect"]:
+            return labels["poster.recovery.operation"]
+        if args[1] == "ps":
+            return ""
         if args[1] == "run":
             if fail_import:
                 raise BackupError("copy failed")
