@@ -69,6 +69,19 @@ jobs:
           docker compose exec -T poster python -c "import paddle,paddleocr; assert paddle.__version__ == '3.2.0'; assert paddleocr.__version__ == '3.3.0'"
           docker compose exec -T poster python -m scripts.ocr_probe --output /tmp/ocr-diagnosis.json
           docker compose exec -T poster python -c "import json; from pathlib import Path; report=json.loads(Path('/tmp/ocr-diagnosis.json').read_text()); assert report['status']=='NOT_RUN'; assert report['model_invocation_completed'] is False"
+      - name: Verify opt-in OCR profile reaches the running container (synthetic files only)
+        if: ${{ matrix.target == 'ocr' }}
+        run: |
+          docker compose exec -T poster python -c "import os; assert os.environ.get('POSTER_DESIGN_OCR_RUNS_ENABLED') == '0'"
+          docker compose exec -T poster python -c "from pathlib import Path; root=Path('/home/poster/.paddlex/ci-pins'); [(root/name).mkdir(parents=True) for name in ('detector','recognizer')]; [(root/name/'weights.bin').write_bytes(b'synthetic-not-model') for name in ('detector','recognizer')]"
+          profile="$(docker compose exec -T poster python -m scripts.ocr_profile --detector /home/poster/.paddlex/ci-pins/detector --recognizer /home/poster/.paddlex/ci-pins/recognizer)"
+          export POSTER_DESIGN_OCR_MODEL_CONFIG_JSON="$profile"
+          export POSTER_DESIGN_OCR_RUNS_ENABLED=1
+          docker compose up -d --force-recreate --wait --wait-timeout 180 poster
+          docker compose exec -T poster python -c "import os; from app.designs.ocr_model_policy import load_model_profile; assert os.environ['POSTER_DESIGN_OCR_RUNS_ENABLED']=='1'; profile=load_model_profile(os.environ['POSTER_DESIGN_OCR_MODEL_CONFIG_JSON']); assert profile.detector_dir=='/home/poster/.paddlex/ci-pins/detector'"
+          curl --fail --silent --show-error http://127.0.0.1:8000/health
+          unset POSTER_DESIGN_OCR_MODEL_CONFIG_JSON POSTER_DESIGN_OCR_RUNS_ENABLED
+          docker compose up -d --force-recreate --wait --wait-timeout 180 poster
       - name: Explicit real OCR inference on synthetic input only
         if: ${{ matrix.target == 'ocr' && github.event_name == 'workflow_dispatch' && inputs.real_ocr }}
         timeout-minutes: 15
