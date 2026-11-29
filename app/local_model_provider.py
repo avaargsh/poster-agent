@@ -31,9 +31,7 @@ class ModelCallError(RuntimeError):
 
 
 def local_client() -> httpx.Client:
-    return httpx.Client(
-        trust_env=False, follow_redirects=False, timeout=httpx.Timeout(300, connect=5)
-    )
+    return httpx.Client(trust_env=False, follow_redirects=False, timeout=httpx.Timeout(300, connect=5))
 
 
 def _request(client, method, url, *, limit=65536, expect_json=True, **kwargs):
@@ -63,9 +61,10 @@ def verify_model(client: httpx.Client, base: str, model: str) -> None:
     _request(client, "GET", base + "/health", expect_json=False)
     listing = _request(client, "GET", base + "/v1/models")
     rows = listing.get("data")
-    if not isinstance(rows, list) or sum(
-        isinstance(row, dict) and row.get("id") == model for row in rows
-    ) != 1:
+    if (
+        not isinstance(rows, list)
+        or sum(isinstance(row, dict) and row.get("id") == model for row in rows) != 1
+    ):
         raise ModelCallError("expected model not uniquely listed")
 
 
@@ -110,17 +109,30 @@ def edit_image(
         raise ModelCallError("unsupported image output size")
     png = _normalize_png(source)
     reply = _request(
-        client, "POST", EDIT_BASE + "/v1/images/edits", limit=MAX_IMAGE_RESPONSE_BYTES,
-        data={"model": model, "prompt": prompt, "size": size, "n": "1",
-              "response_format": "b64_json"},
+        client,
+        "POST",
+        EDIT_BASE + "/v1/images/edits",
+        limit=MAX_IMAGE_RESPONSE_BYTES,
+        data={
+            "model": model,
+            "prompt": prompt,
+            "size": size,
+            "n": "1",
+            "response_format": "b64_json",
+        },
         files={"image": ("source.png", png, "image/png")},
     )
     return _decode_image_reply(reply)
 
 
 def inspect_image(
-    client: httpx.Client, model: str, source: bytes, prompt: str, *,
-    system_prompt: str | None = None, max_tokens: int = 512
+    client: httpx.Client,
+    model: str,
+    source: bytes,
+    prompt: str,
+    *,
+    system_prompt: str | None = None,
+    max_tokens: int = 512,
 ) -> str:
     """Return complete assistant text, not trusted observations or approval."""
     _validate_text(model, 256)
@@ -132,15 +144,27 @@ def inspect_image(
     if system_prompt is not None:
         _validate_text(system_prompt, 4000)
         messages.append({"role": "system", "content": system_prompt})
-    messages.append({"role": "user", "content": [
-        {"type": "text", "text": prompt},
-        {"type": "image_url", "image_url": {"url": "data:image/png;base64," + encoded}},
-    ]})
+    messages.append(
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64," + encoded}},
+            ],
+        }
+    )
     reply = _request(
-        client, "POST", VISION_BASE + "/v1/chat/completions",
+        client,
+        "POST",
+        VISION_BASE + "/v1/chat/completions",
         limit=MAX_TEXT_RESPONSE_BYTES,
-        json={"model": model, "max_tokens": max_tokens, "temperature": 0,
-              "stream": False, "messages": messages},
+        json={
+            "model": model,
+            "max_tokens": max_tokens,
+            "temperature": 0,
+            "stream": False,
+            "messages": messages,
+        },
     )
     choices = reply.get("choices")
     if reply.get("model") != model or not isinstance(choices, list) or len(choices) != 1:
@@ -148,8 +172,10 @@ def inspect_image(
     choice = choices[0]
     message = choice.get("message") if isinstance(choice, dict) else None
     if (
-        not isinstance(message, dict) or message.get("role") != "assistant"
-        or not isinstance(message.get("content"), str) or not message["content"].strip()
+        not isinstance(message, dict)
+        or message.get("role") != "assistant"
+        or not isinstance(message.get("content"), str)
+        or not message["content"].strip()
         or choice.get("finish_reason") != "stop"
     ):
         raise ModelCallError("incomplete vision response")
