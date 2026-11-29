@@ -55,10 +55,35 @@ def test_frontend_changes_receive_merge_and_source_build_checks():
     first, second = checkout_positions
     assert "ref" not in steps[first].get("with", {})
     assert steps[second]["with"]["ref"] == SOURCE_HEAD
-    for start, end in [(first, second), (second, len(steps))]:
-        commands = "\n".join(step.get("run", "") for step in steps[start:end])
-        assert "npm ci" in commands
-        assert "npm run check" in commands
+    for start, end, verifier, sha in [
+        (first, second, "verify_merge", "${{ github.sha }}"),
+        (second, len(steps), "verify_head", SOURCE_HEAD),
+    ]:
+        lane = steps[start:end]
+        commands = "\n".join(step.get("run", "") for step in lane)
+        assert commands.index("npm ci") < commands.index("npm run test:canvas")
+        assert commands.index("npm run test:canvas") < commands.index("npm run build")
+        check = next(step for step in lane if step.get("id") == verifier)
+        assert "git diff --exit-code" in check["run"]
+        assert "git ls-files --others --exclude-standard" in check["run"]
+        for path in (
+            "../app/templates/index.html",
+            "../app/static/workbench",
+            "../app/templates/canvas.html",
+            "../app/static/canvas",
+        ):
+            assert check["run"].count(path) == 2
+        upload = next(
+            step for step in lane if step.get("uses", "").startswith("actions/upload-artifact@")
+        )
+        assert lane.index(check) < lane.index(upload)
+        assert upload["if"] == "${{ failure() && steps." + verifier + ".outcome == 'failure' }}"
+        assert sha in upload["with"]["name"]
+        assert upload["with"]["include-hidden-files"] == "true"
+        assert upload["with"]["retention-days"] == "1"
+        assert upload["with"]["if-no-files-found"] == "error"
+        assert not check.get("continue-on-error")
+        assert not upload.get("continue-on-error")
 
 
 @pytest.mark.parametrize("has_mcp", [False, True])
