@@ -1,0 +1,84 @@
+name: Container smoke
+
+# Only explicit deployment validation; no automatic push/synchronize runs.
+on:
+  workflow_dispatch:
+    inputs:
+      real_ocr:
+        description: "Run genuine OCR on a synthetic poster (downloads model weights)"
+        type: boolean
+        default: false
+  pull_request:
+    types: [ready_for_review, labeled]
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - compose.yaml
+      - .github/workflows/container-smoke.yml
+
+permissions:
+  contents: read
+
+jobs:
+  container-smoke:
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' ||
+          github.event.action == 'ready_for_review' ||
+          (github.event.action == 'labeled' && github.event.label.name == 'ci:container') }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [default, ocr]
+    env:
+      COMPOSE_PROJECT_NAME: poster-ci-${{ github.run_id }}-${{ github.run_attempt }}
+      POSTER_BUILD_TARGET: ${{ matrix.target }}
+      POSTER_IMAGE_PROVIDER: dashscope
+    steps:
+      - name: Checkout exact PR head or dispatched commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Record source and validate Compose
+        run: |
+          git rev-parse HEAD
+          docker compose version
+          docker compose config --quiet
+      - name: Build selected CPU image
+        run: docker compose build poster
+      - name: Start actual Compose application
+        run: |
+          docker compose up -d --wait --wait-timeout 180 poster
+          curl --fail --silent --show-error http://127.0.0.1:8000/health
+          curl --fail --silent --show-error http://127.0.0.1:8000/ > /dev/null
+      - name: Check non-root process and persistent volume permissions
+        run: |
+          docker compose exec -T poster python -c "import os,pathlib; assert os.getuid() == 10001; pathlib.Path('/app/data/.container-smoke').write_text('ok'); pathlib.Path('/home/poster/.paddlex/.container-smoke').write_text('ok')"
+      - name: Recreate container and verify volume persistence
+        run: |
+          docker compose up -d --force-recreate --wait --wait-timeout 180 poster
+          docker compose exec -T poster python -c "from pathlib import Path; assert Path('/app/data/.container-smoke').read_text() == 'ok'; assert Path('/home/poster/.paddlex/.container-smoke').read_text() == 'ok'"
+      - name: Verify lightweight runtime does not contain OCR
+        if: ${{ matrix.target == 'default' }}
+        run: docker compose exec -T poster python -c "import importlib.util; assert importlib.util.find_spec('paddle') is None; assert importlib.util.find_spec('paddleocr') is None"
+      - name: Check OCR runtime imports and diagnostic report
+        if: ${{ matrix.target == 'ocr' }}
+        run: |
+          docker compose exec -T poster python -c "import paddle,paddleocr; assert paddle.__version__ == '3.2.0'; assert paddleocr.__version__ == '3.3.0'"
+          docker compose exec -T poster python -m scripts.ocr_probe --output /tmp/ocr-diagnosis.json
+          docker compose exec -T poster python -c "import json; from pathlib import Path; report=json.loads(Path('/tmp/ocr-diagnosis.json').read_text()); assert report['status']=='NOT_RUN'; assert report['model_invocation_completed'] is False"
+      - name: Explicit real OCR inference on synthetic input only
+        if: ${{ matrix.target == 'ocr' && github.event_name == 'workflow_dispatch' && inputs.real_ocr }}
+        timeout-minutes: 15
+        run: |
+          docker compose exec -T poster python -m scripts.generate_demo
+          docker compose exec -T poster python -m scripts.ocr_probe --infer --include-text --image data/examples/sample_preview.png --output /tmp/ocr-infer.json
+          docker compose exec -T poster python -m scripts.verify_real_ocr_evidence --probe /tmp/ocr-infer.json --image data/examples/sample_preview.png --expected-platform Linux --output /tmp/ocr-verified.json
+      - name: Container logs on failure
+        if: failure()
+        run: docker compose logs --tail=100 poster
+      - name: Clean isolated CI project
+        if: always()
+        run: docker compose down --volumes --remove-orphans

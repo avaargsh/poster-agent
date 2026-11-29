@@ -38,7 +38,7 @@ POSTER_IMAGE_PROVIDER=vllm_omni GENERATION_GPU=0 EDIT_GPU=1 VISION_GPU=2 \
 - 8092：Qwen-Image-Edit-2511，/v1/images/edits
 - 8093：Qwen2.5-VL-7B-Instruct，/v1/chat/completions
 
-图像编辑和视觉理解已提供独立模型容器、复用适配器及显式候选图/视觉诊断 CLI，尚未连接画布修复及持久化 Visual Critic 执行账本。不能把服务健康或接口返回视为商品质量验收。OCR 容器运行时与生产级权限仍待开发。单 GPU 环境请分时运行模型，先停止不需要的服务；服务未启动时对应能力不可用。默认 GPU 0/1/2 为不同设备，并非自动调度。量化、缓存和并行参数需按具体模型、显卡及官方 recipe 验证后配置。
+图像编辑和视觉理解已提供独立模型容器、复用适配器及显式候选图/视觉诊断 CLI，尚未连接画布修复及持久化 Visual Critic 执行账本。不能把服务健康或接口返回视为商品质量验收。可选 CPU OCR 镜像已配置，实际容器运行验证尚待完成；生产级权限仍待开发。单 GPU 环境请分时运行模型，先停止不需要的服务；服务未启动时对应能力不可用。默认 GPU 0/1/2 为不同设备，并非自动调度。量化、缓存和并行参数需按具体模型、显卡及官方 recipe 验证后配置。
 
 ## 运维
 
@@ -174,3 +174,26 @@ uv run --locked python -m scripts.local_model_candidate recheck ./source.png \\
 不调用模型、不需要 GPU、无需 --apply。对同尺寸归一化 RGB 像素逐像素比较，输出原图、候选及 Mask 的 SHA-256、可编辑像素数和区域内外改变像素数。MASK_PRESERVED（退出码 0）只表示至少一个可编辑像素变化且保护区无变化；NO_PIXEL_CHANGE 与 PROTECTED_PIXELS_CHANGED 返回非零。错误输入也返回非零。此检查不证明修复有效、OCR 正确、商品语义一致、模型运行真实性或发布资格，不更新设计或审批。
 
 离线测试：`uv run --locked python -m pytest -q tests/test_candidate_recheck.py tests/test_masked_repair.py tests/test_mask_composite.py`。
+
+
+## 可选 PaddleOCR CPU 容器
+
+默认 `POSTER_BUILD_TARGET=default` 不安装 OCR 重依赖。Linux x86_64 主机可显式选择 `ocr` 镜像，沿用现有 PaddleOCR 3.3.0 锁定依赖和官方 CPU 索引的 PaddlePaddle 3.2.0。后者不在 uv.lock 中；构建先同步锁定依赖，再安装平台引擎，运行时直接使用镜像内 Python。构建会检查两个包的导入和版本，不加载模型。
+
+```bash
+POSTER_BUILD_TARGET=ocr python3 -m scripts.posterctl install
+POSTER_BUILD_TARGET=ocr python3 -m scripts.posterctl start
+# 诊断，不执行推理
+docker compose exec -T poster python -m scripts.ocr_probe
+# 显式真实推理：首次可能下载模型
+docker compose exec -T poster python -m scripts.generate_demo
+docker compose exec -T poster python -m scripts.ocr_probe --infer --image data/examples/sample_preview.png
+```
+
+可以同时选择图像生成、编辑或视觉理解 Profile。每次 build/start 使用相同 POSTER_BUILD_TARGET，或在本地 .env 中配置。OCR 运行于 Poster 应用进程内的 CPU，并非独立 RPC 服务；默认镜像仍可无 OCR 启动。PaddleX 缓存 `ocr-cache` 与业务卷分离；缓存目录以应用 UID 10001 初始化，不要删除业务卷。模型下载、缓存实际复用、OCR 精度、CPU 内存及容器兼容性均需要真实运行验证。本镜像当前未完成 Docker 构建验证。
+
+
+### 容器验证 CI
+
+新增 [Container smoke](../.github/workflows/container-smoke.yml)，仅显式 Ready for review、添加 `ci:container` 标签或手动运行触发。针对 default/ocr 两种 CPU 镜像分别验证构建、Compose 启动、HTTP 健康、工作台入口、非 root UID 和两个命名卷在容器重建后仍可读写。默认验证 OCR 包版本及 NOT_RUN 诊断，不运行真实模型。手动 workflow_dispatch 可选 real_ocr，使用合成图片执行真实 OCR 与证据检查。测试使用独立 GitHub-hosted runner 和临时项目卷，清理命令只用于该 CI 环境，用户部署仍不得随意删除数据卷。
+

@@ -17,11 +17,14 @@ x-omni: &omni
     start_period: 30m
 services:
   poster:
-    build: .
+    build:
+      context: .
+      target: ${POSTER_BUILD_TARGET:-default}
     network_mode: host
     restart: unless-stopped
     volumes:
       - poster-data:/app/data
+      - ocr-cache:/home/poster/.paddlex
     environment:
       POSTER_IMAGE_PROVIDER: ${POSTER_IMAGE_PROVIDER:-dashscope}
       DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
@@ -92,3 +95,4 @@ services:
 volumes:
   poster-data:
   model-cache:
+  ocr-cache:
