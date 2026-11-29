@@ -459,3 +459,50 @@ def test_smoke_refuses_journal_rasterizer_mismatch_before_replay(smoke_environme
     assert len(submissions) == 1
     assert not (output / "evidence.json").exists()
     assert not anchor.exists()
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("revision", True),
+        ("revision", 1.0),
+        ("spec_digest", "not-a-digest"),
+        ("asset_manifest_digest", "not-a-digest"),
+        ("renderer_version", ""),
+        ("renderer_version", None),
+    ],
+)
+def test_smoke_refuses_malformed_approval_target_before_approval(tmp_path, monkeypatch, key, value):
+    calls = []
+    target = {
+        "revision": 1,
+        "spec_digest": "a" * 64,
+        "asset_manifest_digest": "b" * 64,
+        "renderer_version": "synthetic-renderer/1",
+    }
+    target[key] = value
+
+    def request(client, method, path, expected, **kwargs):
+        calls.append((method, path))
+        if path == "/api/designs":
+            return json.dumps({"document": {"document_id": "synthetic", "revision": 1}}).encode(), {}
+        if path.endswith("/approval-target"):
+            return json.dumps(target).encode(), {}
+        raise smoke.SmokeError("unexpected request after invalid approval target")
+
+    monkeypatch.setattr(smoke, "_request", request)
+    output = tmp_path / "evidence"
+    anchor = tmp_path / "digest.txt"
+    with pytest.raises(smoke.SmokeError):
+        smoke.run_smoke(None, output, anchor, APPROVER, EXPORTER)
+
+    outcome = json.loads((output / "outcome.json").read_text(encoding="utf-8"))
+    assert calls == [
+        ("POST", "/api/designs"),
+        ("GET", "/api/designs/synthetic/approval-target"),
+    ]
+    assert outcome["stage"] == "approve"
+    assert outcome["execution_state"] == "NOT_SUBMITTED"
+    assert not (output / "approval.json").exists()
+    assert not (output / "operation-request.json").exists()
+    assert not anchor.exists()

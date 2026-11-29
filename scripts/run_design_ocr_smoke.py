@@ -170,7 +170,15 @@ def run_smoke(
         stage = "approve"
         raw, _ = _request(client, "GET", root + "/approval-target", 200)
         target = _object(raw)
-        _check(target["revision"] == revision, "approval target changed")
+        _check(
+            type(target.get("revision")) is int
+            and target["revision"] == revision
+            and _sha(target.get("spec_digest"))
+            and _sha(target.get("asset_manifest_digest"))
+            and isinstance(target.get("renderer_version"), str)
+            and bool(target["renderer_version"].strip()),
+            "invalid or changed approval target",
+        )
         approval_id = "approval-" + uuid4().hex
         approval = {
             "approval_id": approval_id,
