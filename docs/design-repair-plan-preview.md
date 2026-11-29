@@ -57,8 +57,10 @@ policy. No inference or mutation occurs. A historical comparison does not
 reapprove the current design.
 
 The comparator requires two EXECUTED runs in increasing revision order, with
-the same document, model profile, asset manifest, SVG renderer and rasterizer
-identity, and different PNG hashes. Otherwise it reports INCOMPARABLE with a
+the same document, model profile, asset references, SVG renderer and rasterizer
+identity, and different PNG hashes. The server verifies each historical
+revision-bound approval manifest separately, then compares a stable digest
+of the asset references that excludes revision. Otherwise it reports INCOMPARABLE with a
 reason. Counts are cumulative per category at info-or-higher, minor-or-higher
 and major severity. A decrease without any increases is IMPROVED; increases
 without decreases are REGRESSED; both directions are MIXED. Equal nonempty
