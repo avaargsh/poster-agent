@@ -27,6 +27,7 @@ from app.review_service import ReviewNotFound, get_run
 from app.schemas import PosterSpec
 
 from .approvals import ApprovalRequest, snapshot_digests
+from .background_candidates import BackgroundCandidateRequest, read_candidate, submit_candidate
 from .background_mask import plan_background_mask
 from .commands import CommandBatch
 from .errors import (
@@ -87,6 +88,8 @@ _DOMAIN_STATUS = {
     "OCR_RUN_NOT_EXECUTED": 409,
     "VISUAL_SOURCE_MISMATCH": 409,
     "BACKGROUND_MASK_UNAVAILABLE": 409,
+    "MASK_EXECUTION_BUSY": 409,
+    "MASK_LIMIT_REACHED": 409,
     "VLM_REVIEWER_REQUIRED": 403,
     "VLM_EXECUTION_BUSY": 409,
     "VLM_JOURNAL_CORRUPT": 409,
@@ -1152,6 +1155,98 @@ def preview_background_mask(
             "X-Design-Release-Ready": "false",
         },
     )
+
+
+@router.post("/api/designs/{document_id}/revisions/{revision}/background-candidates")
+def execute_background_candidate(
+    document_id: str,
+    payload: BackgroundCandidateRequest,
+    request: Request,
+    revision: Annotated[int, Path(ge=1)],
+):
+    """Explicit local edit; only a separate candidate, never a design command."""
+    if os.environ.get("POSTER_DESIGN_MASKED_REPAIR_ENABLED") != "1":
+        return _error_response(403, "MASK_EXECUTION_DISABLED", "local masked repair disabled")
+    try:
+        reviewer = reviewer_for_request(request, "export")
+        if reviewer is None:
+            return _error_response(
+                403, "VLM_REVIEWER_REQUIRED", "named export reviewer policy required"
+            )
+        model = os.environ.get("OMNI_EDIT_MODEL", "Qwen/Qwen-Image-Edit-2511")
+        if not model.strip() or len(model) > 256:
+            return _error_response(503, "MASK_MODEL_UNAVAILABLE", "local edit model unavailable")
+        result, created = submit_candidate(
+            _manager(request).repository(),
+            document_id,
+            revision,
+            payload,
+            principal=reviewer.principal_id,
+            policy=reviewer.policy_digest,
+            model=model,
+        )
+        return JSONResponse(
+            content=result,
+            status_code=201 if created else 200,
+            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+        )
+    except ReviewerAccessError as exc:
+        return _error_response(exc.status, exc.code, exc.message)
+    except DesignError as exc:
+        return _design_error_response(exc, asset_invalid_status=409)
+    except RasterUnavailable:
+        return _error_response(503, "DESIGN_RASTER_UNAVAILABLE", "rasterizer unavailable")
+    except RasterInvalid:
+        return _error_response(503, "DESIGN_RASTER_INVALID", "approved raster unavailable")
+    except Exception:
+        return _unexpected_error_response()
+
+
+@router.get("/api/designs/{document_id}/revisions/{revision}/background-candidates/{operation_id}")
+@router.get(
+    "/api/designs/{document_id}/revisions/{revision}/background-candidates/"
+    "{operation_id}/candidate.png"
+)
+def get_background_candidate(
+    document_id: str,
+    request: Request,
+    revision: Annotated[int, Path(ge=1)],
+    operation_id: Annotated[str, Path(pattern=r"^mask_[0-9a-f]{32}$")],
+):
+    try:
+        reviewer = reviewer_for_request(request, "export")
+        if reviewer is None:
+            return _error_response(
+                403, "VLM_REVIEWER_REQUIRED", "named export reviewer policy required"
+            )
+        result, blob = read_candidate(
+            _manager(request).repository(),
+            document_id,
+            revision,
+            operation_id,
+            principal=reviewer.principal_id,
+            policy=reviewer.policy_digest,
+        )
+        headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+        if request.url.path.endswith("/candidate.png"):
+            if blob is None:
+                return _error_response(409, "MASK_CANDIDATE_UNAVAILABLE", "no candidate image")
+            return Response(
+                content=blob,
+                media_type="image/png",
+                headers={
+                    **headers,
+                    "X-Candidate-SHA256": result["candidate_sha256"],
+                    "X-Design-Release-Ready": "false",
+                },
+            )
+        return JSONResponse(content=result, headers=headers)
+    except ReviewerAccessError as exc:
+        return _error_response(exc.status, exc.code, exc.message)
+    except DesignError as exc:
+        return _design_error_response(exc, asset_invalid_status=409)
+    except Exception:
+        return _unexpected_error_response()
 
 
 @router.post("/api/designs/{document_id}/revisions/{revision}/ocr-runs")
