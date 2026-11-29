@@ -612,18 +612,49 @@ def test_journal_repair_plan_reuses_findings_without_another_model_call(
         assert created.status_code == 201, created.text
         assert len(calls) == 1
 
-        changed = client.post(
-            f"/api/designs/{doc}/commands",
-            json={
-                "command_id": "repair-plan-stale-0001",
-                "actor": "user",
-                "expected_revision": 1,
-                "operations": [{"op": "set_text", "node_id": "title", "text": "新标题"}],
-            },
+        proposal = created.json()
+        preview = client.get(proposal["preview_url"])
+        assert preview.status_code == 200, preview.text
+        applied = client.post(
+            f"/api/designs/{doc}/proposals/{proposal['proposal_id']}/apply"
         )
-        assert changed.status_code == 200, changed.text
+        assert applied.status_code == 200, applied.text
+        updated = applied.json()["document"]
+        assert updated["revision"] == 2
+        title = next(node for node in updated["nodes"] if node["node_id"] == "title")
+        assert title["font_size"] == plan["proposal"]["operations"][0]["font_size"]
         assert client.get(url, headers=_headers()).status_code == 409
         assert len(calls) == 1
+
+        target = client.get(f"/api/designs/{doc}/approval-target").json()
+        assert target["revision"] == 2
+        approved = client.post(
+            f"/api/designs/{doc}/approvals",
+            json={
+                "approval_id": "repair-reapproval-" + uuid.uuid4().hex,
+                "expected_revision": 2,
+                "spec_digest": target["spec_digest"],
+                "asset_manifest_digest": target["asset_manifest_digest"],
+            },
+            headers=_headers(APPROVER),
+        )
+        assert approved.status_code == 201, approved.text
+        raster = client.get(f"/api/designs/{doc}/revisions/2/approved.png", headers=_headers())
+        assert raster.status_code == 200, raster.text
+        assert raster.headers["x-approved-svg-sha256"] != payload["svg_sha256"]
+        verified = client.post(
+            f"/api/designs/{doc}/revisions/2/visual-runs",
+            json={
+                "operation_id": "vlm_" + uuid.uuid4().hex,
+                "svg_sha256": raster.headers["x-approved-svg-sha256"],
+                "png_sha256": raster.headers["x-raster-png-sha256"],
+            },
+            headers=_headers(),
+        )
+        assert verified.status_code == 201, verified.text
+        assert verified.json()["revision"] == 2
+        assert verified.json()["quality_verified"] is False
+        assert len(calls) == 2
 
 
 def test_journal_repair_plan_refuses_unknown_run(local_vlm, product_bytes, monkeypatch):
