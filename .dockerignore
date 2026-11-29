@@ -1,5 +1,7 @@
 **
 !Dockerfile
+!deploy/
+!deploy/model-prepare.Dockerfile
 !pyproject.toml
 !uv.lock
 !README.md
