@@ -7,6 +7,7 @@ on:
     types: [ready_for_review, labeled]
     paths:
       - scripts/volume_backup.py
+      - scripts/volume_restore.py
       - scripts/data_backup.py
       - scripts/sqlite_verify.py
       - .github/workflows/volume-backup-smoke.yml
@@ -68,6 +69,15 @@ jobs:
           with sqlite3.connect(root / "backup-smoke.sqlite3") as db:
               assert db.execute("SELECT value FROM smoke").fetchall() == [("synthetic",)]
           PY
+      - name: Restore archive into a new isolated named volume
+        run: |
+          digest=$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["sha256"])' "$RUNNER_TEMP/backup-receipt.json")
+          python -m scripts.volume_restore "$RUNNER_TEMP/poster.tar.gz" poster-recovery-ci --sha256 "$digest"
+          docker run --rm --pull=never --network=none --user=10001:10001 --entrypoint python --mount type=volume,source=poster-recovery-ci,target=/recovered,readonly poster-agent-poster -c "import os,sqlite3; from pathlib import Path; assert os.getuid() == 10001; assert Path('/recovered/backup-smoke.txt').read_text() == 'synthetic'; db=sqlite3.connect('file:/recovered/backup-smoke.sqlite3?mode=ro', uri=True); assert db.execute('SELECT value FROM smoke').fetchall() == [('synthetic',)]; db.close()"
+          if python -m scripts.volume_restore "$RUNNER_TEMP/poster.tar.gz" poster-recovery-ci --sha256 "$digest"; then
+            echo "Unexpected overwrite of existing recovery volume"
+            exit 1
+          fi
       - name: Restart original application and confirm original data unchanged
         run: |
           docker compose up -d --wait --wait-timeout 180 poster
@@ -78,4 +88,8 @@ jobs:
         run: docker compose logs --tail=100 poster
       - name: Clean only the disposable runner project
         if: always()
-        run: docker compose down --volumes --remove-orphans
+        run: |
+          docker compose down --volumes --remove-orphans
+          if docker volume ls --quiet | grep -Fxq poster-recovery-ci; then
+            docker volume rm poster-recovery-ci
+          fi

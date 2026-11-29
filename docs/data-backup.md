@@ -29,3 +29,17 @@ python3 -m scripts.volume_backup ./poster-backup.tar.gz --stopped
 ### Docker 备份集成测试
 
 新增 [Volume backup smoke](../.github/workflows/volume-backup-smoke.yml) 工作流，在独立 GitHub-hosted Linux runner 使用合成文件和真实 SQLite 测试库，验证运行中容器拒绝备份、停机命名卷导出、摘要校验、恢复至新目录、SQLite 完整性及数据查询、原应用重启后原始数据仍存在。只使用 default 镜像，不需要 GPU、不下载 OCR 模型。工作流仅在明确 Ready for review、ci:backup 标签或手动触发时运行；清理卷仅用于一次性 CI 环境。通过之前不宣称实际卷导出已验证，且该检查不包含恢复到新 Docker 命名卷。
+
+
+## 恢复到全新 Docker 数据卷
+
+先在目标 Linux 主机使用本项目 Compose 构建本地应用镜像（`docker compose build poster`）。从可信渠道获取备份摘要，然后执行：
+
+```bash
+python3 -m scripts.volume_restore ./poster-backup.tar.gz poster-recovery-migration \
+    --sha256 "$EXPECTED_SHA256"
+```
+
+只允许 `poster-recovery-` 前缀且尚不存在的卷；拒绝现有卷与原业务卷。先复用归档恢复及摘要检查，再创建带本次操作标识的独立卷，通过禁止网络、禁止拉取镜像的临时容器导入。恢复目录只读挂载，卷内容必须为空；业务文件归属 UID/GID 10001，文件权限 0600、目录权限 0700。要求可信本机 Docker 和本地 `poster-agent-poster` 镜像。操作期间禁止其他进程挂载或写入该卷，不支持远程 Docker 守护进程。失败时保留可能部分写入的新卷供检查，不自动删除或重试。不会启动服务、切换 Compose 挂载、覆盖现有卷或证明业务恢复成功。切换前需人工确认 SQLite、业务记录及版本兼容性。
+
+集成测试额外验证新卷内合成数据可由 UID 10001 读取、重复恢复被拒绝，并确认原始应用数据仍存在；待新工作流实际运行通过后才能宣称新卷恢复经过真实 Docker 验证。
