@@ -109,3 +109,15 @@ uv run --locked python -m scripts.local_model_candidate critique ./candidate.png
 ```bash
 uv run --locked python -m pytest -q tests/test_local_model_provider.py tests/test_model_smoke.py
 ```
+
+### 二值 Mask 局部候选
+
+```bash
+uv run --locked python -m scripts.local_model_candidate edit ./source.png \
+  --prompt "Improve the background lighting" --mask ./editable.png \
+  --size 1024x1024 --output ./masked-candidate.png --apply
+```
+
+Mask 必须为与归一化 RGB 原图同尺寸的单通道二值 PNG，白色允许修改，黑色保留；拒绝全黑、全白、非二值及尺寸不一致的 Mask。原图必须匹配所选输出尺寸，候选返回尺寸不匹配时拒绝合成，不自动缩放。模型仍收到完整原图；Mask 在模型返回后由确定性像素合成执行，并非模型原生 inpainting 或隐私遮盖。黑色区域与归一化 RGB 原图逐像素一致；白色区域内的商品及文字仍需人工验证。保存新的 PNG 候选文件，不修改业务库。未接入画布自动修复或正式模型账本。
+
+隔离测试：`uv run --locked python -m pytest -q tests/test_mask_composite.py`。
