@@ -16,6 +16,7 @@
 | OCR 来源漂移验证 | [design-ocr-source-drift-probe.md](design-ocr-source-drift-probe.md) | 已审批来源变化的负向验证，不自动重复推理 |
 | Visual Critic 只读预览（实验性） | [design-visual-critic-shadow.md](design-visual-critic-shadow.md) | 已审批图像哈希绑定、视觉缺陷结构化提示，绝不授权修复或发布 |
 | 本地 VLM Shadow 执行（实验性） | [design-vlm-shadow-runs.md](design-vlm-shadow-runs.md) | 显式 Ollama 推理、模型摘要锁定、SQLite 操作记录与 UNKNOWN 恢复；不自动修复 |
+| 修复规划与复验（实验性 API） | [design-repair-plan-preview.md](design-repair-plan-preview.md) | 账本绑定的修复提案、显式应用、新版本检查与缺陷趋势对比；不自动验收 |
 | VLM 质量标注对照（只读） | [design-vlm-shadow-calibration.md](design-vlm-shadow-calibration.md) | 冻结 SKU 人工标签对照、逐类 TP/FP/FN/TN、UNKNOWN 不计负例、完整分母 |
 | 本地启动、单 Worker 与网络暴露边界 | [local-only-deployment.md](local-only-deployment.md) | 回环 IP 启动、执行账本、LangGraph 检查点及海报目录的 POSIX 独占锁、禁止非本机暴露 |
 | 文件持久化与崩溃恢复 | [storage-recovery.md](storage-recovery.md) | 原子文件写入、海报目录分阶段发布、版本提交与 UNKNOWN 边界 |
