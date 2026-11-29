@@ -92,9 +92,28 @@ This is a preview of the supplied history, not a persisted workflow or
 enforced global budget. A caller can supply a different valid baseline;
 the server neither applies repairs nor launches inference automatically.
 
+## OCR repair review
+
+GET /api/designs/{document_id}/revisions/{revision}/ocr-runs/{operation_id}/repair-review
+returns field-level manual review tasks for the current approved revision.
+Use the same named export reviewer authorization as OCR comparison-preview.
+The endpoint reuses the completed OCR journal, pinned profile, current
+approval, raster hashes, text checks and uncalibrated spatial hints. It does
+not run OCR again or modify the design.
+
+MISMATCH suggests inspecting text rendering; NO_OBSERVATION suggests checking
+visibility; MISSING_IN_DESIGN suggests reviewing whether a required field is
+missing. Matched text outside the authoring envelope suggests layout review.
+Missing or unsupported geometry instead requests spatial evidence review.
+Tasks include the known node ID (or null), field and geometry statuses.
+Price and CTA are marked protected business fields. No recognized string is
+turned into an edit command, and no proposal is generated. Empty tasks mean
+review and stop, not verified quality. Use the existing explicit edit and
+reapproval workflow for operator-confirmed changes.
+
 Focused tests:
 ```sh
-uv run --locked python -m pytest -q tests/test_design_repair_planner.py tests/test_design_visual_critic.py tests/test_design_vlm_shadow_runs.py tests/test_design_visual_comparison.py tests/test_design_repair_progress.py
+uv run --locked python -m pytest -q tests/test_design_repair_planner.py tests/test_design_visual_critic.py tests/test_design_vlm_shadow_runs.py tests/test_design_visual_comparison.py tests/test_design_repair_progress.py tests/test_design_ocr_repair_review.py tests/test_design_ocr_run_journal.py
 ```
 
 Not implemented: autonomous application, layout optimization, mask/image

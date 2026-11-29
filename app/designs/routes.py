@@ -37,6 +37,7 @@ from .errors import (
 from .models import MAX_ASSET_BYTES, DesignDocument
 from .ocr_model_policy import OCRModelProfileError
 from .ocr_observations import OCRObservationRequest, assess_unattested
+from .ocr_repair_review import plan_ocr_review
 from .ocr_run_comparison import compare_journaled_ocr_run
 from .ocr_runs import OCRRunJournal, OCRRunRequest, submit_ocr_run
 from .proposals import EditProposalRequest
@@ -1016,6 +1017,19 @@ def get_design_ocr_run_comparison(
 
 
 @router.get(
+    "/api/designs/{document_id}/revisions/{revision}/ocr-runs/{operation_id}/repair-review"
+)
+def get_design_ocr_repair_review(
+    document_id: str,
+    request: Request,
+    revision: Annotated[int, Path(ge=1)],
+    operation_id: Annotated[str, Path(pattern=r"^ocr_[0-9a-f]{32}$")],
+):
+    """Convert current, revalidated OCR observations into manual review tasks."""
+    return _read_design_ocr_artifact(document_id, request, revision, operation_id, repair_review=True)
+
+
+@router.get(
     "/api/designs/{document_id}/revisions/{revision}/ocr-runs/{operation_id}/evidence-bundle"
 )
 def get_design_ocr_evidence_bundle(
@@ -1037,6 +1051,7 @@ def _read_design_ocr_artifact(
     operation_id: str,
     *,
     include_evidence_bundle: bool = False,
+    repair_review: bool = False,
 ):
     try:
         reviewer = reviewer_for_request(request, "export")
@@ -1054,6 +1069,8 @@ def _read_design_ocr_artifact(
             model_config_raw=getattr(request.app.state, "design_ocr_model_profile_raw", None),
             include_evidence_bundle=include_evidence_bundle,
         )
+        if repair_review:
+            result = plan_ocr_review(result)
     except ReviewerAccessError as exc:
         return _error_response(exc.status, exc.code, exc.message)
     except DesignError as exc:
