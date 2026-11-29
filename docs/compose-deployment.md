@@ -102,7 +102,7 @@ uv run --locked python -m scripts.local_model_candidate edit ./source.png \
 uv run --locked python -m scripts.local_model_candidate critique ./candidate.png --apply
 ```
 
-使用 OMNI_EDIT_MODEL / VISION_MODEL 环境变量指定与服务一致的模型。调用前检查模型名称，固定本机 8092/8093，禁用代理、重定向和自动重试。输入限制为 4 MiB、2048 像素边长，重新编码 PNG 后传输，不接收远程图片 URL。视觉输出严格复用 QualityFinding 校验。候选不保证 SKU、Logo、文字或价格保真，也不支持精确 mask 锁定；禁止直接覆盖原海报。CLI 不写入业务数据库，不产生正式 Visual Critic journal 或修复授权，不提供持久幂等执行；仅限操作员显式测试。错误或超时后不要自动重试。真实 GPU 与端到端画布集成尚未验证。
+使用 OMNI_EDIT_MODEL / VISION_MODEL 环境变量指定与服务一致的模型。调用前检查模型名称，固定本机 8092/8093，禁用代理、重定向和自动重试。输入限制为 4 MiB、2048 像素边长，重新编码 PNG 后传输，不接收远程图片 URL。视觉输出严格复用 QualityFinding 校验。未使用下文的二值 Mask 时，候选不保证 SKU、Logo、文字或价格保真；即使使用 Mask，也只能保证黑色区域的归一化 RGB 像素保持不变。禁止直接覆盖原海报。CLI 不写入业务数据库，不产生正式 Visual Critic journal 或修复授权，不提供持久幂等执行；仅限操作员显式测试。错误或超时后不要自动重试。真实 GPU 与端到端画布集成尚未验证。
 
 离线验证：
 
