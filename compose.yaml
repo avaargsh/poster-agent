@@ -29,8 +29,11 @@ services:
       QWEN_IMAGE_MODEL: ${QWEN_IMAGE_MODEL:-qwen-image-3.0}
       POSTER_OMNI_IMAGE_ENDPOINT: http://127.0.0.1:8091/v1/images/generations
       POSTER_OMNI_IMAGE_MODEL: ${OMNI_GENERATION_MODEL:-Qwen/Qwen-Image}
+      OMNI_GENERATION_MODEL: ${OMNI_GENERATION_MODEL:-Qwen/Qwen-Image}
+      OMNI_EDIT_MODEL: ${OMNI_EDIT_MODEL:-Qwen/Qwen-Image-Edit-2511}
+      VISION_MODEL: ${VISION_MODEL:-Qwen/Qwen2.5-VL-7B-Instruct}
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/',timeout=5)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=5)"]
       interval: 30s
       timeout: 10s
       retries: 3
