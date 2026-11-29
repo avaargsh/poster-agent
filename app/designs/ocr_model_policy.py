@@ -190,7 +190,9 @@ def load_model_profile(raw: str | None) -> LocalOCRModelProfile:
     ):
         raise OCRModelProfileError("invalid model directories or SHA-256 pins")
     detector_path, recognizer_path = Path(detector), Path(recognizer)
-    if detector_path.is_relative_to(recognizer_path) or recognizer_path.is_relative_to(detector_path):
+    if detector_path.is_relative_to(recognizer_path) or recognizer_path.is_relative_to(
+        detector_path
+    ):
         raise OCRModelProfileError("detection and recognition model directories must be separate")
     observed_det = model_directory_sha256(detector_path)
     observed_rec = model_directory_sha256(recognizer_path)
