@@ -1,0 +1,82 @@
+name: Monitoring smoke
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [ready_for_review, labeled]
+    paths:
+      - compose.monitoring.yaml
+      - deploy/monitoring/**
+      - app/ops_metrics.py
+      - .github/workflows/monitoring-smoke.yml
+
+permissions:
+  contents: read
+
+jobs:
+  prometheus-scrape:
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' ||
+          github.event.action == 'ready_for_review' ||
+          (github.event.action == 'labeled' && github.event.label.name == 'ci:monitoring') }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Validate and start CPU app
+        run: |
+          docker compose config --quiet
+          docker compose up -d --build --wait --wait-timeout 180 poster
+          curl --fail --silent --show-error http://127.0.0.1:8000/health
+          curl --fail --silent --show-error http://127.0.0.1:8000/metrics
+      - name: Validate Prometheus config and start monitoring
+        run: |
+          docker compose -f compose.monitoring.yaml config --quiet
+          docker compose -f compose.monitoring.yaml pull
+          docker compose -f compose.monitoring.yaml run --rm --no-deps --entrypoint /bin/promtool prometheus check config /etc/prometheus/prometheus.yml
+          docker compose -f compose.monitoring.yaml up -d
+      - name: Verify real scrape and HTTP counter query
+        run: |
+          python - <<'PY'
+          import json
+          import time
+          import urllib.parse
+          import urllib.request
+
+          def query(expression):
+              url = "http://127.0.0.1:9090/api/v1/query?" + urllib.parse.urlencode({"query": expression})
+              with urllib.request.urlopen(url, timeout=5) as response:
+                  data = json.load(response)
+              assert data["status"] == "success"
+              return data["data"]["result"]
+
+          for _ in range(30):
+              try:
+                  with urllib.request.urlopen("http://127.0.0.1:8000/health", timeout=5):
+                      pass
+                  up = query('up{job="poster-agent"}')
+                  count = query('sum(poster_http_requests_total{job="poster-agent",status_class="2xx"})')
+                  histogram = query('poster_http_request_duration_seconds_count{job="poster-agent"}')
+                  if up and float(up[0]["value"][1]) == 1 and count and float(count[0]["value"][1]) > 0 and histogram and float(histogram[0]["value"][1]) > 0:
+                      print("Prometheus application scrape and counter/histogram queries passed")
+                      break
+              except OSError:
+                  pass
+              time.sleep(3)
+          else:
+              raise SystemExit("application metrics not scraped")
+          PY
+          ss -ltn | grep -F '127.0.0.1:9090'
+          if ss -ltn | grep -E '(0\.0\.0\.0|\[::\]|\*):9090'; then exit 1; fi
+      - name: Logs on failure
+        if: failure()
+        run: docker compose -f compose.monitoring.yaml logs --tail=100
+      - name: Clean disposable runner
+        if: always()
+        run: |
+          docker compose -f compose.monitoring.yaml down --volumes
+          docker compose down --volumes --remove-orphans
