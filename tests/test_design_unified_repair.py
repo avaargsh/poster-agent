@@ -13,7 +13,6 @@ _SOURCE = {
     "renderer_version": "svg/1",
     "svg_sha256": "c" * 64,
     "png_sha256": "d" * 64,
-    "rasterizer": "png/1",
 }
 
 
