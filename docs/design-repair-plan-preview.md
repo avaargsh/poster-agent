@@ -57,14 +57,21 @@ policy. No inference or mutation occurs. A historical comparison does not
 reapprove the current design.
 
 The comparator requires two EXECUTED runs in increasing revision order, with
-the same document, model profile, asset manifest, SVG renderer and rasterizer
-identity, and different PNG hashes. Otherwise it reports INCOMPARABLE with a
+the same document, model profile, immutable asset references, SVG renderer
+and rasterizer identity, and different PNG hashes. Each historical asset
+manifest is verified against its own revision; those revision-scoped hashes
+are expected to differ even when the underlying assets remain unchanged. Otherwise it reports INCOMPARABLE with a
 reason. Counts are cumulative per category at info-or-higher, minor-or-higher
 and major severity. A decrease without any increases is IMPROVED; increases
 without decreases are REGRESSED; both directions are MIXED. Equal nonempty
 counts are UNCHANGED; two empty sets are NO_FINDINGS. These labels describe
 reported observations, not verified quality, matched individual defects,
 causal repair effects or a publish decision. Human review remains required.
+
+The advisory next_action is REVIEW_AND_STOP when comparable after findings
+are empty, REVIEW_NEXT_PROPOSAL for an improved result with remaining
+findings, or MANUAL_REVIEW otherwise. It does not apply edits or invoke models,
+and is not a persistent iteration budget or automatic workflow state machine.
 
 Focused tests:
 ```sh
