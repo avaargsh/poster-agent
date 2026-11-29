@@ -24,6 +24,7 @@ services:
     restart: unless-stopped
     volumes:
       - poster-data:/app/data
+      - ocr-cache:/home/poster/.paddlex
     environment:
       POSTER_IMAGE_PROVIDER: ${POSTER_IMAGE_PROVIDER:-dashscope}
       DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
@@ -94,3 +95,4 @@ services:
 volumes:
   poster-data:
   model-cache:
+  ocr-cache:
