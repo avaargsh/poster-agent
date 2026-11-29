@@ -67,3 +67,19 @@ def test_doctor_never_starts_or_pulls():
     execute("doctor", ["edit"], run=run, env={})
     assert len(calls) == 1
     assert "scripts.deployment_preflight" in calls[0][0]
+
+
+def test_install_does_not_start_services():
+    calls, run = recorder()
+    execute("install", ["edit"], run=run, env={})
+    assert calls[-2][0][-2:] == ["build", "poster"]
+    assert calls[-1][0][-2:] == ["pull", "image-edit"]
+    assert not any("up" in call[0] for call in calls)
+
+
+def test_smoke_inference_is_opt_in():
+    calls, run = recorder()
+    execute("smoke", ["vision"], run=run, env={})
+    assert calls[-1][0][-1] == "vision"
+    execute("smoke", ["vision"], run=run, env={}, infer=True)
+    assert calls[-1][0][-1] == "--infer"
