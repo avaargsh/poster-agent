@@ -1,0 +1,129 @@
+"""Local Linux Poster Agent operator commands; never delete data volumes."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from scripts.deployment_preflight import PROFILE_SERVICES
+
+ROOT = Path(__file__).resolve().parents[1]
+ALL_PROFILES = tuple(PROFILE_SERVICES)
+
+
+class OpsError(RuntimeError):
+    pass
+
+
+def run_command(args, env, *, capture=False):
+    try:
+        result = subprocess.run(
+            args, cwd=ROOT, env=env, check=True, text=True,
+            stdout=subprocess.PIPE if capture else None,
+            stderr=subprocess.PIPE if capture else None,
+            timeout=30 if capture else None,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise OpsError("operator command failed; inspect local service status") from exc
+    return result.stdout if capture else ""
+
+
+def compose_prefix(profiles):
+    prefix = ["docker", "compose"]
+    for profile in profiles:
+        prefix.extend(["--profile", profile])
+    return prefix
+
+
+def execute(command, profiles, *, run=run_command, env=None, wait_timeout=1800, infer=False):
+    profiles = list(dict.fromkeys(profiles))
+    if any(profile not in PROFILE_SERVICES for profile in profiles):
+        raise OpsError("unsupported model profile")
+    if type(wait_timeout) is not int or not 1 <= wait_timeout <= 7200:
+        raise OpsError("wait timeout must be within 1..7200 seconds")
+    if command not in {"doctor", "install", "start", "stop", "status", "smoke"}:
+        raise OpsError("unsupported command")
+    if command in {"stop", "status"} and profiles:
+        raise OpsError("stop/status operate on all project services")
+    if command == "smoke" and not profiles:
+        raise OpsError("smoke requires at least one model profile")
+    if infer and command != "smoke":
+        raise OpsError("--infer is only valid with smoke")
+
+    actual_env = dict(os.environ if env is None else env)
+    # Override inherited and .env Compose profile/project/file choices.
+    actual_env.update({
+        "COMPOSE_PROFILES": "",
+        "COMPOSE_PROJECT_NAME": "poster-agent",
+        "COMPOSE_FILE": str(ROOT / "compose.yaml"),
+        "POSTER_IMAGE_PROVIDER": "vllm_omni" if "generate" in profiles else "dashscope",
+    })
+    prefix = compose_prefix(profiles)
+    all_prefix = compose_prefix(ALL_PROFILES)
+    selected = [PROFILE_SERVICES[p] for p in profiles]
+
+    if command in {"doctor", "install", "start"}:
+        preflight = [sys.executable, "-m", "scripts.deployment_preflight"]
+        for profile in profiles:
+            preflight.extend(["--profile", profile])
+        run(preflight, actual_env)
+        if command == "doctor":
+            return
+
+    if command == "install":
+        run(prefix + ["build", "poster"], actual_env)
+        if selected:
+            run(prefix + ["pull", *selected], actual_env)
+    elif command == "start":
+        # Do not silently leave an old GPU service active when switching profiles.
+        active = set()
+        for status in ("running", "restarting"):
+            output = run(
+                all_prefix + ["ps", "--services", "--status", status],
+                actual_env, capture=True,
+            )
+            active.update(output.splitlines())
+        if active.intersection(PROFILE_SERVICES.values()) - set(selected):
+            raise OpsError("unselected GPU service active; explicitly stop before switching")
+        run(
+            prefix + [
+                "up", "-d", "--build", "--wait", "--wait-timeout", str(wait_timeout),
+                "poster", *selected,
+            ],
+            actual_env,
+        )
+    elif command == "stop":
+        run(all_prefix + ["stop"], actual_env)
+    elif command == "status":
+        run(all_prefix + ["ps", "-a"], actual_env)
+    elif command == "smoke":
+        args = prefix + ["exec", "-T", "poster", "python", "-m", "scripts.model_smoke", *profiles]
+        if infer:
+            args.append("--infer")
+        run(args, actual_env)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=["doctor", "install", "start", "stop", "status", "smoke"])
+    parser.add_argument("--profile", action="append", choices=ALL_PROFILES, default=[])
+    parser.add_argument("--wait-timeout", type=int, default=1800)
+    parser.add_argument("--infer", action="store_true")
+    args = parser.parse_args()
+    try:
+        if not sys.platform.startswith("linux"):
+            raise OpsError("native Linux is required")
+        execute(
+            args.command, args.profile, wait_timeout=args.wait_timeout, infer=args.infer,
+        )
+    except OpsError as exc:
+        print(f"BLOCKED: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
