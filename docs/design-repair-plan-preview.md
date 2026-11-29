@@ -232,3 +232,31 @@ may be editable. The existing deterministic mask compositor is required
 for actual protected-pixel preservation. Real candidate inference, new
 immutable background asset storage and explicit revision application are
 separate steps not yet implemented by this endpoint.
+
+
+## Persistent background repair candidates
+
+Explicitly enable local editing with POSTER_DESIGN_MASKED_REPAIR_ENABLED=1
+and provision the Compose edit profile (OMNI_EDIT_MODEL). Obtain the current
+approved PNG hashes and the corresponding background-mask.png digest.
+A named export reviewer may submit:
+
+```http
+POST /api/designs/{document_id}/revisions/{revision}/background-candidates
+```
+
+JSON fields: operation_id (mask_ followed by 32 lowercase hexadecimal digits),
+svg_sha256, png_sha256, mask_sha256, prompt (1–2000 characters).
+The server regenerates the source and mask under the current approval,
+admits the operation once, runs the fixed local editing service, checks
+protected RGB pixels and revalidates the source before storing the PNG.
+Identical requests replay metadata without another model call; conflicting
+requests are rejected. A lost response should be reconciled using GET
+on the same endpoint followed by /{operation_id}, not a new POST.
+GET .../{operation_id}/candidate.png retrieves the separate authenticated
+candidate. Restarted in-flight operations become UNKNOWN. The first
+version permits at most eight attempts per document (including UNKNOWN),
+with each completed PNG capped at 4 MiB; there is no deletion or reset API.
+The model name is a local configuration declaration, not a weight attestation.
+The source design and its assets remain unchanged; the candidate is not a
+layered editable design, a quality decision, or publication approval.
