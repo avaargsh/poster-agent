@@ -207,3 +207,28 @@ Matching approval and raster identifiers help select a pair for unified
 review; the individual journal/review endpoints still revalidate the
 source and findings. No observations, credentials, policy digests or
 authorization claims are returned in the list.
+
+
+## Approved background mask preview
+
+GET /api/designs/{document_id}/revisions/{revision}/background-mask.png
+requires the named export reviewer and the exact svg_sha256 and png_sha256
+query parameters from the current approved PNG endpoint. Supported pages
+are 512x512 and 1024x1024, consistent with the existing masked editor.
+The service removes only the page background and unlocked background node
+from the server-generated SVG, rasterizes the remaining foreground with
+the same rasterizer, protects every nonzero alpha pixel and a two-pixel
+guard band, and returns a single-channel binary PNG (white editable, black
+protected). Locked background nodes remain protected. Missing alpha, all
+protected, or all editable results are refused. The approval is rechecked
+after rasterization.
+
+Response headers include X-Mask-SHA256, X-Mask-Editable-Pixels,
+X-Approved-SVG-SHA256, X-Raster-PNG-SHA256 and X-Design-Rasterizer.
+The preview makes no model call and never writes assets, applies an edit,
+changes approval or authorizes release. Alpha coverage is rasterizer-local,
+not a semantic product segmentation guarantee; transparent product regions
+may be editable. The existing deterministic mask compositor is required
+for actual protected-pixel preservation. Real candidate inference, new
+immutable background asset storage and explicit revision application are
+separate steps not yet implemented by this endpoint.
