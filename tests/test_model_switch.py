@@ -2,6 +2,7 @@
 
 import pytest
 
+from scripts import model_switch
 from scripts.model_switch import SwitchError, switch_model
 
 
@@ -81,3 +82,42 @@ def test_release_timeout_never_starts_target():
             clock=lambda: next(ticks),
         )
     assert [call[0] for call in calls] == ["doctor", "stop"]
+
+
+def test_switch_polls_until_threshold_is_reached():
+    calls, read, execute = fake_runtime(
+        readings=[
+            "0, GPU-abc, 24000, 1000",
+            "0, GPU-abc, 24000, 8000",
+            "0, GPU-abc, 24000, 16000",
+        ]
+    )
+    delays = []
+    report = switch_model(
+        "generate",
+        "0",
+        16000,
+        env={},
+        inventory=read,
+        operator=execute,
+        clock=lambda: 0.0,
+        sleep=delays.append,
+    )
+    assert delays == [2]
+    assert calls[-1][1] == ["generate"]
+    assert report["observed_free_mib"] == 16000
+
+
+def test_switch_requires_explicit_confirmation(monkeypatch):
+    monkeypatch.setattr(
+        "sys.argv",
+        ["model_switch", "vision", "--gpu", "0", "--min-free-mib", "16000"],
+    )
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("switch called without explicit operator confirmation")
+
+    monkeypatch.setattr(model_switch, "switch_model", unexpected)
+    with pytest.raises(SystemExit) as exc:
+        model_switch.main()
+    assert exc.value.code == 2
