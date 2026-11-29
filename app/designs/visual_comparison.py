@@ -6,13 +6,12 @@ _SEVERITIES = ("info", "minor", "major")
 _SOURCE_FIELDS = (
     "document_id",
     "model_profile_sha256",
-    "asset_manifest_digest",
     "renderer_version",
     "rasterizer",
 )
 
 
-def compare_visual_runs(before: dict, after: dict) -> dict:
+def compare_visual_runs(before: dict, after: dict, *, same_assets: bool) -> dict:
     """Consume validated journal results; never call a model or mutate a design.
 
     Cumulative severity counts avoid treating a major-to-minor downgrade as a
@@ -27,6 +26,7 @@ def compare_visual_runs(before: dict, after: dict) -> dict:
         "categories": [],
         "trend": "INCOMPARABLE",
         "reason": None,
+        "next_action": "MANUAL_REVIEW",
         "requires_human_review": True,
         "model_execution_attested": False,
         "quality_verified": False,
@@ -41,6 +41,9 @@ def compare_visual_runs(before: dict, after: dict) -> dict:
         return result
     if any(before[key] != after[key] for key in _SOURCE_FIELDS):
         result["reason"] = "SOURCE_CONTEXT_CHANGED"
+        return result
+    if not same_assets:
+        result["reason"] = "ASSETS_CHANGED"
         return result
     if before["png_sha256"] == after["png_sha256"]:
         result["reason"] = "SAME_RASTER"
@@ -81,4 +84,8 @@ def compare_visual_runs(before: dict, after: dict) -> dict:
         result["trend"] = "REGRESSED"
     else:
         result["trend"] = "UNCHANGED"
+    if not after["findings"]:
+        result["next_action"] = "REVIEW_AND_STOP"
+    elif result["trend"] == "IMPROVED":
+        result["next_action"] = "REVIEW_NEXT_PROPOSAL"
     return result

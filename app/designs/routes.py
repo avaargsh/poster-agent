@@ -26,7 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.review_service import ReviewNotFound, get_run
 from app.schemas import PosterSpec
 
-from .approvals import ApprovalRequest
+from .approvals import ApprovalRequest, snapshot_digests
 from .commands import CommandBatch
 from .errors import (
     AssetInvalidError,
@@ -639,7 +639,8 @@ def compare_design_visual_shadow_runs(
             return _error_response(
                 403, "VLM_REVIEWER_REQUIRED", "named export reviewer policy required"
             )
-        journal = VisualRunJournal(_manager(request).repository())
+        repository = _manager(request).repository()
+        journal = VisualRunJournal(repository)
         before = journal.get(
             document_id,
             before_revision,
@@ -656,7 +657,20 @@ def compare_design_visual_shadow_runs(
         )
         if before is None or after is None:
             raise NotFoundError()
-        result = compare_visual_runs(before, after)
+        before_document = repository.get(document_id, revision=before_revision)
+        after_document = repository.get(document_id, revision=revision)
+        for run, document in ((before, before_document), (after, after_document)):
+            if snapshot_digests(document)[1] != run["asset_manifest_digest"]:
+                raise VisualSourceMismatch()
+        before_assets = sorted(
+            (ref.model_dump(mode="json") for ref in before_document.asset_refs),
+            key=lambda ref: ref["asset_id"],
+        )
+        after_assets = sorted(
+            (ref.model_dump(mode="json") for ref in after_document.asset_refs),
+            key=lambda ref: ref["asset_id"],
+        )
+        result = compare_visual_runs(before, after, same_assets=before_assets == after_assets)
     except ReviewerAccessError as exc:
         return _error_response(exc.status, exc.code, exc.message)
     except DesignError as exc:
