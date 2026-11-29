@@ -9,6 +9,7 @@ on:
       - scripts/volume_backup.py
       - scripts/volume_restore.py
       - scripts/recovery_smoke.py
+      - scripts/recovery_cutover.py
       - scripts/data_backup.py
       - scripts/sqlite_verify.py
       - .github/workflows/volume-backup-smoke.yml
@@ -83,10 +84,18 @@ jobs:
         run: |
           python -m scripts.recovery_smoke poster-recovery-ci
           docker run --rm --pull=never --network=none --user=10001:10001 --entrypoint python --mount type=volume,source=poster-recovery-ci,target=/recovered,readonly poster-agent-poster -c "from pathlib import Path; assert Path('/recovered/backup-smoke.txt').read_text() == 'synthetic'"
+      - name: Activate recovered application and verify recovery volume
+        run: |
+          python -m scripts.recovery_cutover start poster-recovery-ci --confirm
+          curl --fail --silent --show-error http://127.0.0.1:8000/health
+          cid=$(docker ps --quiet --filter label=com.docker.compose.project=poster-agent-recovery --filter label=com.docker.compose.service=poster)
+          test -n "$cid"
+          docker exec "$cid" python -c "from pathlib import Path; import sqlite3; assert Path('/app/data/backup-smoke.txt').read_text() == 'synthetic'; db=sqlite3.connect('/app/data/backup-smoke.sqlite3'); assert db.execute('SELECT value FROM smoke').fetchall() == [('synthetic',)]; db.close(); Path('/app/data/cutover-only.txt').write_text('recovered')"
+          python -m scripts.recovery_cutover stop poster-recovery-ci --confirm
       - name: Restart original application and confirm original data unchanged
         run: |
           docker compose up -d --wait --wait-timeout 180 poster
-          docker compose exec -T poster python -c "import sqlite3; from pathlib import Path; assert Path('/app/data/backup-smoke.txt').read_text() == 'synthetic'; db=sqlite3.connect('/app/data/backup-smoke.sqlite3'); assert db.execute('SELECT value FROM smoke').fetchall() == [('synthetic',)]; db.close()"
+          docker compose exec -T poster python -c "import sqlite3; from pathlib import Path; assert Path('/app/data/backup-smoke.txt').read_text() == 'synthetic'; assert not Path('/app/data/cutover-only.txt').exists(); db=sqlite3.connect('/app/data/backup-smoke.sqlite3'); assert db.execute('SELECT value FROM smoke').fetchall() == [('synthetic',)]; db.close()"
           curl --fail --silent --show-error http://127.0.0.1:8000/health
       - name: Container logs on failure
         if: failure()
@@ -94,6 +103,7 @@ jobs:
       - name: Clean only the disposable runner project
         if: always()
         run: |
+          docker ps --all --quiet --filter label=com.docker.compose.project=poster-agent-recovery | xargs -r docker rm -f
           docker compose down --volumes --remove-orphans
           if docker volume ls --quiet | grep -Fxq poster-recovery-ci; then
             docker volume rm poster-recovery-ci
