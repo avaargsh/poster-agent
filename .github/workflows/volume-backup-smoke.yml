@@ -8,6 +8,7 @@ on:
     paths:
       - scripts/volume_backup.py
       - scripts/volume_restore.py
+      - scripts/recovery_smoke.py
       - scripts/data_backup.py
       - scripts/sqlite_verify.py
       - .github/workflows/volume-backup-smoke.yml
@@ -78,6 +79,10 @@ jobs:
             echo "Unexpected overwrite of existing recovery volume"
             exit 1
           fi
+      - name: Boot application on disposable recovered data copy
+        run: |
+          python -m scripts.recovery_smoke poster-recovery-ci
+          docker run --rm --pull=never --network=none --user=10001:10001 --entrypoint python --mount type=volume,source=poster-recovery-ci,target=/recovered,readonly poster-agent-poster -c "from pathlib import Path; assert Path('/recovered/backup-smoke.txt').read_text() == 'synthetic'"
       - name: Restart original application and confirm original data unchanged
         run: |
           docker compose up -d --wait --wait-timeout 180 poster
