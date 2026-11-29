@@ -14,7 +14,7 @@ class SnapshotError(RuntimeError):
     pass
 
 
-def inspect_snapshot(cache: Path, model: str, revision: str) -> dict:
+def inspect_snapshot(cache: Path, model: str, revision: str, *, visit=None) -> dict:
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", model):
         raise SnapshotError("expected namespace/model identifier")
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
@@ -54,6 +54,8 @@ def inspect_snapshot(cache: Path, model: str, revision: str) -> dict:
                     raise SnapshotError("snapshot file count exceeds inspection limit")
                 length = resolved.stat().st_size
                 size += length
+                if visit is not None:
+                    visit(entry.relative_to(snapshot).as_posix(), resolved, length)
                 if entry.parent == snapshot and name in {"config.json", "model_index.json"}:
                     has_config = has_config or length > 0
                 if name.endswith(".safetensors") and length > 0:
