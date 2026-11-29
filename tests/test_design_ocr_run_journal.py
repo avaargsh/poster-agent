@@ -411,6 +411,19 @@ def test_journaled_ocr_comparison_revalidates_exact_run_without_reexecuting(
         assert len(calls) == 1
         assert client.get(comparison_url).status_code == 401
         assert client.get(comparison_url, headers=_headers(APPROVER)).status_code == 403
+        repair_url = _url(doc) + "/" + payload["operation_id"] + "/repair-review"
+        repair = client.get(repair_url, headers=_headers())
+        assert repair.status_code == 200, repair.text
+        plan = repair.json()
+        assert plan["source_operation_id"] == payload["operation_id"]
+        assert plan["next_action"] == "MANUAL_REVIEW"
+        assert len(plan["tasks"]) == 3
+        assert all(task["action"] == "REVIEW_LAYOUT" for task in plan["tasks"])
+        assert plan["proposal"] is None
+        assert plan["repair_authorized"] is False
+        assert client.get(repair_url).status_code == 401
+        assert client.get(repair_url, headers=_headers(APPROVER)).status_code == 403
+        assert len(calls) == 1
 
     with TestClient(app) as restarted:
         read_again = restarted.get(comparison_url, headers=_headers())
@@ -434,6 +447,7 @@ def test_journaled_ocr_comparison_revalidates_exact_run_without_reexecuting(
         stale = restarted.get(comparison_url, headers=_headers())
         assert stale.status_code == 409, stale.text
         assert stale.json()["error"]["code"] == "REVISION_CONFLICT"
+        assert restarted.get(repair_url, headers=_headers()).status_code == 409
         assert len(calls) == 1
 
 
