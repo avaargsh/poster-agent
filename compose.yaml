@@ -17,7 +17,9 @@ x-omni: &omni
     start_period: 30m
 services:
   poster:
-    build: .
+    build:
+      context: .
+      target: ${POSTER_BUILD_TARGET:-default}
     network_mode: host
     restart: unless-stopped
     volumes:
