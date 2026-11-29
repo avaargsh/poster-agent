@@ -29,7 +29,7 @@ def test_generation_start_enables_omni():
     calls, run = recorder()
     execute("start", ["generate"], run=run, env={"COMPOSE_PROFILES": "edit"})
     assert calls[-1][1]["POSTER_IMAGE_PROVIDER"] == "vllm_omni"
-    assert "COMPOSE_PROFILES" not in calls[-1][1]
+    assert calls[-1][1]["COMPOSE_PROFILES"] == ""
     assert calls[-1][0][-2:] == ["poster", "image-generation"]
 
 
