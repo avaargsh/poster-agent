@@ -60,7 +60,9 @@ def create_backup(source: Path, archive: Path) -> dict:
             temporary.unlink(missing_ok=True)
 
 
-def restore_backup(archive: Path, destination: Path) -> dict:
+def restore_backup(
+    archive: Path, destination: Path, *, expected_sha256: str | None = None
+) -> dict:
     """Restore regular files into a NEW directory, never into live application data."""
     if destination.exists() or destination.is_symlink():
         raise BackupError("restore destination must not exist")
@@ -69,9 +71,11 @@ def restore_backup(archive: Path, destination: Path) -> dict:
     total = 0
     names = set()
     try:
+        digest = _sha256(archive)
+        if expected_sha256 is not None and digest != expected_sha256:
+            raise BackupError("archive SHA-256 mismatch")
         destination.mkdir(mode=0o700)
         created = True
-        digest = _sha256(archive)
         with tarfile.open(archive, mode="r|gz") as tar:
             for member in tar:
                 relative = PurePosixPath(member.name)
@@ -111,6 +115,8 @@ def restore_backup(archive: Path, destination: Path) -> dict:
     except (OSError, EOFError, tarfile.TarError, BackupError) as exc:
         if created:
             shutil.rmtree(destination)
+        if isinstance(exc, BackupError):
+            raise
         raise BackupError("restore failed; destination was not accepted") from exc
 
 
@@ -124,6 +130,7 @@ def main() -> int:
     restore = subparsers.add_parser("restore")
     restore.add_argument("archive", type=Path)
     restore.add_argument("destination", type=Path)
+    restore.add_argument("--sha256", help="expected SHA-256 from a trusted backup receipt")
     args = parser.parse_args()
     try:
         if args.command == "backup":
@@ -131,7 +138,7 @@ def main() -> int:
                 raise BackupError("stop all writers before backup; --stopped is required")
             result = create_backup(args.source, args.archive)
         else:
-            result = restore_backup(args.archive, args.destination)
+            result = restore_backup(args.archive, args.destination, expected_sha256=args.sha256)
         print(json.dumps(result))
         return 0
     except BackupError as exc:
