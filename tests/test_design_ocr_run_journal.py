@@ -1906,9 +1906,7 @@ def test_masked_candidate_execution_is_durable_and_never_updates_design(
             "prompt": "Improve background lighting",
         }
         endpoint = root + "/background-candidates"
-        wrong = client.post(
-            endpoint, json={**command, "mask_sha256": "0" * 64}, headers=_headers()
-        )
+        wrong = client.post(endpoint, json={**command, "mask_sha256": "0" * 64}, headers=_headers())
         assert wrong.status_code == 409
         forbidden = client.post(endpoint, json=command, headers=_headers(APPROVER))
         assert forbidden.status_code == 403
