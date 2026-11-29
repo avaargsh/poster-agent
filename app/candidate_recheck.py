@@ -24,9 +24,7 @@ def recheck_candidate(source: bytes, candidate: bytes, mask_blob: bytes) -> dict
         raise MaskError("source and candidate geometry must match")
     mask = read_binary_mask(mask_blob, original.size)
     red, green, blue = ImageChops.difference(original, repaired).split()
-    changed = ImageChops.lighter(ImageChops.lighter(red, green), blue).point(
-        [0] + [255] * 255
-    )
+    changed = ImageChops.lighter(ImageChops.lighter(red, green), blue).point([0] + [255] * 255)
     editable = mask.histogram()[255]
     changed_editable = ImageChops.multiply(changed, mask).histogram()[255]
     changed_protected = changed.histogram()[255] - changed_editable
