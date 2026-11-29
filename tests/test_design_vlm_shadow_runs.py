@@ -619,6 +619,22 @@ def test_journal_repair_plan_reuses_findings_without_another_model_call(
         assert opened.json()["version"] == 1
         assert opened.json()["state"] == "OPEN"
         assert opened.json()["remaining_rounds"] == 1
+        assert client.get(sessions).status_code == 401
+        assert client.get(sessions, headers=_headers(APPROVER)).status_code == 403
+        second_id = "repair_" + ("0" * 32 if session_id[-32:] != "0" * 32 else "f" * 32)
+        second = client.post(
+            sessions, json={**create_session, "session_id": second_id}, headers=_headers()
+        )
+        assert second.status_code == 201, second.text
+        page = client.get(sessions, params={"limit": 1}, headers=_headers()).json()
+        ordered_ids = sorted([session_id, second_id])
+        assert [item["session_id"] for item in page["sessions"]] == ordered_ids[:1]
+        assert page["next_cursor"] == ordered_ids[0]
+        other_page = client.get(
+            sessions, params={"limit": 1, "after": page["next_cursor"]}, headers=_headers()
+        ).json()
+        assert [item["session_id"] for item in other_page["sessions"]] == ordered_ids[1:]
+        assert other_page["next_cursor"] is None
         session_url = sessions + "/" + session_id
         assert client.get(session_url, headers=_headers(APPROVER)).status_code == 403
         assert client.post(sessions, json=create_session, headers=_headers()).status_code == 200
@@ -728,15 +744,24 @@ def test_journal_repair_plan_reuses_findings_without_another_model_call(
         assert session["next_action"] == result["next_action"]
         assert session["repair_authorized"] is False
         assert client.post(append_url, json=step, headers=_headers()).json() == session
-        assert client.post(
-            append_url, json={**step, "expected_version": 2}, headers=_headers()
-        ).status_code == 409
+        assert (
+            client.post(
+                append_url, json={**step, "expected_version": 2}, headers=_headers()
+            ).status_code
+            == 409
+        )
         assert len(calls) == 2
 
     with TestClient(app) as restarted:
         read = restarted.get(session_url, headers=_headers())
         assert read.status_code == 200, read.text
         assert read.json() == session
+        page = restarted.get(sessions, headers=_headers()).json()
+        entries = {item["session_id"]: item for item in page["sessions"]}
+        assert entries[session_id]["version"] == 2
+        assert entries[session_id]["current_head"] is True
+        assert entries[second_id]["version"] == 1
+        assert entries[second_id]["current_head"] is False
         assert len(calls) == 2
 
 
