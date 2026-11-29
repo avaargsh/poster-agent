@@ -237,3 +237,27 @@ VISION_GPU=0 python3 -m scripts.posterctl doctor --profile vision
 Available variables: `POSTER_GENERATE_MIN_FREE_MIB`, `POSTER_EDIT_MIN_FREE_MIB`, `POSTER_VISION_MIN_FREE_MIB`. Unset variables preserve advisory-only behavior (`NOT_CONFIGURED`). Invalid inventory or a configured floor exceeding currently free memory blocks preflight; meeting the floor reports `MINIMUM_MET`, not model fit. This is a read-only observation, not a reservation. Set thresholds from measured workload requirements and account for weights, KV/activation buffers, resolution, batching, quantization and allocator overhead. Existing running models can consume memory, so a configured floor can also block a restart until they are stopped. Real NVIDIA runtime compatibility and actual model-memory fit remain unverified; no automatic GPU eviction or model loading is performed.
 
 Focused verification: `uv run --locked python -m pytest -q tests/test_gpu_capacity.py tests/test_deployment_preflight.py`.
+
+## 单 GPU 模型分时切换
+
+在可信单用户 Linux GPU 主机上，一张显卡可由操作员按阶段运行生成、编辑或视觉理解服务。先完成全部进行中的任务并关闭新请求，再明确执行：
+
+```bash
+# 显存数值仅为演示配置，并非模型最低需求。
+python3 -m scripts.model_switch generate --gpu 0 --min-free-mib 16000 \
+  --confirm-stopped-work
+# 完成生成任务后，显式切换至编辑：
+python3 -m scripts.model_switch edit --gpu 0 --min-free-mib 16000 \
+  --confirm-stopped-work
+# 完成编辑任务后切换至视觉理解：
+python3 -m scripts.model_switch vision --gpu 0 --min-free-mib 16000 \
+  --confirm-stopped-work
+```
+
+工具首先解析 NVIDIA GPU index/UUID，并固定目标 UUID；检查目标总显存、Docker 与 Compose 配置后，复用 posterctl 停止原应用及所有模型服务。每次重新查询显存，直到观察到操作员指定的可用显存阈值，然后复用 posterctl start 及容量预检启动唯一目标 Profile（应用也会重新启动）。`--release-timeout` 默认 120 秒，`--wait-timeout` 默认 1800 秒；真实命令及驱动查询耗时可能额外占用时间。命令保留模型缓存、容器和数据卷，不执行推理、不自动重试、不删除资源。
+
+确认参数仅为操作员声明，不检测在途任务，也不阻止其他客户端发出请求。禁止并发运维、外部 GPU 占用及共享服务器使用。显存达到阈值只证明观察时的可用量，不是 GPU 独占、释放全部上下文或模型可装载的证明。超时、设备消失、预检或启动失败均不会自动启动其他模型、回滚或重试；停止成功后失败可能导致应用暂时不可用，须先检查 posterctl status，再由操作员恢复。切换目标未包含 generate 时，应用仍沿用 posterctl 的 DashScope provider 配置；不要提交 AI 生图请求，除非明确希望调用相应云服务。仅测试控制流程，不代表真实 GPU 分时切换通过。
+
+```bash
+uv run --locked python -m pytest -q tests/test_model_switch.py tests/test_gpu_capacity.py tests/test_posterctl.py
+```
