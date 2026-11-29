@@ -1,0 +1,77 @@
+name: Pinned vision Compose smoke
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [ready_for_review, labeled]
+    paths:
+      - compose.yaml
+      - compose.vision-pinned.yaml
+      - scripts/pinned_vision.py
+      - tests/test_pinned_vision.py
+      - .github/workflows/pinned-vision-smoke.yml
+
+permissions:
+  contents: read
+
+jobs:
+  pinned-vision:
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' ||
+          github.event.action == 'ready_for_review' ||
+          (github.event.action == 'labeled' && github.event.label.name == 'ci:vision-pin') }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact source head
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check Compose pin and offline environment
+        run: |
+          export POSTER_VISION_REVISION=$(printf 'a%.0s' {1..40})
+          docker compose --profile vision -f compose.yaml -f compose.vision-pinned.yaml config --format json > "$RUNNER_TEMP/vision.json"
+          python3 - "$RUNNER_TEMP/vision.json" <<'PY'
+          import json
+          import os
+          import sys
+          data = json.load(open(sys.argv[1]))
+          vision = data["services"]["vision"]
+          app = data["services"]["poster"]
+          command = vision["command"]
+          revision = os.environ["POSTER_VISION_REVISION"]
+          for flag in ("--revision", "--tokenizer-revision"):
+              assert command.count(flag) == 1
+              assert command[command.index(flag) + 1] == revision
+          assert command[command.index("--model") + 1] == app["environment"]["VISION_MODEL"]
+          assert command[command.index("--host") + 1] == "127.0.0.1"
+          assert vision["environment"]["HF_HUB_OFFLINE"] == "1"
+          assert vision["environment"]["HF_TOKEN"] == ""
+          assert vision["volumes"][0]["target"] == "/root/.cache/huggingface"
+          assert not any(name in data["services"] for name in ("image-edit", "image-generation"))
+          PY
+          if POSTER_VISION_REVISION= docker compose --profile vision -f compose.yaml -f compose.vision-pinned.yaml config --quiet; then
+            echo "Missing revision unexpectedly accepted"
+            exit 1
+          fi
+      - name: Build CPU image and prepare synthetic snapshot
+        run: |
+          docker compose build poster
+          if docker volume ls --quiet | grep -Fxq poster-agent_model-cache; then exit 1; fi
+          docker volume create --label poster.ci.vision-pin=1 poster-agent_model-cache
+          docker run --rm --network=none --user=0:0 --entrypoint python --mount type=volume,source=poster-agent_model-cache,target=/cache,volume-nocopy poster-agent-poster -c "from pathlib import Path; p=Path('/cache/hub/models--Qwen--Qwen2.5-VL-7B-Instruct/snapshots')/('a'*40); p.mkdir(parents=True); (p/'config.json').write_text('{}'); (p/'model.safetensors').write_bytes(b'synthetic')"
+      - name: Validate actual read-only pinned snapshot and reject wrong revision
+        run: |
+          POSTER_VISION_REVISION=$(printf 'a%.0s' {1..40}) python3 -m scripts.pinned_vision > "$RUNNER_TEMP/pin.json"
+          python3 -c 'import json,os; d=json.load(open(os.environ["RUNNER_TEMP"]+"/pin.json")); assert d["status"]=="PINNED_VISION_PREFLIGHT_OK"; assert d["model_load_verified"] is False'
+          if POSTER_VISION_REVISION=$(printf 'b%.0s' {1..40}) python3 -m scripts.pinned_vision; then
+            echo "Wrong revision unexpectedly accepted"
+            exit 1
+          fi
+      - name: Clean only disposable labeled cache
+        if: always()
+        run: |
+          if [ "$(docker volume inspect --format '{{index .Labels "poster.ci.vision-pin"}}' poster-agent_model-cache 2>/dev/null || true)" = 1 ]; then
+            docker volume rm poster-agent_model-cache
+          fi
