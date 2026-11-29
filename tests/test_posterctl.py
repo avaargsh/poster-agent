@@ -2,7 +2,7 @@
 
 import pytest
 
-from scripts.posterctl import OpsError, execute
+from scripts.posterctl import OpsError, execute, execute_data_command
 
 
 def recorder(running=""):
@@ -83,3 +83,42 @@ def test_smoke_inference_is_opt_in():
     assert calls[-1][0][-1] == "vision"
     execute("smoke", ["vision"], run=run, env={}, infer=True)
     assert calls[-1][0][-1] == "--infer"
+
+
+def test_backup_requires_explicit_stopped_confirmation(tmp_path):
+    calls = []
+    with pytest.raises(OpsError, match="stopped"):
+        execute_data_command(
+            "backup", [str(tmp_path / "backup.tar.gz")], backup=lambda *a: calls.append(a)
+        )
+    assert not calls
+
+
+def test_backup_delegates_to_volume_backup(tmp_path):
+    archive = tmp_path / "backup.tar.gz"
+    result = execute_data_command(
+        "backup", [str(archive)], stopped=True, backup=lambda path: {"archive": path}
+    )
+    assert result == {"archive": archive}
+
+
+def test_restore_requires_trusted_digest(tmp_path):
+    calls = []
+    with pytest.raises(OpsError, match="sha256"):
+        execute_data_command(
+            "restore",
+            [str(tmp_path / "backup.tar.gz"), "poster-recovery-demo"],
+            restore=lambda *a: calls.append(a),
+        )
+    assert not calls
+
+
+def test_restore_delegates_without_switching_live_volume(tmp_path):
+    archive = tmp_path / "backup.tar.gz"
+    result = execute_data_command(
+        "restore",
+        [str(archive), "poster-recovery-demo"],
+        sha256="a" * 64,
+        restore=lambda path, volume, sha: {"path": path, "volume": volume, "sha256": sha},
+    )
+    assert result == {"path": archive, "volume": "poster-recovery-demo", "sha256": "a" * 64}
