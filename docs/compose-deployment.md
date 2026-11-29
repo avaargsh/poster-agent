@@ -191,3 +191,9 @@ docker compose exec -T poster python -m scripts.ocr_probe --infer --image data/e
 ```
 
 可以同时选择图像生成、编辑或视觉理解 Profile。每次 build/start 使用相同 POSTER_BUILD_TARGET，或在本地 .env 中配置。OCR 运行于 Poster 应用进程内的 CPU，并非独立 RPC 服务；默认镜像仍可无 OCR 启动。PaddleX 缓存 `ocr-cache` 与业务卷分离；缓存目录以应用 UID 10001 初始化，不要删除业务卷。模型下载、缓存实际复用、OCR 精度、CPU 内存及容器兼容性均需要真实运行验证。本镜像当前未完成 Docker 构建验证。
+
+
+### 容器验证 CI
+
+新增 [Container smoke](../.github/workflows/container-smoke.yml)，仅显式 Ready for review、添加 `ci:container` 标签或手动运行触发。针对 default/ocr 两种 CPU 镜像分别验证构建、Compose 启动、HTTP 健康、工作台入口、非 root UID 和两个命名卷在容器重建后仍可读写。默认验证 OCR 包版本及 NOT_RUN 诊断，不运行真实模型。手动 workflow_dispatch 可选 real_ocr，使用合成图片执行真实 OCR 与证据检查。测试使用独立 GitHub-hosted runner 和临时项目卷，清理命令只用于该 CI 环境，用户部署仍不得随意删除数据卷。
+
