@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import sys
 from types import SimpleNamespace
 
@@ -141,3 +142,50 @@ def test_profile_rejects_alias_of_same_model_root(tmp_path):
 
     with pytest.raises(OCRModelProfileError, match="separate"):
         load_model_profile(json.dumps(config))
+
+
+@pytest.mark.parametrize("entry_kind", ["file", "directory"])
+def test_model_tree_stops_enumeration_at_entry_limit(tmp_path, monkeypatch, entry_kind):
+    detector = tmp_path / "detector"
+    detector.mkdir()
+    for index in range(300):
+        entry = detector / f"entry-{index:03}"
+        if entry_kind == "file":
+            entry.write_bytes(b"weights")
+        else:
+            entry.mkdir()
+
+    real_scandir = os.scandir
+    seen = 0
+
+    class BoundedProbe:
+        def __init__(self, iterator):
+            self.iterator = iterator
+
+        def __enter__(self):
+            self.iterator.__enter__()
+            return self
+
+        def __exit__(self, *args):
+            return self.iterator.__exit__(*args)
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            nonlocal seen
+            entry = next(self.iterator)
+            seen += 1
+            assert seen <= 257, "enumerated entries beyond the rejection boundary"
+            return entry
+
+    def tracked_scandir(path):
+        iterator = real_scandir(path)
+        if path in (detector, str(detector)):
+            return BoundedProbe(iterator)
+        return iterator
+
+    monkeypatch.setattr(os, "scandir", tracked_scandir)
+    with pytest.raises(OCRModelProfileError, match="limit"):
+        model_directory_sha256(detector)
+    assert seen == 257
