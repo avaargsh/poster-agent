@@ -129,6 +129,15 @@ orchestration preview, not a persistent session or enforced policy on other
 proposal endpoints. Explicit proposal creation, application and reinspection
 remain separate.
 
+The additive `visual_observations` field contains the original validated
+finding descriptions, categories, severities and regions; `visual_findings`
+continues to contain planner dispositions and candidate node IDs. The
+`evidence` object carries both model-profile SHA-256 values, OCR comparison
+and layout fingerprints, the visual critic fingerprint and rasterizer label.
+These are local provenance references, not signed attestations. A combined
+report can be replayed from both journals after restart without invoking
+models again while the approved source remains current.
+
 Focused tests:
 ```sh
 uv run --locked python -m pytest -q tests/test_design_repair_planner.py tests/test_design_visual_critic.py tests/test_design_vlm_shadow_runs.py tests/test_design_visual_comparison.py tests/test_design_repair_progress.py tests/test_design_ocr_repair_review.py tests/test_design_ocr_run_journal.py
