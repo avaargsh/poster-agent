@@ -1,0 +1,22 @@
+# Explicit one-shot public model download; never part of app startup.
+name: poster-model-prepare
+services:
+  model-prepare:
+    build:
+      context: .
+      dockerfile: deploy/model-prepare.Dockerfile
+    image: poster-model-prepare:1.24.0
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - model-cache:/cache
+volumes:
+  model-cache:
+    external: true
+    name: poster-agent_model-cache
