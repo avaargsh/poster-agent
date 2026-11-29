@@ -841,3 +841,45 @@ def test_unified_repair_checks_same_raster_and_prioritizes_ocr(
         conflict = client.get(endpoint, params=params, headers=_headers())
         assert conflict.status_code == 409, conflict.text
         assert len(calls) == 1
+
+
+def test_vllm_journal_records_operator_digest_and_replays_without_inference(
+    local_vlm, product_bytes, monkeypatch
+):
+    monkeypatch.setenv(
+        "POSTER_DESIGN_VLM_MODEL_CONFIG_JSON",
+        json.dumps(
+            {
+                "schema_version": 2,
+                "provider": "vllm",
+                "model": "Qwen/Qwen2.5-VL-7B-Instruct",
+                "deployment_digest": MODEL_DIGEST,
+            }
+        ),
+    )
+    calls = []
+    monkeypatch.setattr(visual_runs, "verify_vllm_model", lambda profile: calls.append("verify"))
+    monkeypatch.setattr(
+        visual_runs,
+        "inspect_approved_png",
+        lambda png, profile: calls.append("inspect") or _findings(),
+    )
+    with TestClient(app) as client:
+        doc, payload = _prepare(client, product_bytes)
+        response = client.post(_url(doc), json=payload, headers=_headers())
+        assert response.status_code == 201, response.text
+        run = response.json()
+        assert run["status"] == "EXECUTED"
+        assert run["runtime"]["source"] == "local_vllm"
+        assert run["runtime"]["operator_deployment_digest"] == MODEL_DIGEST
+        assert "local_model_digest_claim" not in run["runtime"]
+        assert run["model_execution_attested"] is False
+        assert calls == ["verify", "inspect", "verify"]
+        replay = client.post(_url(doc), json=payload, headers=_headers())
+        assert replay.status_code == 200, replay.text
+        assert replay.json()["replayed"] is True
+    with TestClient(app) as restarted:
+        result = restarted.get(_url(doc) + "/" + payload["operation_id"], headers=_headers())
+        assert result.status_code == 200, result.text
+        assert result.json() == run
+        assert calls == ["verify", "inspect", "verify"]
