@@ -163,3 +163,14 @@ Docker 参数参考：https://docs.docker.com/reference/cli/docker/compose/up/ �
 `app/masked_repair.py` 提供 `execute_masked_repair`，CLI 与未来工作台可复用同一执行逻辑。输入原图与二值 Mask 必须在调用模型前通过几何校验，候选输出不得缩放。返回候选 RGB 图、原始输入 SHA-256、Mask SHA-256 和可编辑像素数量。这些字段是本地输入与像素合成记录，不是模型权重证明、持久化操作账本或发布授权。调用方仍负责 revision 绑定、明确授权、持久化及幂等处理。
 
 离线测试：`uv run --locked python -m pytest -q tests/test_masked_repair.py tests/test_mask_composite.py tests/test_local_model_provider.py`。
+
+### 离线候选复验
+
+```bash
+uv run --locked python -m scripts.local_model_candidate recheck ./source.png \\
+  --candidate ./candidate.png --mask ./editable.png
+```
+
+不调用模型、不需要 GPU、无需 --apply。对同尺寸归一化 RGB 像素逐像素比较，输出原图、候选及 Mask 的 SHA-256、可编辑像素数和区域内外改变像素数。MASK_PRESERVED（退出码 0）只表示至少一个可编辑像素变化且保护区无变化；NO_PIXEL_CHANGE 与 PROTECTED_PIXELS_CHANGED 返回非零。错误输入也返回非零。此检查不证明修复有效、OCR 正确、商品语义一致、模型运行真实性或发布资格，不更新设计或审批。
+
+离线测试：`uv run --locked python -m pytest -q tests/test_candidate_recheck.py tests/test_masked_repair.py tests/test_mask_composite.py`。
