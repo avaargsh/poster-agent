@@ -32,7 +32,7 @@ function object(value: unknown): Record<string, unknown> {
 export function parseRepairPlan(value: unknown, scope: RepairScope) {
     const row = object(value);
     if (
-        !id(scope.document_id) || !Number.isSafeInteger(scope.revision) || scope.revision < 1 ||
+        !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(scope.document_id) || !Number.isSafeInteger(scope.revision) || scope.revision < 1 ||
         !/^vlm_[a-f0-9]{32}$/.test(scope.operation_id) || row.schema_version !== 1 ||
         row.document_id !== scope.document_id || row.revision !== scope.revision ||
         row.source_operation_id !== scope.operation_id || !sha(row.source_model_profile_sha256) ||
