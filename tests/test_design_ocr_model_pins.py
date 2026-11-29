@@ -121,3 +121,23 @@ def test_model_tree_bounds_empty_subdirectories(tmp_path, directory_count):
     else:
         with pytest.raises(OCRModelProfileError, match="directory count"):
             model_directory_sha256(detector)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_profile_rejects_nested_model_roots(tmp_path, reverse):
+    detector, recognizer = _model_directories(tmp_path)
+    nested = detector / "nested"
+    recognizer.rename(nested)
+    first, second = (nested, detector) if reverse else (detector, nested)
+
+    with pytest.raises(OCRModelProfileError, match="separate"):
+        load_model_profile(_config(first, second))
+
+
+def test_profile_rejects_alias_of_same_model_root(tmp_path):
+    detector, _ = _model_directories(tmp_path)
+    config = json.loads(_config(detector, detector))
+    config["text_recognition_model_dir"] = str(detector) + "/"
+
+    with pytest.raises(OCRModelProfileError, match="separate"):
+        load_model_profile(json.dumps(config))
