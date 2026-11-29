@@ -51,6 +51,7 @@ from .service import (
     DesignStorageBusy,
     DesignStorageUnavailable,
 )
+from .unified_repair import combine_repair_reviews
 from .visual_comparison import compare_visual_runs
 from .visual_critic import (
     VisualCriticObservationRequest,
@@ -743,6 +744,30 @@ def get_journaled_visual_repair_plan(
     operation_id: Annotated[str, Path(pattern=r"^vlm_[0-9a-f]{32}$")],
 ):
     """Draft from an executed journal entry without another model invocation."""
+    return _journaled_repair_plan(document_id, request, revision, operation_id)
+
+
+@router.get(
+    "/api/designs/{document_id}/revisions/{revision}/visual-runs/{operation_id}/unified-repair"
+)
+def get_unified_repair_plan(
+    document_id: str,
+    request: Request,
+    revision: Annotated[int, Path(ge=1)],
+    operation_id: Annotated[str, Path(pattern=r"^vlm_[0-9a-f]{32}$")],
+    ocr_operation_id: Annotated[str, Query(pattern=r"^ocr_[0-9a-f]{32}$")],
+):
+    """Combine current OCR and visual findings without executing either model."""
+    return _journaled_repair_plan(document_id, request, revision, operation_id, ocr_operation_id)
+
+
+def _journaled_repair_plan(
+    document_id: str,
+    request: Request,
+    revision: int,
+    operation_id: str,
+    ocr_operation_id: str | None = None,
+):
     try:
         reviewer = reviewer_for_request(request, "export")
         if reviewer is None:
@@ -796,6 +821,26 @@ def get_journaled_visual_repair_plan(
             raise VisualSourceMismatch()
         result["source_operation_id"] = operation_id
         result["source_model_profile_sha256"] = run["model_profile_sha256"]
+        if ocr_operation_id is not None:
+            ocr = compare_journaled_ocr_run(
+                repository,
+                document_id,
+                revision,
+                ocr_operation_id,
+                principal=reviewer.principal_id,
+                policy=policy,
+                model_config_raw=getattr(request.app.state, "design_ocr_model_profile_raw", None),
+            )
+            try:
+                result = combine_repair_reviews(ocr, plan_ocr_review(ocr), checked, result)
+            except ValueError:
+                raise VisualSourceMismatch() from None
+            if repository.ocr_target(document_id, revision, required_policy_digest=policy) != target:
+                raise VisualSourceMismatch()
+    except OCRModelProfileError:
+        return _error_response(
+            503, "OCR_LOCAL_MODEL_PROFILE_UNAVAILABLE", "pinned local OCR model profile unavailable"
+        )
     except ReviewerAccessError as exc:
         return _error_response(exc.status, exc.code, exc.message)
     except DesignError as exc:

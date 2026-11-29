@@ -716,3 +716,63 @@ def test_journal_repair_plan_refuses_unknown_run(local_vlm, product_bytes, monke
         reply = client.get(url, headers=_headers())
         assert reply.status_code == 409, reply.text
         assert reply.json()["error"]["code"] == "VLM_RUN_NOT_EXECUTED"
+
+
+def test_unified_repair_checks_same_raster_and_prioritizes_ocr(
+    local_vlm, product_bytes, monkeypatch
+):
+    import app.designs.routes as routes
+
+    calls = []
+    findings = _findings()
+    findings[0]["category"] = "text_legibility"
+    monkeypatch.setattr(visual_runs, "verify_ollama_model", lambda profile: None)
+    monkeypatch.setattr(
+        visual_runs, "inspect_approved_png", lambda png, profile: calls.append(1) or findings
+    )
+    with TestClient(app) as client:
+        doc, payload = _prepare(client, product_bytes)
+        created = client.post(_url(doc), json=payload, headers=_headers())
+        assert created.status_code == 201, created.text
+        visual = created.json()
+        ocr_id = "ocr_" + uuid.uuid4().hex
+        ocr = {
+            key: visual[key]
+            for key in (
+                "document_id",
+                "revision",
+                "approval_id",
+                "spec_digest",
+                "asset_manifest_digest",
+                "renderer_version",
+                "svg_sha256",
+                "png_sha256",
+            )
+        }
+        ocr.update(
+            operation_id=ocr_id,
+            comparison_fingerprint_sha256="a" * 64,
+            design_node_overlap_fingerprint_sha256="b" * 64,
+            field_checks=[{"field": "price", "status": "MISMATCH"}],
+            design_node_overlap_checks=[
+                {"field": "price", "status": "NO_VALID_OCR_BOX", "node_id": "price"}
+            ],
+        )
+        monkeypatch.setattr(routes, "compare_journaled_ocr_run", lambda *a, **kw: dict(ocr))
+        endpoint = _url(doc) + "/" + payload["operation_id"] + "/unified-repair"
+        params = {"ocr_operation_id": ocr_id}
+        assert client.get(endpoint, params=params).status_code == 401
+        reply = client.get(endpoint, params=params, headers=_headers())
+        assert reply.status_code == 200, reply.text
+        report = reply.json()
+        assert report["next_action"] == "REVIEW_OCR_FIRST"
+        assert report["proposal"] is None
+        assert report["ocr_tasks"][0]["protected_business_field"] is True
+        assert report["ocr_operation_id"] == ocr_id
+        assert report["visual_operation_id"] == payload["operation_id"]
+        assert report["quality_verified"] is False
+        assert client.get(f"/api/designs/{doc}").json()["document"]["revision"] == 1
+        ocr["png_sha256"] = "f" * 64
+        conflict = client.get(endpoint, params=params, headers=_headers())
+        assert conflict.status_code == 409, conflict.text
+        assert len(calls) == 1
