@@ -1,13 +1,22 @@
 """GPU allocation preflight without a Docker daemon."""
+
 import pytest
 
 from scripts.deployment_preflight import PreflightError, resolve_allocations
 
 
 def service(device):
-    return {"deploy": {"resources": {"reservations": {"devices": [
-        {"driver": "nvidia", "device_ids": [device], "capabilities": ["gpu"]}
-    ]}}}}
+    return {
+        "deploy": {
+            "resources": {
+                "reservations": {
+                    "devices": [
+                        {"driver": "nvidia", "device_ids": [device], "capabilities": ["gpu"]}
+                    ]
+                }
+            }
+        }
+    }
 
 
 def test_gpu_index_and_uuid_resolve_to_same_device():

@@ -23,7 +23,8 @@ def test_omni_background_accepts_inline_png_without_cloud_key(monkeypatch):
 
     original = httpx.AsyncClient
     monkeypatch.setattr(
-        image_provider.httpx, "AsyncClient",
+        image_provider.httpx,
+        "AsyncClient",
         lambda **kwargs: original(transport=httpx.MockTransport(respond), **kwargs),
     )
     result = asyncio.run(image_provider.generate_ai_background("red"))
