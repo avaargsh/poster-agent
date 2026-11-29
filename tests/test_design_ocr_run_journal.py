@@ -1758,12 +1758,9 @@ def test_joint_repair_reads_both_real_journals(ocr_paths, product_bytes, monkeyp
         assert report["next_action"] == "REVIEW_OCR_FIRST"
         assert report["proposal"] is None
         assert report["visual_observations"][0]["explanation"] == "Low title contrast"
-        assert report["evidence"]["ocr_model_profile_sha256"] == (
-            ocr.json()["model_profile_sha256"]
-        )
-        assert report["evidence"]["visual_model_profile_sha256"] == (
-            visual.json()["model_profile_sha256"]
-        )
+        evidence = report["evidence"]
+        assert evidence["ocr_model_profile_sha256"] == ocr.json()["model_profile_sha256"]
+        assert evidence["visual_model_profile_sha256"] == visual.json()["model_profile_sha256"]
         assert report["quality_verified"] is False
         assert calls == ["ocr", "visual"]
 
