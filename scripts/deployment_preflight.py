@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
+
+from scripts.gpu_capacity import CapacityError, assess_capacity, parse_inventory
 
 PROFILE_SERVICES = {"generate": "image-generation", "edit": "image-edit", "vision": "vision"}
 
@@ -70,27 +73,23 @@ def main():
                     "--format=csv,noheader,nounits",
                 ]
             )
-            for line in listing.splitlines():
-                parts = [p.strip() for p in line.split(",")]
-                if len(parts) != 4:
-                    raise PreflightError("invalid NVIDIA GPU inventory")
-                index, uuid, total, free = parts
-                aliases.update({index: uuid, uuid: uuid})
-                memory[uuid] = {"total_mib": total, "free_mib": free}
+            aliases, memory = parse_inventory(listing)
         allocations = resolve_allocations(selected, aliases)
+        capacity = assess_capacity(allocations, memory, os.environ)
         print(
             json.dumps(
                 {
                     "status": "PREFLIGHT_OK",
                     "allocations": allocations,
                     "gpu_memory": {name: memory[uuid] for name, uuid in allocations.items()},
+                    "gpu_capacity": capacity,
                     "container_gpu_runtime_verified": False,
                     "model_memory_fit_verified": False,
                 }
             )
         )
         return 0
-    except PreflightError as exc:
+    except (PreflightError, CapacityError) as exc:
         print(json.dumps({"status": "BLOCKED", "reason": str(exc)}))
         return 1
 
