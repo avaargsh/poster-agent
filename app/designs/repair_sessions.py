@@ -112,7 +112,9 @@ class RepairSessionStore:
                     if chain.runs[0] != payload.baseline or chain.max_rounds != payload.max_rounds:
                         raise IdempotencyConflictError()
                     return self._report(db, payload.session_id, chain), False
-                chain = RepairProgressRequest(runs=[payload.baseline], max_rounds=payload.max_rounds)
+                chain = RepairProgressRequest(
+                    runs=[payload.baseline], max_rounds=payload.max_rounds
+                )
                 report = self._report(db, payload.session_id, chain)
                 if not report["current_head"]:
                     raise RevisionConflictError()
@@ -132,6 +134,43 @@ class RepairSessionStore:
                     ),
                 )
                 return report, True
+        except sqlite3.Error:
+            raise StorageError() from None
+
+    def list(self, *, limit: int, after: str | None = None) -> dict:
+        """Discover owned sessions in stable ID order without running models."""
+        try:
+            with self.repository._write_transaction() as db:
+                head = self._head(db)
+                rows = db.execute(
+                    """
+                    SELECT * FROM design_repair_sessions
+                    WHERE document_id = ? AND principal_id = ? AND policy_digest = ?
+                      AND session_id > ?
+                    ORDER BY session_id LIMIT ?
+                    """,
+                    (self.document_id, self.principal, self.policy, after or "", limit + 1),
+                ).fetchall()
+                sessions = []
+                for row in rows[:limit]:
+                    chain = self._chain(row)
+                    sessions.append(
+                        {
+                            "session_id": row["session_id"],
+                            "baseline_revision": chain.runs[0].revision,
+                            "current_revision": chain.runs[-1].revision,
+                            "version": len(chain.runs),
+                            "max_rounds": chain.max_rounds,
+                            "remaining_rounds": chain.max_rounds - len(chain.runs) + 1,
+                            "current_head": head == chain.runs[-1].revision,
+                        }
+                    )
+                return {
+                    "schema_version": 1,
+                    "document_id": self.document_id,
+                    "sessions": sessions,
+                    "next_cursor": sessions[-1]["session_id"] if len(rows) > limit else None,
+                }
         except sqlite3.Error:
             raise StorageError() from None
 

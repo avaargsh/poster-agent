@@ -178,3 +178,14 @@ current design. A session is not proof that a repair caused a change, nor
 a global execution quota: separate sessions can be created. No inference,
 proposal application, approval, quality verification or release is granted.
 OCR joint review remains a separate endpoint.
+
+
+Discover sessions with GET /api/designs/{document_id}/repair-sessions
+using the same export-reviewer credential. Optional limit (1–20, default
+10) and after (the previous next_cursor) page in ascending session ID
+order, not chronological order. The response contains only persisted
+chain metadata: IDs, revision bounds, version, budget, remaining rounds
+and current_head. It does not validate all evidence or recompute decisions;
+retrieve an individual session to revalidate the journal and decide
+whether another review can be recorded. An empty list means no visible
+sessions under the current reviewer policy. Credentials are never returned.
