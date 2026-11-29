@@ -26,7 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.review_service import ReviewNotFound, get_run
 from app.schemas import PosterSpec
 
-from .approvals import ApprovalRequest
+from .approvals import ApprovalRequest, asset_content_sha256, snapshot_digests
 from .commands import CommandBatch
 from .errors import (
     AssetInvalidError,
@@ -639,7 +639,8 @@ def compare_design_visual_shadow_runs(
             return _error_response(
                 403, "VLM_REVIEWER_REQUIRED", "named export reviewer policy required"
             )
-        journal = VisualRunJournal(_manager(request).repository())
+        repository = _manager(request).repository()
+        journal = VisualRunJournal(repository)
         before = journal.get(
             document_id,
             before_revision,
@@ -656,6 +657,12 @@ def compare_design_visual_shadow_runs(
         )
         if before is None or after is None:
             raise NotFoundError()
+        for run in (before, after):
+            snapshot = repository.get(document_id, revision=run["revision"])
+            _, manifest_digest = snapshot_digests(snapshot)
+            if not hmac.compare_digest(manifest_digest, run["asset_manifest_digest"]):
+                raise VisualSourceMismatch()
+            run["asset_content_sha256"] = asset_content_sha256(snapshot)
         result = compare_visual_runs(before, after)
     except ReviewerAccessError as exc:
         return _error_response(exc.status, exc.code, exc.message)
