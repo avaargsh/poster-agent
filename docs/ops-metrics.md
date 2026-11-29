@@ -41,3 +41,19 @@ docker compose -f compose.monitoring.yaml stop
 固定 Prometheus v3.16.0（官方发布：https://github.com/prometheus/prometheus/releases/tag/v3.16.0），配置只读挂载；独立 TSDB 卷、7 天及 2 GB 保留策略（不是磁盘硬配额）。仅绑定 Linux 回环地址，不开启管理或生命周期 API。与应用项目分离，监控启停不改变业务容器、模型服务或备份逻辑。监控数据不属于业务数据卷。需要本机可信环境；不支持外部访问或公网暴露。
 
 PromQL 示例：`sum(rate(poster_http_requests_total[5m]))`；`histogram_quantile(0.95,sum by(le)(rate(poster_http_request_duration_seconds_bucket[5m])))`。集成工作流验证实际镜像启动、promtool 配置检查、应用 scrape、Counter/Histogram 查询及监听地址；尚待执行确认。未接入 Grafana、模型服务或 GPU 指标。
+
+
+## Grafana 可选运维面板
+
+Grafana 13.2.6 采用官方 Docker 镜像，固定版本，使用文件 provisioning 自动配置 Prometheus 数据源及 Poster Agent HTTP 面板。仅监听本机 3000，禁用匿名访问和注册。启动前输入强管理员密码（不要提交到 Git）：
+
+```bash
+read -rs -p 'Grafana admin password: ' GRAFANA_ADMIN_PASSWORD
+echo
+export GRAFANA_ADMIN_PASSWORD
+docker compose -f compose.monitoring.yaml -f compose.grafana.yaml up -d
+```
+
+本机打开 http://127.0.0.1:3000，以 admin 和设置的密码登录。预置面板包含抓取状态、请求速率、5xx 速率、响应头 P95。速率和分位数需要至少两次有效采样；空数据不表示零故障。Grafana 自身数据使用独立命名卷，管理员初始化密码只在首次初始化时生效；已有卷需使用 Grafana 官方密码重置流程。环境变量可被本机 Docker 管理员查看，不适用于不可信或公网环境。停机时使用相同两个 Compose 文件执行 stop，不删除卷；Prometheus 可单独启动，无需 Grafana 密码。
+
+新增 CI 验证实际镜像启动、预置面板、经 Grafana 数据源代理查询 Prometheus 以及回环监听。待执行确认，不宣称浏览器渲染或 GPU 指标已验证。官方文档：https://grafana.com/docs/grafana/latest/administration/provisioning/
