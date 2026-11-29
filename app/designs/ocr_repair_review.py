@@ -40,9 +40,7 @@ def plan_ocr_review(report: dict) -> dict:
         "revision": report["revision"],
         "source_operation_id": report["operation_id"],
         "comparison_fingerprint_sha256": report["comparison_fingerprint_sha256"],
-        "design_node_overlap_fingerprint_sha256": report[
-            "design_node_overlap_fingerprint_sha256"
-        ],
+        "design_node_overlap_fingerprint_sha256": report["design_node_overlap_fingerprint_sha256"],
         "tasks": tasks,
         "next_action": "MANUAL_REVIEW" if tasks else "REVIEW_AND_STOP",
         "proposal": None,
