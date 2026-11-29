@@ -49,6 +49,7 @@ from .service import (
     DesignStorageBusy,
     DesignStorageUnavailable,
 )
+from .visual_comparison import compare_visual_runs
 from .visual_critic import (
     VisualCriticObservationRequest,
     VisualSourceMismatch,
@@ -619,6 +620,54 @@ def get_design_visual_shadow_run(
         return _unexpected_error_response()
     return JSONResponse(
         content=result, headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+    )
+
+
+@router.get(
+    "/api/designs/{document_id}/revisions/{revision}/visual-runs/{operation_id}/comparison"
+)
+def compare_design_visual_shadow_runs(
+    document_id: str,
+    request: Request,
+    revision: Annotated[int, Path(ge=1)],
+    operation_id: Annotated[str, Path(pattern=r"^vlm_[0-9a-f]{32}$")],
+    before_revision: Annotated[int, Query(ge=1)],
+    before_operation_id: Annotated[str, Query(pattern=r"^vlm_[0-9a-f]{32}$")],
+):
+    """Compare two authorized historical records without inference or edits."""
+    try:
+        reviewer = reviewer_for_request(request, "export")
+        if reviewer is None:
+            return _error_response(
+                403, "VLM_REVIEWER_REQUIRED", "named export reviewer policy required"
+            )
+        journal = VisualRunJournal(_manager(request).repository())
+        before = journal.get(
+            document_id,
+            before_revision,
+            before_operation_id,
+            principal=reviewer.principal_id,
+            policy=reviewer.policy_digest,
+        )
+        after = journal.get(
+            document_id,
+            revision,
+            operation_id,
+            principal=reviewer.principal_id,
+            policy=reviewer.policy_digest,
+        )
+        if before is None or after is None:
+            raise NotFoundError()
+        result = compare_visual_runs(before, after)
+    except ReviewerAccessError as exc:
+        return _error_response(exc.status, exc.code, exc.message)
+    except DesignError as exc:
+        return _design_error_response(exc)
+    except Exception:
+        return _unexpected_error_response()
+    return JSONResponse(
+        content=result,
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
     )
 
 
