@@ -223,3 +223,17 @@ Compose 传递 OCR 开关及 JSON profile；不设置时保持关闭，模型配
 操作员提供只读/不可变模型存储及网络隔离。具体约束见
 [固定模型文档](design-ocr-offline-model-pins.md)。容器 CI 使用合成文件验证配置传递，
 不将该结果视为真实模型推理证据。
+
+## Optional GPU free-memory floor
+
+The existing `posterctl doctor/install/start` preflight checks GPU allocation and validates the NVIDIA inventory. Set a positive integer MiB floor explicitly in the operator's shell for each selected service:
+
+```bash
+# Example threshold only; not a recommended model memory requirement.
+export POSTER_VISION_MIN_FREE_MIB=16000
+VISION_GPU=0 python3 -m scripts.posterctl doctor --profile vision
+```
+
+Available variables: `POSTER_GENERATE_MIN_FREE_MIB`, `POSTER_EDIT_MIN_FREE_MIB`, `POSTER_VISION_MIN_FREE_MIB`. Unset variables preserve advisory-only behavior (`NOT_CONFIGURED`). Invalid inventory or a configured floor exceeding currently free memory blocks preflight; meeting the floor reports `MINIMUM_MET`, not model fit. This is a read-only observation, not a reservation. Set thresholds from measured workload requirements and account for weights, KV/activation buffers, resolution, batching, quantization and allocator overhead. Existing running models can consume memory, so a configured floor can also block a restart until they are stopped. Real NVIDIA runtime compatibility and actual model-memory fit remain unverified; no automatic GPU eviction or model loading is performed.
+
+Focused verification: `uv run --locked python -m pytest -q tests/test_gpu_capacity.py tests/test_deployment_preflight.py`.
