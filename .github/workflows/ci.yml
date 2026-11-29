@@ -165,21 +165,72 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - name: Build and verify committed workbench artifacts
+      - name: Test and build workbench artifacts
         run: |
           npm ci
-          npm run check
+          npm run test:canvas
+          npm run build
+      - name: Verify committed merge-ref or dispatch artifacts
+        id: verify_merge
+        run: |
+          git diff --exit-code -- ../app/templates/index.html ../app/static/workbench ../app/templates/canvas.html ../app/static/canvas
+          test -z "$(git ls-files --others --exclude-standard -- ../app/templates/index.html ../app/static/workbench ../app/templates/canvas.html ../app/static/canvas)"
+      - name: Preserve rebuilt merge artifacts on drift
+        if: ${{ failure() && steps.verify_merge.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-rebuild-merge-${{ github.sha }}
+          path: |
+            app/templates/index.html
+            app/templates/canvas.html
+            app/static/workbench/.vite/manifest.json
+            app/static/workbench/assets/*.js
+            app/static/workbench/assets/*.css
+            app/static/workbench/THIRD_PARTY_LICENSES.txt
+            app/static/canvas/.vite/manifest.json
+            app/static/canvas/assets/*.js
+            app/static/canvas/assets/*.css
+            app/static/canvas/THIRD_PARTY_LICENSES.txt
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
       - name: Checkout exact PR source head
         if: ${{ github.event_name == 'pull_request' }}
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
-      - name: Verify exact PR head and rebuild workbench
+      - name: Test and build exact PR head
         if: ${{ github.event_name == 'pull_request' }}
         run: |
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
           npm ci
-          npm run check
+          npm run test:canvas
+          npm run build
+      - name: Verify committed exact-head artifacts
+        if: ${{ github.event_name == 'pull_request' }}
+        id: verify_head
+        run: |
+          git diff --exit-code -- ../app/templates/index.html ../app/static/workbench ../app/templates/canvas.html ../app/static/canvas
+          test -z "$(git ls-files --others --exclude-standard -- ../app/templates/index.html ../app/static/workbench ../app/templates/canvas.html ../app/static/canvas)"
+      - name: Preserve rebuilt head artifacts on drift
+        if: ${{ failure() && steps.verify_head.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-rebuild-head-${{ github.event.pull_request.head.sha }}
+          path: |
+            app/templates/index.html
+            app/templates/canvas.html
+            app/static/workbench/.vite/manifest.json
+            app/static/workbench/assets/*.js
+            app/static/workbench/assets/*.css
+            app/static/workbench/THIRD_PARTY_LICENSES.txt
+            app/static/canvas/.vite/manifest.json
+            app/static/canvas/assets/*.js
+            app/static/canvas/assets/*.css
+            app/static/canvas/THIRD_PARTY_LICENSES.txt
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
 
   # Explicit and isolated: run only when a reviewer adds "ci:browser".
   # Loads the actual FastAPI page in Chromium, but substitutes synthetic OCR
