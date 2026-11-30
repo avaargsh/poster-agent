@@ -118,6 +118,7 @@ export function BackgroundRepairPanel({ design, disabled, onClose }: {
         if (!validOperation(id)) return;
         void perform(async signal => {
             retain(id);
+            setPreview(null);
             setCandidate(null);
             setReceipt(null);
             const next = await readBackground(design, id, token, request, signal);
