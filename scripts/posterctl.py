@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -48,13 +49,61 @@ def compose_prefix(profiles):
     return prefix
 
 
+def describe_plan(config, profiles, env, overlays, pinned_profiles):
+    """Summarize only non-secret, explicitly selected configuration fields."""
+    try:
+        services = config["services"]
+        selected = {PROFILE_SERVICES[profile] for profile in profiles}
+        if set(services) != selected | {"poster"}:
+            raise OpsError("resolved Compose configuration does not match selected services")
+        details = {}
+        devices_seen = set()
+        for profile in profiles:
+            name = PROFILE_SERVICES[profile]
+            devices = services[name]["deploy"]["resources"]["reservations"]["devices"]
+            if (
+                len(devices) != 1
+                or devices[0]["driver"] != "nvidia"
+                or len(devices[0]["device_ids"]) != 1
+            ):
+                raise OpsError("expected exactly one NVIDIA device per selected service")
+            device = devices[0]["device_ids"][0]
+            if not isinstance(device, str) or not re.fullmatch(
+                r"(?:[0-9]+|GPU-[0-9a-fA-F-]+)", device
+            ):
+                raise OpsError("invalid configured GPU device")
+            if device in devices_seen:
+                raise OpsError("configured GPU device collision")
+            devices_seen.add(device)
+            pinned = profile in pinned_profiles
+            prefix = "POSTER_VISION" if profile == "vision" else CONFIG[profile][2]
+            details[profile] = {
+                "service": name,
+                "configured_gpu": device,
+                "pinned": pinned,
+                "revision": env[prefix + "_REVISION"] if pinned else None,
+                "manifest_configured": pinned and prefix + "_MANIFEST_SHA256" in env,
+            }
+    except (KeyError, TypeError, ValueError, IndexError) as exc:
+        raise OpsError("invalid resolved Compose configuration") from exc
+    return {
+        "status": "CONFIG_PLAN_OK",
+        "profiles": details,
+        "compose_files": [Path(path).name for path in overlays],
+        "gpu_inventory_verified": False,
+        "model_load_verified": False,
+        "cache_verified": False,
+        "services_started": False,
+    }
+
+
 def execute(command, profiles, *, run=run_command, env=None, wait_timeout=1800, infer=False):
     profiles = list(dict.fromkeys(profiles))
     if any(profile not in PROFILE_SERVICES for profile in profiles):
         raise OpsError("unsupported model profile")
     if type(wait_timeout) is not int or not 1 <= wait_timeout <= 7200:
         raise OpsError("wait timeout must be within 1..7200 seconds")
-    if command not in {"doctor", "install", "start", "stop", "status", "smoke"}:
+    if command not in {"plan", "doctor", "install", "start", "stop", "status", "smoke"}:
         raise OpsError("unsupported command")
     if command in {"stop", "status"} and profiles:
         raise OpsError("stop/status operate on all project services")
@@ -116,6 +165,20 @@ def execute(command, profiles, *, run=run_command, env=None, wait_timeout=1800, 
     prefix = compose_prefix(profiles)
     all_prefix = compose_prefix(ALL_PROFILES)
     selected = [PROFILE_SERVICES[p] for p in profiles]
+
+    if command == "plan":
+        raw = run(prefix + ["config", "--format", "json"], actual_env, capture=True)
+        try:
+            config = json.loads(raw)
+        except (TypeError, ValueError) as exc:
+            raise OpsError("invalid resolved Compose configuration") from exc
+        return describe_plan(
+            config,
+            profiles,
+            actual_env,
+            overlays,
+            set(omni_pins) | ({"vision"} if vision_pinned else set()),
+        )
 
     if command in {"doctor", "install", "start"}:
         preflight = [sys.executable, "-m", "scripts.deployment_preflight"]
@@ -192,7 +255,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "command",
-        choices=["doctor", "install", "start", "stop", "status", "smoke", "backup", "restore"],
+        choices=["plan", "doctor", "install", "start", "stop", "status", "smoke", "backup", "restore"],
     )
     parser.add_argument("operands", nargs="*")
     parser.add_argument("--stopped", action="store_true")
@@ -217,12 +280,14 @@ def main():
             return 0
         if args.operands or args.stopped or args.sha256 is not None:
             raise OpsError("data options are only supported for backup/restore")
-        execute(
+        result = execute(
             args.command,
             args.profile,
             wait_timeout=args.wait_timeout,
             infer=args.infer,
         )
+        if args.command == "plan":
+            print(json.dumps(result))
     except OpsError as exc:
         print(f"BLOCKED: {exc}", file=sys.stderr)
         return 1
