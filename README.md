@@ -32,13 +32,14 @@ uv run --locked python -m app.run_local --port 8000
 在 Linux x86_64 上按上面的命令首次跑通时，实际使用的是：
 
 - **uv 0.13.10**。执行 `curl -LsSf https://astral.sh/uv/0.13.10/install.sh | sh`，再按安装脚本的提示运行 `source "$HOME/.local/bin/env"`，把 `~/.local/bin` 放进 `PATH`。`uv --version` 输出 `uv 0.13.10 (x86_64-unknown-linux-gnu)`。
-- **CPython 3.12.16**，由 `uv python install 3.12` 安装。当时系统自带的 `python3` 是 3.12.3；上面的 `uv run` 命令使用 uv 安装的 3.12.16。
-- **中文字体**。本机没有 `/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc`。`.env` 里 `POSTER_FONT_PATH` 留空时，示例渲染使用已安装的 `/usr/share/fonts/truetype/wqy/wqy-microhei.ttc`（文泉驿微米黑）。`uv run --locked python -m scripts.generate_demo` 退出码为 0，并打印 `已生成 data/examples/sample_product.png, sample_logo.png, sample_preview.png`。
+- **CPython 3.12.16**，是本次 Linux 实测的补丁版本（系统自带 `python3` 为 3.12.3）。`uv python install 3.12` 跟随可用补丁版本，并非固定 3.12.16。若需复现实测版本，先执行 `uv python install 3.12.16`，再对同步和运行命令显式传入 `--python 3.12.16`。
+- **中文字体**。本机没有 `/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc`。`.env` 里 `POSTER_FONT_PATH` 留空时，示例渲染使用已安装的 `/usr/share/fonts/truetype/wqy/wqy-microhei.ttc`（文泉驿微米黑）。若本机缺少中文字体，先用系统包管理器安装 Noto Sans CJK 或文泉驿微米黑，再把实际字体文件路径写入 `POSTER_FONT_PATH`；Linux 可用 `fc-list :lang=zh file` 查找。
+- `uv run --locked python -m scripts.generate_demo` 退出码为 0，并打印 `已生成 data/examples/sample_product.png, sample_logo.png, sample_preview.png`。
 
 ### 排障（Troubleshooting）
 
 - 启动日志为 `Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)`。进程只监听 `127.0.0.1:8000`。
-- `curl -sS http://127.0.0.1:8000/health` 返回 `{"ok":true,"version":"0.3.2"}`。`/`、`/docs`、`/canvas` 以及这两个页面所引用的 `/static/...` 脚本均返回 HTTP 200。
+- `curl -fsS http://127.0.0.1:8000/health` 返回 `{"ok":true,"version":"0.3.2"}`。`/`、`/docs`、`/canvas` 以及这两个页面所引用的 `/static/...` 脚本均返回 HTTP 200。
 - 在运行 `app.run_local` 的终端按 Ctrl+C（向该进程发送 SIGINT）后，日志依次出现 `Shutting down`、`Waiting for application shutdown.`、`Application shutdown complete.`、`Finished server process [...]`，之后 `127.0.0.1:8000` 不再接受连接。
 - 停止后仍然留在磁盘上的有：`data/.posters.poster-agent-worker.lock`、`data/.executions.sqlite3.poster-agent-worker.lock`、`data/.checkpoints.sqlite3.poster-agent-worker.lock`、`data/executions.sqlite3`，以及示例 PNG、从模板复制的 `.env` 和 `uv sync` 创建的 `.venv/`。不要删除锁文件来解除占用。这些运行时文件已被 `.gitignore` 忽略，不要提交。
 
