@@ -122,3 +122,57 @@ def test_restore_delegates_without_switching_live_volume(tmp_path):
         restore=lambda path, volume, sha: {"path": path, "volume": volume, "sha256": sha},
     )
     assert result == {"path": archive, "volume": "poster-recovery-demo", "sha256": "a" * 64}
+
+
+def test_pinned_vision_start_preserves_revision_and_disables_pull():
+    calls, run = recorder()
+    revision = "a" * 40
+    execute("start", ["vision"], run=run, env={"POSTER_VISION_REVISION": revision})
+    commands = [call[0] for call in calls]
+    assert any("scripts.pinned_vision" in cmd for cmd in commands[:-1])
+    assert calls[-1][1]["POSTER_VISION_REVISION"] == revision
+    assert calls[-1][1]["COMPOSE_FILE"].endswith("compose.vision-pinned.yaml")
+    assert "--no-build" in commands[-1]
+    assert commands[-1][commands[-1].index("--pull") + 1] == "never"
+
+
+def test_pinned_vision_rejects_moving_revision_before_commands():
+    calls, run = recorder()
+    with pytest.raises(OpsError, match="revision"):
+        execute("start", ["vision"], run=run, env={"POSTER_VISION_REVISION": "main"})
+    assert not calls
+
+
+def test_pinned_vision_does_not_change_edit_profile():
+    calls, run = recorder()
+    execute("start", ["edit"], run=run, env={"POSTER_VISION_REVISION": "a" * 40})
+    assert calls[-1][1]["COMPOSE_FILE"].endswith("compose.yaml")
+    assert "--build" in calls[-1][0]
+
+
+def test_pinned_snapshot_failure_prevents_start():
+    calls = []
+
+    def run(args, env, *, capture=False):
+        calls.append(args)
+        if "scripts.pinned_vision" in args:
+            raise OpsError("snapshot missing")
+        return ""
+
+    with pytest.raises(OpsError, match="snapshot missing"):
+        execute("start", ["vision"], run=run, env={"POSTER_VISION_REVISION": "a" * 40})
+    assert not any("up" in args for args in calls)
+
+
+def test_pinned_install_still_allows_explicit_image_preparation():
+    calls, run = recorder()
+    execute("install", ["vision"], run=run, env={"POSTER_VISION_REVISION": "a" * 40})
+    assert not any("scripts.pinned_vision" in args for args, _, _ in calls)
+    assert calls[-1][0][-2:] == ["pull", "vision"]
+
+
+def test_pinned_stop_remains_available_with_invalid_revision():
+    calls, run = recorder()
+    execute("stop", [], run=run, env={"POSTER_VISION_REVISION": "main"})
+    assert calls[-1][0][-1] == "stop"
+    assert calls[-1][1]["COMPOSE_FILE"].endswith("compose.yaml")
