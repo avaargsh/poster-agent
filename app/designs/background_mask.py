@@ -1,5 +1,6 @@
 """Conservative raster-derived mask for a candidate, never a design mutation."""
 
+import hashlib
 from dataclasses import dataclass
 from io import BytesIO
 from xml.etree import ElementTree
@@ -70,6 +71,11 @@ def render_original_background(
     document: DesignDocument, approved_svg: str, source: RasterArtifact
 ) -> RasterArtifact:
     """Render page fill and bottom-most editable background; never bake foreground."""
+    if (
+        hashlib.sha256(approved_svg.encode("utf-8")).hexdigest() != source.svg_sha256
+        or hashlib.sha256(source.png).hexdigest() != source.png_sha256
+    ):
+        raise BackgroundMaskUnavailable()
     size = _source_size(document, source)
     root, nodes = _validated_layers(document, approved_svg)
     if not len(root) or root[0].tag != _RECT or root[0].get("data-page-background") != "true":
