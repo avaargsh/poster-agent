@@ -43,6 +43,5 @@ def test_colliding_cache_name_cannot_be_accepted_as_either_repository(tmp_path):
 )
 def test_existing_model_identifiers_remain_supported(model):
     assert validate_pin(model, REV) == (model, REV)
-    assert resolve_pin(
-        "generate", {"OMNI_GENERATION_MODEL": model, "POSTER_GENERATE_REVISION": REV}
-    ).model == model
+    pin = resolve_pin("generate", {"OMNI_GENERATION_MODEL": model, "POSTER_GENERATE_REVISION": REV})
+    assert pin.model == model
