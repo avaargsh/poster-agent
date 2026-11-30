@@ -215,12 +215,17 @@ def test_original_background_rejects_unbound_source_before_render(monkeypatch, f
 
 
 @pytest.mark.parametrize("operation", ["background", "mask"])
-def test_reordered_svg_groups_are_rejected_before_rasterization(monkeypatch, operation):
+@pytest.mark.parametrize("page_first", [True, False])
+def test_reordered_svg_groups_are_rejected_before_rasterization(monkeypatch, operation, page_first):
     document = _document()
     document.nodes.insert(0, _background_node())
-    reordered = document.model_copy(deep=True)
-    reordered.nodes[1], reordered.nodes[2] = reordered.nodes[2], reordered.nodes[1]
-    svg = _svg(reordered)
+    if page_first:
+        reordered = document.model_copy(deep=True)
+        reordered.nodes[1], reordered.nodes[2] = reordered.nodes[2], reordered.nodes[1]
+        svg = _svg(reordered)
+    else:
+        page = '<rect data-page-background="true"/>'
+        svg = _svg(document).replace(page, "").replace("</svg>", page + "</svg>")
 
     def unexpected(svg):
         pytest.fail("reordered foreground must not reach rasterizer")
