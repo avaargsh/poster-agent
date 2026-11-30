@@ -105,6 +105,20 @@ def prepare_background_preview(
         raise MaskError("background asset identity collision")
     if asset_id in assets and assets[asset_id] != blob:
         raise MaskError("background asset bytes collision")
+    # Historical revisions retain their own references. Do not accumulate
+    # replaced background-only assets in the new snapshot, or remove a
+    # shared product/logo reference (including hidden foreground nodes).
+    if (
+        isinstance(old, ImageNode)
+        and old.asset_id != asset_id
+        and not any(
+            isinstance(item, ImageNode)
+            and item.role != "background"
+            and item.asset_id == old.asset_id
+            for item in document.nodes
+        )
+    ):
+        refs.pop(old.asset_id, None)
     refs[asset_id] = ref
     node = ImageNode(
         node_id=node_id,
