@@ -172,9 +172,8 @@ def test_original_background_rejects_unsafe_layer_order_or_lock(monkeypatch, loc
 
     monkeypatch.setattr(background_mask, "rasterize_svg", unexpected)
     with pytest.raises(background_mask.BackgroundMaskUnavailable):
-        background_mask.render_original_background(
-            document, _svg(document), _raster(Image.new("RGB", (1024, 1024)))
-        )
+        svg = _svg(document)
+        background_mask.render_original_background(document, svg, _bound_source(svg))
 
 
 def test_original_background_rejects_transparency_and_engine_drift(monkeypatch):
@@ -198,9 +197,7 @@ def test_original_background_rejects_unrecognized_svg_child(monkeypatch):
 
     monkeypatch.setattr(background_mask, "rasterize_svg", unexpected)
     with pytest.raises(background_mask.BackgroundMaskUnavailable):
-        background_mask.render_original_background(
-            document, svg, _bound_source(svg)
-        )
+        background_mask.render_original_background(document, svg, _bound_source(svg))
 
 
 @pytest.mark.parametrize("field", ["svg_sha256", "png_sha256"])
@@ -215,3 +212,24 @@ def test_original_background_rejects_unbound_source_before_render(monkeypatch, f
     monkeypatch.setattr(background_mask, "rasterize_svg", unexpected)
     with pytest.raises(background_mask.BackgroundMaskUnavailable):
         background_mask.render_original_background(document, svg, source)
+
+
+@pytest.mark.parametrize("operation", ["background", "mask"])
+def test_reordered_svg_groups_are_rejected_before_rasterization(monkeypatch, operation):
+    document = _document()
+    document.nodes.insert(0, _background_node())
+    reordered = document.model_copy(deep=True)
+    reordered.nodes[1], reordered.nodes[2] = reordered.nodes[2], reordered.nodes[1]
+    svg = _svg(reordered)
+
+    def unexpected(svg):
+        pytest.fail("reordered foreground must not reach rasterizer")
+
+    monkeypatch.setattr(background_mask, "rasterize_svg", unexpected)
+    render = (
+        background_mask.render_original_background
+        if operation == "background"
+        else background_mask.plan_background_mask
+    )
+    with pytest.raises(background_mask.BackgroundMaskUnavailable):
+        render(document, svg, _bound_source(svg))
