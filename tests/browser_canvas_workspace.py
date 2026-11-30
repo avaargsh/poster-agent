@@ -50,6 +50,7 @@ def background_recovery(page, origin, document_id, revision, screenshots):
     candidate_io = io.BytesIO()
     Image.new("RGB", (360, 480), "#dbe4da").save(candidate_io, format="PNG")
     candidate = candidate_io.getvalue()
+
     def sha(data):
         return hashlib.sha256(data).hexdigest()
 
@@ -110,7 +111,7 @@ def background_recovery(page, origin, document_id, revision, screenshots):
             route.abort("failed")  # The server journal exists, but the ACK is lost.
         elif path.endswith("/candidate.png"):
             assert req.method == "GET"
-            assert path.endswith(f'/{receipt["operation_id"]}/candidate.png')
+            assert path.endswith(f"/{receipt['operation_id']}/candidate.png")
             route.fulfill(
                 content_type="image/png",
                 body=candidate,
@@ -121,7 +122,7 @@ def background_recovery(page, origin, document_id, revision, screenshots):
             )
         else:
             assert req.method == "GET"
-            assert path.endswith(f'/{receipt["operation_id"]}')
+            assert path.endswith(f"/{receipt['operation_id']}")
             route.fulfill(json=receipt)
 
     patterns = [
