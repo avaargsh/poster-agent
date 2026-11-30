@@ -137,6 +137,9 @@ def execute(command, profiles, *, run=run_command, env=None, wait_timeout=1800, 
             )
         except PinnedVisionError as exc:
             raise OpsError(str(exc)) from exc
+        manifest = actual_env.get("POSTER_VISION_MANIFEST_SHA256")
+        if manifest is not None and not re.fullmatch(r"[0-9a-f]{64}", manifest):
+            raise OpsError("manifest SHA must be a full lowercase SHA256 digest")
         actual_env.update(
             {
                 "VISION_MODEL": model,
