@@ -1358,6 +1358,11 @@ class DesignRepository:
                         replayed=True,
                     )
 
+                # Only the trusted candidate application path can allocate new
+                # IDs in this namespace. Preserve exact legacy command replays.
+                if re.fullmatch(r"apply_mask_[0-9a-f]{32}", batch.command_id):
+                    raise InvalidCommandError("reserved background application command ID")
+
                 head = connection.execute(
                     """
                     SELECT revision, undo_stack, redo_stack
