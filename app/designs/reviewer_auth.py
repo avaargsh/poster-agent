@@ -16,8 +16,8 @@ from typing import Literal
 
 from fastapi import Request
 
-_SCOPE = Literal["approve", "export", "audit.read"]
-_VALID_SCOPES = frozenset({"approve", "export", "audit.read"})
+_SCOPE = Literal["approve", "export", "audit.read", "background.apply"]
+_VALID_SCOPES = frozenset({"approve", "export", "audit.read", "background.apply"})
 _PRINCIPAL_ID = re.compile(r"^[a-z][a-z0-9_-]{2,63}$")
 _SHA256 = re.compile(r"^[a-f0-9]{64}$")
 
