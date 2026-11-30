@@ -2119,7 +2119,9 @@ def test_background_apply_http_persists_new_unapproved_revision(
         assert result["replayed"] is False
         assert client.get(f"/api/designs/{doc}/approval-target").json()["approved"] is False
         assert (
-            client.get(f"/api/designs/{doc}/revisions/2/approved.png", headers=_headers()).status_code
+            client.get(
+                f"/api/designs/{doc}/revisions/2/approved.png", headers=_headers()
+            ).status_code
             == 409
         )
         assert calls == ["Improve background lighting"]
