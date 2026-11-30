@@ -44,12 +44,6 @@ def resolve_pin(profile: str, env: dict) -> OmniPin | None:
         validate_pin(model, revision)
     except PinnedVisionError as exc:
         raise OmniPinError(str(exc)) from exc
-    if (
-        "--" in model
-        or ".." in model
-        or any(part.endswith((".", "-")) for part in model.split("/"))
-    ):
-        raise OmniPinError("invalid repository identifier")
     if manifest is not None and not re.fullmatch(r"[0-9a-f]{64}", manifest):
         raise OmniPinError("manifest SHA must be a full lowercase SHA256 digest")
     directory = model.replace("/", "--")
