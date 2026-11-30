@@ -94,3 +94,20 @@ def test_apply_returns_unapproved_receipt_and_replay(endpoint):
     assert replay.status_code == 200, replay.text
     assert replay.json() == {**receipt, "replayed": True}
     assert calls == [(doc, 1, OPERATION, DIGEST, "exporter")] * 2
+
+
+def test_apply_requires_named_policy_and_export_scope(endpoint):
+    client, url, _, calls = endpoint
+    body = {"candidate_sha256": DIGEST, "confirm": True}
+    client.app.state.design_reviewer_policy_raw = None
+    assert client.post(url, json=body, headers=_headers(TOKEN)).status_code == 403
+    client.app.state.design_reviewer_policy_raw = json.dumps(
+        {
+            "exporter": {
+                "token_sha256": hashlib.sha256(TOKEN.encode()).hexdigest(),
+                "scopes": ["background.apply"],
+            }
+        }
+    )
+    assert client.post(url, json=body, headers=_headers(TOKEN)).status_code == 403
+    assert calls == []
