@@ -62,4 +62,32 @@ jobs:
                   return ""
               execute("doctor", [profile], run=run, env={**os.environ, prefix + "_REVISION": "a" * 40})
               assert any(args[-2:] == ["scripts.pinned_omni", profile] for args in calls)
+          # Exercise the public plan command with actual Compose parsing.
+          plan_env = {
+              **os.environ,
+              "POSTER_GENERATE_REVISION": "a" * 40,
+              "POSTER_EDIT_REVISION": "b" * 40,
+              "POSTER_VISION_REVISION": "c" * 40,
+              "GENERATION_GPU": "0",
+              "EDIT_GPU": "1",
+              "VISION_GPU": "2",
+              "DASHSCOPE_API_KEY": "synthetic-secret-do-not-print",
+          }
+          args = ["python3", "-m", "scripts.posterctl", "plan"]
+          for profile in ("generate", "edit", "vision"):
+              args.extend(["--profile", profile])
+          output = subprocess.check_output(args, env=plan_env, text=True)
+          report = json.loads(output)
+          assert report["status"] == "CONFIG_PLAN_OK"
+          assert set(report["profiles"]) == {"generate", "edit", "vision"}
+          assert all(item["pinned"] for item in report["profiles"].values())
+          assert report["profiles"]["vision"]["revision"] == "c" * 40
+          assert report["services_started"] is False
+          assert "synthetic-secret-do-not-print" not in output
+          result = subprocess.run(
+              args, env={**plan_env, "EDIT_GPU": "0"}, capture_output=True, text=True
+          )
+          assert result.returncode != 0
+          assert "collision" in result.stderr
+          assert "synthetic-secret-do-not-print" not in result.stderr
           PY
