@@ -1574,9 +1574,7 @@ class DesignRepository:
                         connection, document_id, existing["result_revision"]
                     )
                     self.read_assets(committed)
-                    return CommandResult(
-                        document=committed, command_id=command_id, replayed=True
-                    )
+                    return CommandResult(document=committed, command_id=command_id, replayed=True)
 
                 source, _, _, _ = self._approved_snapshot(
                     connection,
