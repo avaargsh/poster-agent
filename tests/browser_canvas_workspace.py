@@ -138,14 +138,18 @@ def background_recovery(page, origin, document_id, revision, screenshots):
         credential = panel.get_by_label("背景修复审核凭据")
         credential.fill(token)
         panel.get_by_role("button", name="预览背景 Mask").click()
-        expect(panel.get_by_role("img", name="审批原图")).to_be_visible()
-        expect(panel.get_by_role("img", name="背景修复 Mask")).to_be_visible()
+        for name in ("审批原图", "背景修复 Mask"):
+            image = panel.get_by_role("img", name=name)
+            expect(image).to_be_visible()
+            expect(image).to_have_js_property("naturalWidth", 360)
         panel.get_by_label("背景修复提示词").fill("Improve background lighting")
         panel.get_by_role("button", name="生成修复候选").click()
         expect(panel.get_by_role("alert")).to_contain_text("连接中断")
         expect(panel.get_by_role("button", name="生成修复候选")).to_be_disabled()
         operation_id = receipt["operation_id"]
         expect(panel.get_by_label("背景修复操作 ID")).to_have_value(operation_id)
+        tracking_key = f"poster:background-repair:{document_id}:{revision}"
+        assert page.evaluate("(key) => sessionStorage.getItem(key)", tracking_key) == operation_id
 
         page.reload(wait_until="networkidle")
         page.get_by_role("button", name="背景局部修复", exact=True).click()
@@ -154,7 +158,9 @@ def background_recovery(page, origin, document_id, revision, screenshots):
         expect(panel.get_by_role("button", name="预览背景 Mask")).to_be_disabled()
         credential.fill(token)
         panel.get_by_role("button", name="查询原修复记录").click()
-        expect(panel.get_by_role("img", name="修复候选（未应用）")).to_be_visible()
+        image = panel.get_by_role("img", name="修复候选（未应用）")
+        expect(image).to_be_visible()
+        expect(image).to_have_js_property("naturalWidth", 360)
         expect(panel.get_by_role("status")).to_contain_text("EXECUTED")
         assert sum(method == "POST" for method, _ in calls) == 1
         current = page.request.get(f"{origin}/api/designs/{document_id}")
@@ -164,6 +170,7 @@ def background_recovery(page, origin, document_id, revision, screenshots):
         page.once("dialog", lambda dialog: dialog.accept())
         panel.get_by_role("button", name="结束本地跟踪").click()
         expect(panel.get_by_label("背景修复操作 ID")).to_have_value("")
+        assert page.evaluate("(key) => sessionStorage.getItem(key)", tracking_key) is None
         panel.get_by_role("button", name="返回属性").click()
     finally:
         for pattern in patterns:
