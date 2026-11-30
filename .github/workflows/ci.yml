@@ -170,23 +170,6 @@ jobs:
           npm ci
           npm run test:canvas
           npm run build
-      # Temporary artifact-recovery diagnostic; remove before merge.
-      - name: Recover exact public Canvas build blob
-        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.number == 199 }}
-        run: |
-          python3 - <<'PY'
-          import base64
-          import hashlib
-          from pathlib import Path
-
-          raw = Path("../app/static/canvas/assets/canvas-main-Cijb9QSB.js").read_bytes()
-          assert len(raw) == 332612
-          header = f"blob {len(raw)}\0".encode()
-          assert hashlib.sha1(header + raw).hexdigest() == "d4ae269f25f8568db6ba6da148c8be639ce1b449"
-          encoded = base64.b64encode(raw).decode("ascii")
-          for index in range(0, len(encoded), 2048):
-              print(f"CANVAS_RECOVERY {index // 2048:04d} {encoded[index:index + 2048]}")
-          PY
       - name: Verify committed merge-ref or dispatch artifacts
         id: verify_merge
         run: |
