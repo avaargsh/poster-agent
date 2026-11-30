@@ -27,7 +27,12 @@ from app.review_service import ReviewNotFound, get_run
 from app.schemas import PosterSpec
 
 from .approvals import ApprovalRequest, snapshot_digests
-from .background_candidates import BackgroundCandidateRequest, read_candidate, submit_candidate
+from .background_candidates import (
+    BackgroundCandidateRequest,
+    list_candidates,
+    read_candidate,
+    submit_candidate,
+)
 from .background_mask import plan_background_mask
 from .commands import CommandBatch
 from .errors import (
@@ -1155,6 +1160,39 @@ def preview_background_mask(
             "X-Design-Release-Ready": "false",
         },
     )
+
+
+@router.get("/api/designs/{document_id}/revisions/{revision}/background-candidates")
+def discover_background_candidates(
+    document_id: str,
+    request: Request,
+    revision: Annotated[int, Path(ge=1)],
+    limit: Annotated[int, Query(ge=1, le=8)] = 8,
+    after: Annotated[str | None, Query(pattern=r"^mask_[0-9a-f]{32}$")] = None,
+):
+    """Read journal metadata only; never execute or authorize a candidate."""
+    try:
+        reviewer = reviewer_for_request(request, "export")
+        if reviewer is None:
+            return _error_response(
+                403, "VLM_REVIEWER_REQUIRED", "named export reviewer policy required"
+            )
+        result = list_candidates(
+            _manager(request).repository(),
+            document_id,
+            revision,
+            principal=reviewer.principal_id,
+            policy=reviewer.policy_digest,
+            limit=limit,
+            after=after,
+        )
+        return _session_response(result)
+    except ReviewerAccessError as exc:
+        return _error_response(exc.status, exc.code, exc.message)
+    except DesignError as exc:
+        return _design_error_response(exc)
+    except Exception:
+        return _unexpected_error_response()
 
 
 @router.post("/api/designs/{document_id}/revisions/{revision}/background-candidates")
