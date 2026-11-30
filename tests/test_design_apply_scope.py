@@ -8,7 +8,6 @@ from fastapi import FastAPI, Request
 
 from app.designs.reviewer_auth import ReviewerAccessError, reviewer_for_request
 
-
 TOKEN = "test-apply-reviewer-" + "A" * 40
 
 
