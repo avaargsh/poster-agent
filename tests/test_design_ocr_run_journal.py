@@ -1992,3 +1992,30 @@ def test_masked_candidate_execution_is_durable_and_never_updates_design(
         assert [row["operation_id"] for row in tail.json()["candidates"]] == ordered[1:]
         assert tail.json()["next_cursor"] is None
         assert calls == [command["prompt"], command["prompt"]]
+
+        # Collection discovery is metadata-only: it must not imply that the
+        # stored candidate PNG still matches its digest.
+        with sqlite3.connect(ocr_paths) as db:
+            db.execute(
+                "UPDATE design_background_candidates SET candidate_png = ? WHERE operation_id = ?",
+                (b"corrupted candidate", command["operation_id"]),
+            )
+        discovered = restarted.get(endpoint, headers=_headers())
+        assert discovered.status_code == 200
+        assert len(discovered.json()["candidates"]) == 2
+        corrupt = restarted.get(image_url, headers=_headers())
+        assert corrupt.status_code == 503
+        assert corrupt.json()["error"]["code"] == "DESIGN_STORAGE_UNAVAILABLE"
+        assert calls == [command["prompt"], command["prompt"]]
+
+    # The same principal with a changed policy cannot discover or download
+    # candidates admitted under the previous policy digest.
+    rotated_policy = json.loads(os.environ["POSTER_DESIGN_REVIEWERS_JSON"])
+    rotated_policy["exporter"]["scopes"].append("audit.read")
+    monkeypatch.setenv("POSTER_DESIGN_REVIEWERS_JSON", json.dumps(rotated_policy))
+    with TestClient(app) as rotated:
+        page = rotated.get(endpoint, headers=_headers())
+        assert page.status_code == 200, page.text
+        assert page.json()["candidates"] == []
+        assert rotated.get(image_url, headers=_headers()).status_code == 404
+        assert calls == [command["prompt"], command["prompt"]]
