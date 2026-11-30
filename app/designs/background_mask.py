@@ -39,10 +39,12 @@ def _validated_layers(document: DesignDocument, approved_svg: str):
     if root.tag != _NS:
         raise BackgroundMaskUnavailable()
     nodes = {node.node_id: node for node in document.nodes if node.visible}
-    seen = set()
+    seen = []
     page_count = 0
-    for child in root:
+    for index, child in enumerate(root):
         if child.tag == _RECT and child.get("data-page-background") == "true":
+            if index != 0:
+                raise BackgroundMaskUnavailable()
             page_count += 1
             continue
         node_id = child.get("data-node-id")
@@ -54,8 +56,8 @@ def _validated_layers(document: DesignDocument, approved_svg: str):
             or child.get("data-role") != node.role
         ):
             raise BackgroundMaskUnavailable()
-        seen.add(node_id)
-    if page_count != 1 or seen != set(nodes):
+        seen.append(node_id)
+    if page_count != 1 or seen != list(nodes):
         raise BackgroundMaskUnavailable()
     return root, nodes
 
