@@ -192,7 +192,9 @@ def test_real_cairosvg_preview_preserves_rendered_foreground():
         "candidate_sha256": _sha(candidate_png),
         "rasterizer": source.rasterizer,
     }
-    preview = background_preview.prepare_background_preview(document, assets, receipt, candidate_png)
+    preview = background_preview.prepare_background_preview(
+        document, assets, receipt, candidate_png
+    )
     with Image.open(BytesIO(preview.raster.png)) as image:
         assert image.convert("RGB").tobytes() == candidate.tobytes()
     with Image.open(BytesIO(preview.asset_png)) as background:
