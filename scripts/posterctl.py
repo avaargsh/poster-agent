@@ -11,6 +11,7 @@ from pathlib import Path
 
 from scripts.data_backup import BackupError
 from scripts.deployment_preflight import PROFILE_SERVICES
+from scripts.pinned_omni import CONFIG, OmniPinError, resolve_pin
 from scripts.pinned_vision import DEFAULT_MODEL, PinnedVisionError, validate_pin
 from scripts.volume_backup import backup_volume
 from scripts.volume_restore import restore_volume
@@ -74,10 +75,12 @@ def execute(command, profiles, *, run=run_command, env=None, wait_timeout=1800, 
     )
     # An explicit shell pin opts selected vision into the offline overlay.
     # Stop/status must remain usable even when a pin is missing or invalid.
-    pinned = "vision" in profiles and "POSTER_VISION_REVISION" in actual_env
-    if "vision" in profiles and "POSTER_VISION_MANIFEST_SHA256" in actual_env and not pinned:
+    vision_pinned = "vision" in profiles and "POSTER_VISION_REVISION" in actual_env
+    overlays = [str(ROOT / "compose.yaml")]
+    omni_pins = []
+    if "vision" in profiles and "POSTER_VISION_MANIFEST_SHA256" in actual_env and not vision_pinned:
         raise OpsError("manifest verification requires an explicit vision revision")
-    if pinned:
+    if vision_pinned:
         try:
             model, revision = validate_pin(
                 actual_env.get("VISION_MODEL") or DEFAULT_MODEL,
@@ -89,12 +92,27 @@ def execute(command, profiles, *, run=run_command, env=None, wait_timeout=1800, 
             {
                 "VISION_MODEL": model,
                 "POSTER_VISION_REVISION": revision,
-                "COMPOSE_FILE": os.pathsep.join(
-                    [str(ROOT / "compose.yaml"), str(ROOT / "compose.vision-pinned.yaml")]
-                ),
-                "COMPOSE_PATH_SEPARATOR": os.pathsep,
             }
         )
+        overlays.append(str(ROOT / "compose.vision-pinned.yaml"))
+    for profile in profiles:
+        if profile not in CONFIG:
+            continue
+        try:
+            pin = resolve_pin(profile, actual_env)
+        except OmniPinError as exc:
+            raise OpsError(str(exc)) from exc
+        if pin is None:
+            continue
+        model_key, _, env_prefix = CONFIG[profile]
+        actual_env[model_key] = pin.model
+        actual_env[env_prefix + "_SNAPSHOT_PATH"] = pin.path
+        overlays.append(str(ROOT / f"compose.{profile}-pinned.yaml"))
+        omni_pins.append(profile)
+    pinned = vision_pinned or bool(omni_pins)
+    if pinned:
+        actual_env["COMPOSE_FILE"] = os.pathsep.join(overlays)
+        actual_env["COMPOSE_PATH_SEPARATOR"] = os.pathsep
     prefix = compose_prefix(profiles)
     all_prefix = compose_prefix(ALL_PROFILES)
     selected = [PROFILE_SERVICES[p] for p in profiles]
@@ -104,8 +122,11 @@ def execute(command, profiles, *, run=run_command, env=None, wait_timeout=1800, 
         for profile in profiles:
             preflight.extend(["--profile", profile])
         run(preflight, actual_env)
-        if pinned and command in {"doctor", "start"}:
-            run([sys.executable, "-m", "scripts.pinned_vision"], actual_env)
+        if command in {"doctor", "start"}:
+            if vision_pinned:
+                run([sys.executable, "-m", "scripts.pinned_vision"], actual_env)
+            for profile in omni_pins:
+                run([sys.executable, "-m", "scripts.pinned_omni", profile], actual_env)
         if command == "doctor":
             return
 

@@ -1,0 +1,65 @@
+name: Pinned Omni Compose smoke
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [ready_for_review, labeled]
+    paths:
+      - compose.yaml
+      - compose.generate-pinned.yaml
+      - compose.edit-pinned.yaml
+      - scripts/pinned_omni.py
+      - scripts/posterctl.py
+      - .github/workflows/pinned-omni-smoke.yml
+
+permissions:
+  contents: read
+
+jobs:
+  compose-contract:
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' ||
+          github.event.action == 'ready_for_review' ||
+          (github.event.action == 'labeled' && github.event.label.name == 'ci:omni-pin') }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Resolve actual Compose configuration through posterctl
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          from scripts.posterctl import execute
+          expected = {
+              "generate": ("image-generation", "OMNI_GENERATION_MODEL", "POSTER_GENERATE", "8091"),
+              "edit": ("image-edit", "OMNI_EDIT_MODEL", "POSTER_EDIT", "8092"),
+          }
+          for profile, (service, model_key, prefix, port) in expected.items():
+              calls = []
+              def run(args, env, *, capture=False):
+                  calls.append(args)
+                  if "scripts.deployment_preflight" in args:
+                      config = json.loads(subprocess.check_output(
+                          ["docker", "compose", "--profile", profile, "config", "--format", "json"],
+                          env=env, text=True,
+                      ))
+                      model = env[model_key]
+                      spec = config["services"][service]
+                      assert spec["command"][:3] == ["vllm", "serve", env[prefix + "_SNAPSHOT_PATH"]]
+                      assert spec["command"][spec["command"].index("--served-model-name") + 1] == model
+                      assert "--omni" in spec["command"]
+                      assert spec["command"][spec["command"].index("--port") + 1] == port
+                      assert spec["environment"]["HF_HUB_OFFLINE"] == "1"
+                      assert spec["environment"]["HF_TOKEN"] == ""
+                      assert config["services"]["poster"]["environment"][model_key] == model
+                      assert spec["volumes"][0]["target"] == "/root/.cache/huggingface"
+                      assert set(config["services"]) == {"poster", service}
+                  return ""
+              execute("doctor", [profile], run=run, env={**os.environ, prefix + "_REVISION": "a" * 40})
+              assert any(args[-2:] == ["scripts.pinned_omni", profile] for args in calls)
+          PY

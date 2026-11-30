@@ -1,0 +1,20 @@
+# Optional local snapshot candidate. Use posterctl to derive the path and model alias.
+services:
+  image-edit:
+    environment:
+      HF_TOKEN: ""
+      HF_HOME: /root/.cache/huggingface
+      HF_HUB_CACHE: /root/.cache/huggingface/hub
+      HF_HUB_OFFLINE: "1"
+      HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
+    command:
+      - vllm
+      - serve
+      - ${POSTER_EDIT_SNAPSHOT_PATH:?use posterctl to resolve the pinned snapshot}
+      - --omni
+      - --served-model-name
+      - ${OMNI_EDIT_MODEL:?use posterctl to resolve the model alias}
+      - --host
+      - "127.0.0.1"
+      - --port
+      - "8092"

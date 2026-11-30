@@ -200,3 +200,51 @@ def test_manifest_passes_to_pinned_preflight():
     )
     preflight = next(call for call in calls if "scripts.pinned_vision" in call[0])
     assert preflight[1]["POSTER_VISION_MANIFEST_SHA256"] == "c" * 64
+
+
+@pytest.mark.parametrize(
+    "profile,prefix,model",
+    [
+        ("generate", "POSTER_GENERATE", "Qwen/Qwen-Image"),
+        ("edit", "POSTER_EDIT", "Qwen/Qwen-Image-Edit-2511"),
+    ],
+)
+def test_omni_pinned_start_uses_preflight_and_local_snapshot(profile, prefix, model):
+    calls, run = recorder()
+    execute("start", [profile], run=run, env={prefix + "_REVISION": "a" * 40})
+    assert any(args[-2:] == ["scripts.pinned_omni", profile] for args, _, _ in calls)
+    args, env, _ = calls[-1]
+    assert env["COMPOSE_FILE"].endswith(f"compose.{profile}-pinned.yaml")
+    assert env[prefix + "_SNAPSHOT_PATH"].endswith("/snapshots/" + "a" * 40)
+    assert "--no-build" in args
+    assert args[args.index("--pull") + 1] == "never"
+    model_key = "OMNI_GENERATION_MODEL" if profile == "generate" else "OMNI_EDIT_MODEL"
+    assert env[model_key] == model
+
+
+def test_omni_pin_failure_prevents_start():
+    calls = []
+
+    def run(args, env, *, capture=False):
+        calls.append(args)
+        if "scripts.pinned_omni" in args:
+            raise OpsError("snapshot missing")
+        return ""
+
+    with pytest.raises(OpsError, match="snapshot missing"):
+        execute("start", ["edit"], run=run, env={"POSTER_EDIT_REVISION": "a" * 40})
+    assert not any("up" in args for args in calls)
+
+
+def test_mixed_pins_select_each_overlay():
+    calls, run = recorder()
+    execute(
+        "start",
+        ["generate", "vision"],
+        run=run,
+        env={"POSTER_GENERATE_REVISION": "a" * 40, "POSTER_VISION_REVISION": "b" * 40},
+    )
+    assert "compose.vision-pinned.yaml" in calls[-1][1]["COMPOSE_FILE"]
+    assert "compose.generate-pinned.yaml" in calls[-1][1]["COMPOSE_FILE"]
+    assert any("scripts.pinned_vision" in args for args, _, _ in calls)
+    assert any("scripts.pinned_omni" in args for args, _, _ in calls)
