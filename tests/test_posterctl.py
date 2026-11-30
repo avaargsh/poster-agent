@@ -177,6 +177,7 @@ def test_pinned_stop_remains_available_with_invalid_revision():
     assert calls[-1][0][-1] == "stop"
     assert calls[-1][1]["COMPOSE_FILE"].endswith("compose.yaml")
 
+
 def test_manifest_without_revision_never_starts_vision():
     calls, run = recorder()
     with pytest.raises(OpsError, match="revision"):
