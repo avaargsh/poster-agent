@@ -202,3 +202,61 @@ def test_real_cairosvg_preview_preserves_rendered_foreground():
         assert binary.getpixel((750, 558)) == 0
         assert background.getpixel((750, 558)) == (11, 31, 58)
     assert preview.document.nodes[1:] == document.nodes
+
+
+def test_real_cairosvg_repeated_background_preview():
+    pytest.importorskip("cairosvg")
+    document = create_template(title="Demo", price=Decimal("12"), product_asset_id="product")
+    for node in document.nodes:
+        if node.node_type == "text":
+            node.visible = False
+    product = Image.new("RGBA", (16, 16), (210, 40, 70, 128))
+    assets = {"product": _png(product)}
+
+    def edit(snapshot, asset_bytes, color):
+        svg = background_preview.render_svg(snapshot, assets=asset_bytes)
+        source = background_preview.rasterize_svg(svg)
+        mask = background_preview.plan_background_mask(snapshot, svg, source)
+        with Image.open(BytesIO(source.png)) as image:
+            original = image.convert("RGB")
+        binary = read_binary_mask(mask.png, original.size)
+        candidate = compose_masked_candidate(
+            original, Image.new("RGB", original.size, color), binary
+        )
+        candidate_png = _png(candidate)
+        receipt = {
+            "document_id": snapshot.document_id,
+            "revision": snapshot.revision,
+            "status": "EXECUTED",
+            "svg_sha256": source.svg_sha256,
+            "png_sha256": source.png_sha256,
+            "mask_sha256": _sha(mask.png),
+            "candidate_sha256": _sha(candidate_png),
+            "rasterizer": source.rasterizer,
+        }
+        result = background_preview.prepare_background_preview(
+            snapshot, asset_bytes, receipt, candidate_png
+        )
+        with Image.open(BytesIO(result.raster.png)) as raster:
+            assert raster.convert("RGB").tobytes() == candidate.tobytes()
+        return result
+
+    first = edit(document, assets, "#2a7d9f")
+    first_snapshot = first.document.model_copy(update={"revision": 2})
+    first_assets = {**assets, first.asset_ref.asset_id: first.asset_png}
+    before = first_snapshot.model_dump()
+    second = edit(first_snapshot, first_assets, "#825633")
+
+    assert first.asset_ref.asset_id != second.asset_ref.asset_id
+    assert {ref.asset_id for ref in second.document.asset_refs} == {
+        "product",
+        second.asset_ref.asset_id,
+    }
+    assert second.document.nodes[0].node_id == first_snapshot.nodes[0].node_id
+    assert second.document.nodes[1:] == document.nodes
+    assert second.document.revision == first_snapshot.revision
+    assert first_snapshot.model_dump() == before
+    assert first_assets[first.asset_ref.asset_id] == first.asset_png
+    with Image.open(BytesIO(second.asset_png)) as background:
+        assert background.getpixel((0, 0)) == (130, 86, 51)
+        assert background.getpixel((750, 558)) == (11, 31, 58)
