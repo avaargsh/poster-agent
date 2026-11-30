@@ -43,7 +43,7 @@ def endpoint(monkeypatch):
         {
             "exporter": {
                 "token_sha256": hashlib.sha256(TOKEN.encode()).hexdigest(),
-                "scopes": ["export", "background.apply"],
+                "scopes": ["export", "repair.apply"],
             },
             "reader": {
                 "token_sha256": hashlib.sha256(OTHER.encode()).hexdigest(),
@@ -105,7 +105,7 @@ def test_apply_requires_named_policy_and_export_scope(endpoint):
         {
             "exporter": {
                 "token_sha256": hashlib.sha256(TOKEN.encode()).hexdigest(),
-                "scopes": ["background.apply"],
+                "scopes": ["repair.apply"],
             }
         }
     )
