@@ -1,6 +1,6 @@
 # Fixed model snapshot inspection
 
-Use the offline structural check before attempting GPU startup. It accepts the HF_HOME directory containing hub/models--namespace--model/snapshots and an explicit 40-character lowercase commit SHA. It never resolves a moving branch or downloads weights.
+Use the offline structural check before attempting GPU startup. It accepts the HF_HOME directory containing hub/models--namespace--model/snapshots and an explicit 40-character lowercase commit SHA. It never resolves a moving branch or downloads weights. All pinned model preparation and serving paths share the same repository identifier validation. Names containing ambiguous cache delimiters (double hyphens), double dots, leading/trailing dots or hyphens, or components longer than 96 characters are rejected before reading or downloading a snapshot.
 
 ```bash
 python3 -m scripts.model_snapshot /path/to/hf-home Qwen/Qwen-Image "$MODEL_REVISION"
