@@ -1421,9 +1421,16 @@ class DesignRepository:
                 self._assert_assets_indexed(connection, candidate)
 
                 return self._commit_revision(
-                    connection, candidate, head_revision, undo_stack, redo_stack,
-                    command_id=batch.command_id, fingerprint=fingerprint, actor=batch.actor,
-                    request_json=request_json, source_texts_json=source_texts_json,
+                    connection,
+                    candidate,
+                    head_revision,
+                    undo_stack,
+                    redo_stack,
+                    command_id=batch.command_id,
+                    fingerprint=fingerprint,
+                    actor=batch.actor,
+                    request_json=request_json,
+                    source_texts_json=source_texts_json,
                 )
         except sqlite3.Error:
             raise StorageError() from None
@@ -1451,7 +1458,14 @@ class DesignRepository:
                 (document_id, revision, parent_revision, document_json, command_id, created_at)
             VALUES (?, ?, ?, ?, ?, ?)
             """,
-            (document_id, revision, parent_revision, candidate.model_dump_json(), command_id, _now()),
+            (
+                document_id,
+                revision,
+                parent_revision,
+                candidate.model_dump_json(),
+                command_id,
+                _now(),
+            ),
         )
         connection.execute(
             """
@@ -1459,7 +1473,10 @@ class DesignRepository:
             WHERE document_id = ?
             """,
             (
-                revision, _canonical_json(undo_stack), _canonical_json(redo_stack), document_id,
+                revision,
+                _canonical_json(undo_stack),
+                _canonical_json(redo_stack),
+                document_id,
             ),
         )
         connection.execute(
@@ -1470,8 +1487,14 @@ class DesignRepository:
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                document_id, command_id, fingerprint, revision, actor,
-                request_json, source_texts_json, _now(),
+                document_id,
+                command_id,
+                fingerprint,
+                revision,
+                actor,
+                request_json,
+                source_texts_json,
+                _now(),
             ),
         )
         return CommandResult(document=candidate, command_id=command_id, replayed=False)
@@ -1508,27 +1531,34 @@ class DesignRepository:
             with self._write_transaction() as connection:
                 row = _row(connection, operation_id)
                 _authorize(
-                    row, document_id, expected_revision,
-                    reviewer.principal_id, reviewer.policy_digest,
+                    row,
+                    document_id,
+                    expected_revision,
+                    reviewer.principal_id,
+                    reviewer.policy_digest,
                 )
                 receipt = _result(row)
                 if receipt["status"] != "EXECUTED":
                     raise InvalidCommandError("background candidate is not available")
                 if receipt["candidate_sha256"] != candidate_sha256:
                     raise IdempotencyConflictError()
-                request_json = _canonical_json({
-                    "command_id": command_id,
-                    "expected_revision": expected_revision,
-                    "actor": "user",
-                    "operations": [{
-                        "op": "apply_background_candidate",
-                        "operation_id": operation_id,
-                        "candidate_sha256": candidate_sha256,
-                        "approval_id": receipt["approval_id"],
-                        "principal_id": reviewer.principal_id,
-                        "policy_digest": reviewer.policy_digest,
-                    }],
-                })
+                request_json = _canonical_json(
+                    {
+                        "command_id": command_id,
+                        "expected_revision": expected_revision,
+                        "actor": "user",
+                        "operations": [
+                            {
+                                "op": "apply_background_candidate",
+                                "operation_id": operation_id,
+                                "candidate_sha256": candidate_sha256,
+                                "approval_id": receipt["approval_id"],
+                                "principal_id": reviewer.principal_id,
+                                "policy_digest": reviewer.policy_digest,
+                            }
+                        ],
+                    }
+                )
                 fingerprint = hashlib.sha256(request_json.encode("utf-8")).hexdigest()
                 existing = connection.execute(
                     """
@@ -1549,7 +1579,9 @@ class DesignRepository:
                     )
 
                 source, _, _, _ = self._approved_snapshot(
-                    connection, document_id, expected_revision,
+                    connection,
+                    document_id,
+                    expected_revision,
                     required_policy_digest=reviewer.policy_digest,
                 )
                 approval = self._approval_record(connection, document_id, expected_revision)
@@ -1596,9 +1628,16 @@ class DesignRepository:
                 undo_stack = list(json.loads(head["undo_stack"]))
                 undo_stack.append(expected_revision)
                 return self._commit_revision(
-                    connection, candidate, expected_revision, undo_stack, [],
-                    command_id=command_id, fingerprint=fingerprint, actor="user",
-                    request_json=request_json, source_texts_json="[]",
+                    connection,
+                    candidate,
+                    expected_revision,
+                    undo_stack,
+                    [],
+                    command_id=command_id,
+                    fingerprint=fingerprint,
+                    actor="user",
+                    request_json=request_json,
+                    source_texts_json="[]",
                 )
         except (MaskError, ValidationError):
             raise InvalidCommandError("background candidate verification failed") from None
