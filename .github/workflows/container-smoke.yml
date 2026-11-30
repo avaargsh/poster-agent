@@ -46,6 +46,10 @@ jobs:
           git rev-parse HEAD
           docker compose version
           docker compose config --quiet
+      - name: Verify explicit background apply Compose gate (no execution)
+        run: |
+          env -u POSTER_DESIGN_BACKGROUND_APPLY_ENABLED docker compose config --format json | python3 -c "import json,sys; assert json.load(sys.stdin)['services']['poster']['environment']['POSTER_DESIGN_BACKGROUND_APPLY_ENABLED'] == '0'"
+          POSTER_DESIGN_BACKGROUND_APPLY_ENABLED=1 docker compose config --format json | python3 -c "import json,sys; assert json.load(sys.stdin)['services']['poster']['environment']['POSTER_DESIGN_BACKGROUND_APPLY_ENABLED'] == '1'"
       - name: Build selected CPU image
         run: docker compose build poster
       - name: Start actual Compose application

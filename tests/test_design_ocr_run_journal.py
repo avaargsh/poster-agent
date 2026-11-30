@@ -2019,3 +2019,121 @@ def test_masked_candidate_execution_is_durable_and_never_updates_design(
         assert page.json()["candidates"] == []
         assert rotated.get(image_url, headers=_headers()).status_code == 404
         assert calls == [command["prompt"], command["prompt"]]
+
+
+def test_background_apply_http_persists_new_unapproved_revision(
+    ocr_paths, product_bytes, monkeypatch
+):
+    """Real app, journal, SQLite transaction and asset files; no model inference."""
+    import base64
+    from xml.etree import ElementTree
+
+    from app.designs import background_candidates
+    from app.mask_composite import compose_masked_candidate, read_binary_mask
+    from app.masked_repair import MaskedRepairResult
+
+    monkeypatch.setenv("POSTER_DESIGN_MASKED_REPAIR_ENABLED", "1")
+    monkeypatch.setenv("POSTER_DESIGN_BACKGROUND_APPLY_ENABLED", "1")
+    policy = json.loads(os.environ["POSTER_DESIGN_REVIEWERS_JSON"])
+    policy["exporter"]["scopes"].append("repair.apply")
+    monkeypatch.setenv("POSTER_DESIGN_REVIEWERS_JSON", json.dumps(policy))
+
+    # A deterministic raster adapter exercises the real mask and preview
+    # algorithms, including reading the new embedded background asset.
+    # Real CairoSVG parity is tested separately in test_background_preview.
+    def convert(svg, width, height):
+        root = ElementTree.fromstring(svg)
+        ns = "{http://www.w3.org/2000/svg}"
+        page = next((n for n in root if n.get("data-page-background") == "true"), None)
+        groups = [n for n in root if n.tag == ns + "g"]
+        foreground = any(n.get("data-role") != "background" for n in groups)
+        image = Image.new("RGBA", (width, height))
+        if page is not None:
+            image = Image.new("RGB", (width, height), page.get("fill"))
+            for group in groups:
+                if group.get("data-role") == "background":
+                    embedded = group.find(ns + "image")
+                    href = embedded.get("href") or embedded.get(
+                        "{http://www.w3.org/1999/xlink}href"
+                    )
+                    assert href.startswith("data:image/png;base64,")
+                    with Image.open(BytesIO(base64.b64decode(href.split(",", 1)[1]))) as bg:
+                        image = bg.convert("RGB")
+        if foreground:
+            image.putpixel((100, 100), (0, 0, 0) if image.mode == "RGB" else (0, 0, 0, 255))
+        stream = BytesIO()
+        image.save(stream, format="PNG")
+        return stream.getvalue(), "application-fixture/1"
+
+    calls = []
+
+    def execute(client, model, source, mask, prompt):
+        calls.append(prompt)
+        with Image.open(BytesIO(source)) as raster:
+            rgb = raster.convert("RGB")
+        binary = read_binary_mask(mask, rgb.size)
+        image = compose_masked_candidate(rgb, Image.new("RGB", rgb.size, "white"), binary)
+        return MaskedRepairResult(
+            image,
+            hashlib.sha256(source).hexdigest(),
+            hashlib.sha256(mask).hexdigest(),
+            binary.histogram()[255],
+        )
+
+    monkeypatch.setattr(rasterization, "_convert_svg_to_png", convert)
+    monkeypatch.setattr(background_candidates, "execute_masked_repair", execute)
+    with TestClient(app) as client:
+        doc, payload = _prepare(client, product_bytes)
+        root = f"/api/designs/{doc}/revisions/1"
+        original = client.get(f"/api/designs/{doc}").json()["document"]
+        params = {key: payload[key] for key in ("svg_sha256", "png_sha256")}
+        mask = client.get(root + "/background-mask.png", params=params, headers=_headers())
+        assert mask.status_code == 200, mask.text
+        operation = "mask_" + uuid.uuid4().hex
+        created = client.post(
+            root + "/background-candidates",
+            json={
+                **params,
+                "operation_id": operation,
+                "mask_sha256": mask.headers["x-mask-sha256"],
+                "prompt": "Improve background lighting",
+            },
+            headers=_headers(),
+        )
+        assert created.status_code == 201, created.text
+        candidate = created.json()
+        assert candidate["status"] == "EXECUTED"
+        endpoint = root + "/background-candidates/" + operation + "/apply"
+        body = {"candidate_sha256": candidate["candidate_sha256"], "confirm": True}
+        assert client.post(endpoint, json=body, headers=_headers(APPROVER)).status_code == 403
+        assert client.get(f"/api/designs/{doc}").json()["document"] == original
+        applied = client.post(endpoint, json=body, headers=_headers())
+        assert applied.status_code == 201, applied.text
+        result = applied.json()
+        assert result["document"]["revision"] == 2
+        assert result["document"]["nodes"][0]["role"] == "background"
+        assert result["document"]["nodes"][1:] == original["nodes"]
+        assert result["command_id"] == "apply_" + operation
+        assert result["release_ready"] is False
+        assert result["quality_verified"] is False
+        assert result["replayed"] is False
+        assert client.get(f"/api/designs/{doc}/approval-target").json()["approved"] is False
+        assert (
+            client.get(
+                f"/api/designs/{doc}/revisions/2/approved.png", headers=_headers()
+            ).status_code
+            == 409
+        )
+        assert calls == ["Improve background lighting"]
+
+    with TestClient(app) as restarted:
+        replay = restarted.post(endpoint, json=body, headers=_headers())
+        assert replay.status_code == 200, replay.text
+        assert replay.json() == {**result, "replayed": True}
+        assert restarted.get(f"/api/designs/{doc}").json()["document"] == result["document"]
+        assert calls == ["Improve background lighting"]
+    with sqlite3.connect(ocr_paths) as db:
+        assert db.execute("SELECT COUNT(*) FROM revisions").fetchone()[0] == 2
+        assert db.execute("SELECT COUNT(*) FROM assets").fetchone()[0] == 2
+        assert db.execute("SELECT COUNT(*) FROM commands").fetchone()[0] == 1
+        assert db.execute("SELECT COUNT(*) FROM design_approvals").fetchone()[0] == 1
