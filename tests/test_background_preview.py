@@ -9,6 +9,7 @@ from PIL import Image
 
 from app.designs import background_preview
 from app.designs.background_mask import BackgroundMask
+from app.designs.models import AssetRef, ImageNode
 from app.designs.rasterization import RasterArtifact
 from app.designs.templates import create_template
 from app.mask_composite import MaskError
@@ -118,3 +119,43 @@ def test_preview_rejects_complete_rerender_drift(scene, monkeypatch):
     monkeypatch.setattr(background_preview, "rasterize_svg", drift)
     with pytest.raises(MaskError, match="rerender"):
         background_preview.prepare_background_preview(document, assets, receipt, candidate)
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_preview_replaces_only_unreferenced_old_background_asset(scene, monkeypatch, shared):
+    document, assets, receipt, candidate = scene
+    old_id = "product" if shared else "previous_background"
+    if not shared:
+        assets[old_id] = _png(Image.new("RGB", (1, 1), "red"))
+        document.asset_refs.append(AssetRef(asset_id=old_id))
+    document.nodes.insert(
+        0,
+        ImageNode(
+            node_id="old_background",
+            role="background",
+            x=0,
+            y=0,
+            width=1024,
+            height=1024,
+            asset_id=old_id,
+        ),
+    )
+    before = document.model_dump()
+    before_assets = dict(assets)
+    source_svg = background_preview.render_svg(document, assets=assets)
+    approved = Image.new("RGB", (1024, 1024), "red")
+    approved.putpixel((20, 20), (0, 0, 0))
+    source = _raster(source_svg, _png(approved))
+    receipt = {**receipt, "svg_sha256": source.svg_sha256, "png_sha256": source.png_sha256}
+
+    def rasterize(svg):
+        return source if svg == source_svg else _raster(svg, candidate)
+
+    monkeypatch.setattr(background_preview, "rasterize_svg", rasterize)
+    preview = background_preview.prepare_background_preview(document, assets, receipt, candidate)
+    ids = {ref.asset_id for ref in preview.document.asset_refs}
+    assert ids == {"product", preview.asset_ref.asset_id}
+    assert preview.document.nodes[0].node_id == "old_background"
+    assert preview.document.nodes[1:] == document.nodes[1:]
+    assert document.model_dump() == before
+    assert assets == before_assets
