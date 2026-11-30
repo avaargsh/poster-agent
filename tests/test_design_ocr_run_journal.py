@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import sqlite3
 import uuid
 from io import BytesIO
@@ -1865,6 +1866,13 @@ def test_masked_candidate_execution_is_durable_and_never_updates_design(
     from app.masked_repair import MaskedRepairResult
 
     monkeypatch.setenv("POSTER_DESIGN_MASKED_REPAIR_ENABLED", "1")
+    other_token = "ocr-other-exporter-" + "C" * 48
+    policy = json.loads(os.environ["POSTER_DESIGN_REVIEWERS_JSON"])
+    policy["other-exporter"] = {
+        "token_sha256": hashlib.sha256(other_token.encode()).hexdigest(),
+        "scopes": ["export"],
+    }
+    monkeypatch.setenv("POSTER_DESIGN_REVIEWERS_JSON", json.dumps(policy))
 
     def convert(svg, width, height):
         image = Image.new("RGB" if b"data-page-background" in svg else "RGBA", (width, height))
@@ -1906,6 +1914,23 @@ def test_masked_candidate_execution_is_durable_and_never_updates_design(
             "prompt": "Improve background lighting",
         }
         endpoint = root + "/background-candidates"
+        empty = client.get(endpoint, headers=_headers())
+        assert empty.status_code == 200, empty.text
+        assert empty.json() == {
+            "schema_version": 1,
+            "document_id": doc,
+            "revision": 1,
+            "candidates": [],
+            "next_cursor": None,
+        }
+        assert client.get(endpoint, headers=_headers(APPROVER)).status_code == 403
+        assert client.get(endpoint).status_code == 401
+        assert client.get(endpoint, params={"limit": 9}, headers=_headers()).status_code == 422
+        assert client.get(endpoint, params={"after": "invalid"}, headers=_headers()).status_code == 422
+        missing = client.get(
+            f"/api/designs/{doc}/revisions/2/background-candidates", headers=_headers()
+        )
+        assert missing.status_code == 404
         wrong = client.post(endpoint, json={**command, "mask_sha256": "0" * 64}, headers=_headers())
         assert wrong.status_code == 409
         forbidden = client.post(endpoint, json=command, headers=_headers(APPROVER))
@@ -1936,3 +1961,33 @@ def test_masked_candidate_execution_is_durable_and_never_updates_design(
             assert image.getpixel((100, 100)) == (0, 0, 0)
             assert image.getpixel((500, 500)) == (255, 255, 255)
         assert calls == [command["prompt"]]
+        other = restarted.get(endpoint, headers=_headers(other_token))
+        assert other.status_code == 200, other.text
+        assert other.json()["candidates"] == []
+
+        second_command = {**command, "operation_id": "mask_" + uuid.uuid4().hex}
+        second = restarted.post(endpoint, json=second_command, headers=_headers())
+        assert second.status_code == 201, second.text
+        ordered = sorted([command["operation_id"], second_command["operation_id"]])
+        page = restarted.get(endpoint, params={"limit": 1}, headers=_headers())
+        assert page.status_code == 200, page.text
+        assert page.headers["cache-control"] == "no-store"
+        data = page.json()
+        assert [row["operation_id"] for row in data["candidates"]] == ordered[:1]
+        assert data["next_cursor"] == ordered[0]
+        row = data["candidates"][0]
+        assert row["status"] == "EXECUTED"
+        assert row["requires_human_review"] is True
+        assert row["release_ready"] is False
+        assert "candidate_png" not in row
+        assert "principal_id" not in row
+        assert "policy_digest" not in row
+        assert "request_fingerprint" not in row
+        tail = restarted.get(
+            endpoint, params={"limit": 1, "after": data["next_cursor"]}, headers=_headers()
+        )
+        assert tail.status_code == 200, tail.text
+        assert [row["operation_id"] for row in tail.json()["candidates"]] == ordered[1:]
+        assert tail.json()["next_cursor"] is None
+        assert calls == [command["prompt"], command["prompt"]]
+
