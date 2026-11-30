@@ -64,7 +64,7 @@ def background_recovery(page, origin, document_id, revision, screenshots):
 
     def respond(route):
         req = route.request
-        assert req.headers.get("authorization") == f"Bearer {token}"
+        assert req.all_headers().get("authorization") == f"Bearer {token}"
         path = urlparse(req.url).path
         calls.append((req.method, path))
         if path.endswith("/approved.png"):
@@ -157,9 +157,9 @@ def background_recovery(page, origin, document_id, revision, screenshots):
         expect(panel.get_by_role("img", name="修复候选（未应用）")).to_be_visible()
         expect(panel.get_by_role("status")).to_contain_text("EXECUTED")
         assert sum(method == "POST" for method, _ in calls) == 1
-        assert page.request.get(f"{origin}/api/designs/{document_id}").json()[
-            "document"
-        ]["revision"] == revision
+        current = page.request.get(f"{origin}/api/designs/{document_id}")
+        assert current.ok, current.text()
+        assert current.json()["document"]["revision"] == revision
         page.screenshot(path=str(screenshots / "background-recovery.png"), full_page=True)
         page.once("dialog", lambda dialog: dialog.accept())
         panel.get_by_role("button", name="结束本地跟踪").click()
