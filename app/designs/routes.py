@@ -1321,7 +1321,8 @@ def apply_background_candidate(
                 403, "VLM_REVIEWER_REQUIRED", "named background application reviewer required"
             )
         reviewer_for_request(request, "export")
-        result = _manager(request).repository().apply_background_candidate(
+        repository = _manager(request).repository()
+        result = repository.apply_background_candidate(
             document_id,
             revision,
             operation_id,
