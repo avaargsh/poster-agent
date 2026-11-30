@@ -1,7 +1,6 @@
 """Real SQLite acceptance of an explicitly authorized background application."""
 
 import hashlib
-import sqlite3
 from decimal import Decimal
 from io import BytesIO
 
@@ -163,20 +162,47 @@ def test_apply_rejects_other_reviewer_wrong_digest_and_stale_head(scene):
     assert repo.get(doc.document_id).revision == 2
 
 
-def test_failed_commit_rolls_back_asset_index_and_head(scene, monkeypatch):
+def test_failed_commit_rolls_back_asset_index_and_head(scene):
     repo, doc, reviewer, operation, digest, _ = scene
 
-    def failed(*args, **kwargs):
-        raise sqlite3.OperationalError("synthetic transaction failure")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(repo, "_commit_revision", failed)
-        with pytest.raises(StorageError):
-            _apply(repo, doc, reviewer, operation, digest)
+    # Abort the final command INSERT, after revision and head writes.
+    with repo._write_transaction() as db:
+        db.execute(
+            """
+            CREATE TRIGGER fail_application_receipt BEFORE INSERT ON commands
+            WHEN NEW.command_id LIKE 'apply_mask_%'
+            BEGIN
+                SELECT RAISE(ABORT, 'synthetic receipt failure');
+            END
+            """
+        )
+    with pytest.raises(StorageError):
+        _apply(repo, doc, reviewer, operation, digest)
     assert repo.get(doc.document_id) == doc
     assert repo.approval_target(doc.document_id)["approved"] is True
     with repo._connect() as db:
         assert db.execute("SELECT COUNT(*) FROM assets").fetchone()[0] == 1
         assert db.execute("SELECT COUNT(*) FROM commands").fetchone()[0] == 0
         assert db.execute("SELECT COUNT(*) FROM revisions").fetchone()[0] == 1
+    with repo._write_transaction() as db:
+        assert db.execute("SELECT undo_stack, redo_stack FROM heads").fetchone()[:] == ("[]", "[]")
+        db.execute("DROP TRIGGER fail_application_receipt")
     assert _apply(repo, doc, reviewer, operation, digest).document.revision == 2
+
+
+def test_replay_rejects_rotated_policy_and_corrupted_candidate(scene):
+    repo, doc, reviewer, operation, digest, calls = scene
+    result = _apply(repo, doc, reviewer, operation, digest)
+    assert result.document.revision == 2
+
+    with pytest.raises(NotFoundError):
+        _apply(repo, doc, ReviewerContext(reviewer.principal_id, "f" * 64), operation, digest)
+    with repo._write_transaction() as db:
+        db.execute(
+            "UPDATE design_background_candidates SET candidate_png = ? WHERE operation_id = ?",
+            (_png("green"), operation),
+        )
+    with pytest.raises(StorageError):
+        _apply(repo, doc, reviewer, operation, digest)
+    assert repo.get(doc.document_id) == result.document
+    assert calls == [operation]
