@@ -12,6 +12,7 @@ from app.designs.approvals import ApprovalRequest
 from app.designs.commands import CommandBatch, Undo
 from app.designs.errors import (
     IdempotencyConflictError,
+    InvalidCommandError,
     NotFoundError,
     RevisionConflictError,
     StorageError,
@@ -206,3 +207,23 @@ def test_replay_rejects_rotated_policy_and_corrupted_candidate(scene):
         _apply(repo, doc, reviewer, operation, digest)
     assert repo.get(doc.document_id) == result.document
     assert calls == [operation]
+
+
+def test_normal_command_cannot_reserve_background_application_identity(scene):
+    repo, doc, reviewer, operation, digest, calls = scene
+    command = CommandBatch(
+        command_id="apply_" + operation,
+        expected_revision=1,
+        actor="user",
+        operations=[{"op": "set_text", "node_id": "title", "text": "Unexpected"}],
+    )
+    with pytest.raises(InvalidCommandError):
+        repo.execute(doc.document_id, command)
+    assert repo.get(doc.document_id) == doc
+    assert calls == []
+    result = _apply(repo, doc, reviewer, operation, digest)
+    assert result.document.revision == 2
+    assert result.command_id == command.command_id
+    with pytest.raises(IdempotencyConflictError):
+        repo.execute(doc.document_id, command)
+    assert repo.get(doc.document_id) == result.document
