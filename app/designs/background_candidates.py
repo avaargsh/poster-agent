@@ -58,6 +58,10 @@ def _result(row, *, replayed=False):
             raise StorageError()
     elif blob is not None or digest is not None:
         raise StorageError()
+    return _metadata(row, replayed=replayed)
+
+
+def _metadata(row, *, replayed=False):
     return {
         **{
             key: row[key]
@@ -91,6 +95,52 @@ def read_candidate(repository, document_id, revision, operation_id, *, principal
             row = _row(db, operation_id)
             _authorize(row, document_id, revision, principal, policy)
             return _result(row), row["candidate_png"]
+    except sqlite3.Error:
+        raise StorageError() from None
+
+
+def list_candidates(
+    repository: DesignRepository,
+    document_id: str,
+    revision: int,
+    *,
+    principal: str,
+    policy: str,
+    limit: int,
+    after: str | None = None,
+) -> dict:
+    """Discover bounded journal metadata; read_candidate verifies actual PNG bytes."""
+    if not 1 <= limit <= 8:
+        raise ValueError("invalid background candidate limit")
+    try:
+        with repository._connect() as db:
+            db.execute("BEGIN")
+            exists = db.execute(
+                "SELECT 1 FROM revisions WHERE document_id = ? AND revision = ?",
+                (document_id, revision),
+            ).fetchone()
+            if exists is None:
+                raise NotFoundError()
+            rows = db.execute(
+                """
+                SELECT operation_id, document_id, revision, approval_id,
+                       svg_sha256, png_sha256, mask_sha256, candidate_sha256,
+                       model_name, rasterizer, status, reason
+                FROM design_background_candidates
+                WHERE document_id = ? AND revision = ? AND principal_id = ?
+                  AND policy_digest = ? AND operation_id > ?
+                ORDER BY operation_id LIMIT ?
+                """,
+                (document_id, revision, principal, policy, after or "", limit + 1),
+            ).fetchall()
+            candidates = [_metadata(row) for row in rows[:limit]]
+            return {
+                "schema_version": 1,
+                "document_id": document_id,
+                "revision": revision,
+                "candidates": candidates,
+                "next_cursor": candidates[-1]["operation_id"] if len(rows) > limit else None,
+            }
     except sqlite3.Error:
         raise StorageError() from None
 
