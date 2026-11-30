@@ -6,6 +6,7 @@ optional screenshot directory to test an already isolated service.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import sys
@@ -37,6 +38,136 @@ def product_png():
     stream = io.BytesIO()
     image.save(stream, format="PNG")
     return stream.getvalue()
+
+
+def background_recovery(page, origin, document_id, revision, screenshots):
+    """Exercise actual Canvas controls with synthetic model responses, not GPU inference."""
+    root = f"{origin}/api/designs/{document_id}/revisions/{revision}"
+    original = product_png()
+    mask_io = io.BytesIO()
+    Image.new("L", (360, 480), 255).save(mask_io, format="PNG")
+    mask = mask_io.getvalue()
+    candidate_io = io.BytesIO()
+    Image.new("RGB", (360, 480), "#dbe4da").save(candidate_io, format="PNG")
+    candidate = candidate_io.getvalue()
+    def sha(data):
+        return hashlib.sha256(data).hexdigest()
+
+    source_headers = {
+        "X-Approved-SVG-SHA256": "a" * 64,
+        "X-Raster-PNG-SHA256": sha(original),
+        "X-Design-Rasterizer": "browser-fixture",
+    }
+    calls = []
+    receipt = {}
+    token = "synthetic-reviewer-token"
+
+    def respond(route):
+        req = route.request
+        assert req.headers.get("authorization") == f"Bearer {token}"
+        path = urlparse(req.url).path
+        calls.append((req.method, path))
+        if path.endswith("/approved.png"):
+            route.fulfill(content_type="image/png", body=original, headers=source_headers)
+        elif path.endswith("/background-mask.png"):
+            assert parse_qs(urlparse(req.url).query) == {
+                "svg_sha256": ["a" * 64],
+                "png_sha256": [sha(original)],
+            }
+            route.fulfill(
+                content_type="image/png",
+                body=mask,
+                headers={
+                    **source_headers,
+                    "X-Mask-SHA256": sha(mask),
+                    "X-Mask-Editable-Pixels": str(360 * 480),
+                    "X-Design-Release-Ready": "false",
+                },
+            )
+        elif req.method == "POST" and path.endswith("/background-candidates"):
+            assert not receipt, "duplicate model execution"
+            payload = req.post_data_json
+            assert payload["svg_sha256"] == "a" * 64
+            assert payload["png_sha256"] == sha(original)
+            assert payload["mask_sha256"] == sha(mask)
+            assert payload["prompt"] == "Improve background lighting"
+            receipt.update(
+                document_id=document_id,
+                revision=revision,
+                operation_id=payload["operation_id"],
+                svg_sha256=payload["svg_sha256"],
+                png_sha256=payload["png_sha256"],
+                mask_sha256=payload["mask_sha256"],
+                rasterizer="browser-fixture",
+                status="EXECUTED",
+                candidate_sha256=sha(candidate),
+                requires_human_review=True,
+                repair_authorized=False,
+                quality_verified=False,
+                model_execution_attested=False,
+                release_ready=False,
+            )
+            route.abort("failed")  # The server journal exists, but the ACK is lost.
+        elif path.endswith("/candidate.png"):
+            assert req.method == "GET"
+            assert path.endswith(f'/{receipt["operation_id"]}/candidate.png')
+            route.fulfill(
+                content_type="image/png",
+                body=candidate,
+                headers={
+                    "X-Candidate-SHA256": sha(candidate),
+                    "X-Design-Release-Ready": "false",
+                },
+            )
+        else:
+            assert req.method == "GET"
+            assert path.endswith(f'/{receipt["operation_id"]}')
+            route.fulfill(json=receipt)
+
+    patterns = [
+        root + "/approved.png",
+        root + "/background-mask.png?*",
+        root + "/background-candidates",
+        root + "/background-candidates/**",
+    ]
+    for pattern in patterns:
+        page.route(pattern, respond)
+    try:
+        page.get_by_role("button", name="背景局部修复", exact=True).click()
+        panel = page.get_by_role("complementary", name="背景局部修复")
+        credential = panel.get_by_label("背景修复审核凭据")
+        credential.fill(token)
+        panel.get_by_role("button", name="预览背景 Mask").click()
+        expect(panel.get_by_role("img", name="审批原图")).to_be_visible()
+        expect(panel.get_by_role("img", name="背景修复 Mask")).to_be_visible()
+        panel.get_by_label("背景修复提示词").fill("Improve background lighting")
+        panel.get_by_role("button", name="生成修复候选").click()
+        expect(panel.get_by_role("alert")).to_contain_text("连接中断")
+        expect(panel.get_by_role("button", name="生成修复候选")).to_be_disabled()
+        operation_id = receipt["operation_id"]
+        expect(panel.get_by_label("背景修复操作 ID")).to_have_value(operation_id)
+
+        page.reload(wait_until="networkidle")
+        page.get_by_role("button", name="背景局部修复", exact=True).click()
+        expect(panel.get_by_label("背景修复操作 ID")).to_have_value(operation_id)
+        expect(credential).to_have_value("")
+        expect(panel.get_by_role("button", name="预览背景 Mask")).to_be_disabled()
+        credential.fill(token)
+        panel.get_by_role("button", name="查询原修复记录").click()
+        expect(panel.get_by_role("img", name="修复候选（未应用）")).to_be_visible()
+        expect(panel.get_by_role("status")).to_contain_text("EXECUTED")
+        assert sum(method == "POST" for method, _ in calls) == 1
+        assert page.request.get(f"{origin}/api/designs/{document_id}").json()[
+            "document"
+        ]["revision"] == revision
+        page.screenshot(path=str(screenshots / "background-recovery.png"), full_page=True)
+        page.once("dialog", lambda dialog: dialog.accept())
+        panel.get_by_role("button", name="结束本地跟踪").click()
+        expect(panel.get_by_label("背景修复操作 ID")).to_have_value("")
+        panel.get_by_role("button", name="返回属性").click()
+    finally:
+        for pattern in patterns:
+            page.unroute(pattern, respond)
 
 
 def run(origin: str, screenshots: Path):
@@ -311,6 +442,8 @@ def run(origin: str, screenshots: Path):
             page.context.set_offline(False)
             page.get_by_role("button", name="打开设计", exact=True).click()
             saved(16)
+
+            background_recovery(page, origin, document_id, 16, screenshots)
 
             page.set_viewport_size({"width": 390, "height": 844})
             expect(page.get_by_role("link", name="返回工作台", exact=True)).to_be_visible()
