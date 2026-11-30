@@ -43,12 +43,21 @@ def product_png():
 def background_recovery(page, origin, document_id, revision, screenshots):
     """Exercise actual Canvas controls with synthetic model responses, not GPU inference."""
     root = f"{origin}/api/designs/{document_id}/revisions/{revision}"
-    original = product_png()
+    size = (1024, 1024)
+    source = Image.new("RGB", size, "#ffffff")
+    source.paste("#102030", (256, 256, 768, 768))
+    original_io = io.BytesIO()
+    source.save(original_io, format="PNG")
+    original = original_io.getvalue()
+    mask_image = Image.new("L", size, 255)
+    mask_image.paste(0, (254, 254, 770, 770))
     mask_io = io.BytesIO()
-    Image.new("L", (360, 480), 255).save(mask_io, format="PNG")
+    mask_image.save(mask_io, format="PNG")
     mask = mask_io.getvalue()
     candidate_io = io.BytesIO()
-    Image.new("RGB", (360, 480), "#dbe4da").save(candidate_io, format="PNG")
+    Image.composite(Image.new("RGB", size, "#dbe4da"), source, mask_image).save(
+        candidate_io, format="PNG"
+    )
     candidate = candidate_io.getvalue()
 
     def sha(data):
@@ -61,7 +70,8 @@ def background_recovery(page, origin, document_id, revision, screenshots):
     }
     calls = []
     receipt = {}
-    token = "synthetic-reviewer-token"
+    token = "synthetic-reviewer-token-" + "A" * 48
+    downloads = []
 
     def respond(route):
         req = route.request
@@ -81,7 +91,7 @@ def background_recovery(page, origin, document_id, revision, screenshots):
                 headers={
                     **source_headers,
                     "X-Mask-SHA256": sha(mask),
-                    "X-Mask-Editable-Pixels": str(360 * 480),
+                    "X-Mask-Editable-Pixels": str(mask_image.histogram()[255]),
                     "X-Design-Release-Ready": "false",
                 },
             )
@@ -114,12 +124,13 @@ def background_recovery(page, origin, document_id, revision, screenshots):
             assert path.endswith(f"/{receipt['operation_id']}/candidate.png")
             route.fulfill(
                 content_type="image/png",
-                body=candidate,
+                body=original if not downloads else candidate,
                 headers={
                     "X-Candidate-SHA256": sha(candidate),
                     "X-Design-Release-Ready": "false",
                 },
             )
+            downloads.append(path)
         else:
             assert req.method == "GET"
             assert path.endswith(f"/{receipt['operation_id']}")
@@ -142,7 +153,7 @@ def background_recovery(page, origin, document_id, revision, screenshots):
         for name in ("审批原图", "背景修复 Mask"):
             image = panel.get_by_role("img", name=name)
             expect(image).to_be_visible()
-            expect(image).to_have_js_property("naturalWidth", 360)
+            expect(image).to_have_js_property("naturalWidth", 1024)
         panel.get_by_label("背景修复提示词").fill("Improve background lighting")
         panel.get_by_role("button", name="生成修复候选").click()
         expect(panel.get_by_role("alert")).to_contain_text("连接中断")
@@ -160,8 +171,15 @@ def background_recovery(page, origin, document_id, revision, screenshots):
         credential.fill(token)
         panel.get_by_role("button", name="查询原修复记录").click()
         image = panel.get_by_role("img", name="修复候选（未应用）")
+        expect(panel.get_by_role("alert")).to_be_visible()
+        expect(image).to_have_count(0)
+        expect(panel.get_by_role("button", name="生成修复候选")).to_be_disabled()
+        assert len(downloads) == 1
+        # A corrupted response is not permission to submit a second execution.
+        panel.get_by_role("button", name="查询原修复记录").click()
         expect(image).to_be_visible()
-        expect(image).to_have_js_property("naturalWidth", 360)
+        expect(image).to_have_js_property("naturalWidth", 1024)
+        assert len(downloads) == 2
         expect(panel.get_by_role("status")).to_contain_text("EXECUTED")
         assert sum(method == "POST" for method, _ in calls) == 1
         current = page.request.get(f"{origin}/api/designs/{document_id}")
