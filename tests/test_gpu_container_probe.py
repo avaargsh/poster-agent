@@ -1,5 +1,7 @@
 """An explicit probe verifies only the selected GPU's container visibility."""
 
+import json
+
 import pytest
 
 from scripts.gpu_container_probe import ProbeError, probe_gpu
@@ -68,3 +70,39 @@ def test_invalid_image_reference_rejected_without_commands(image):
     with pytest.raises(ProbeError, match="image"):
         probe_gpu("0", image, run=run)
     assert not calls
+
+
+def test_cuda_probe_requires_exact_compute_receipt():
+    calls, run = fake_runtime(visible=json.dumps({"gpu_uuid": UUID, "sum": 30}))
+    report = probe_gpu("0", "local-model:tag", compute=True, run=run)
+    assert report["status"] == "GPU_CONTAINER_COMPUTE_OK"
+    assert report["cuda_compute_verified"] is True
+    assert report["model_load_verified"] is False
+    args = calls[-1]
+    assert "NVIDIA_DRIVER_CAPABILITIES=compute,utility" in args
+    assert args[args.index("--entrypoint") + 1] == "python"
+    assert args[-1] == UUID
+    assert "--network=none" in args
+    assert "--pull=never" in args
+
+
+@pytest.mark.parametrize(
+    "receipt",
+    [
+        {},
+        {"gpu_uuid": "GPU-other", "sum": 30},
+        {"gpu_uuid": UUID, "sum": 29},
+        {"gpu_uuid": UUID, "sum": 30.0},
+        {"gpu_uuid": UUID, "sum": 30, "extra": True},
+    ],
+)
+def test_cuda_probe_rejects_invalid_receipt(receipt):
+    _, run = fake_runtime(visible=json.dumps(receipt))
+    with pytest.raises(ProbeError, match="compute"):
+        probe_gpu(UUID, "local-model:tag", compute=True, run=run)
+
+
+def test_cuda_probe_rejects_non_json_output():
+    _, run = fake_runtime(visible=UUID)
+    with pytest.raises(ProbeError, match="compute"):
+        probe_gpu(UUID, "local-model:tag", compute=True, run=run)
