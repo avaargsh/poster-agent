@@ -1,6 +1,7 @@
 """Real SQLite acceptance of an explicitly authorized background application."""
 
 import hashlib
+import sqlite3
 from decimal import Decimal
 from io import BytesIO
 
@@ -10,7 +11,12 @@ from PIL import Image
 from app.designs import background_preview
 from app.designs.approvals import ApprovalRequest
 from app.designs.commands import CommandBatch, Undo
-from app.designs.errors import IdempotencyConflictError, NotFoundError, RevisionConflictError
+from app.designs.errors import (
+    IdempotencyConflictError,
+    NotFoundError,
+    RevisionConflictError,
+    StorageError,
+)
 from app.designs.models import AssetRef, DesignDocument, ImageNode
 from app.designs.repository import DesignRepository
 from app.designs.reviewer_auth import ReviewerContext
@@ -53,9 +59,19 @@ def scene(tmp_path, monkeypatch):
             ) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'EXECUTED', ?, ?)
             """,
             (
-                operation, doc, approval, reviewer.principal_id, reviewer.policy_digest,
-                "b" * 64, "c" * 64, "d" * 64, "e" * 64, "fixture", "fixture/1",
-                candidate, digest,
+                operation,
+                doc,
+                approval,
+                reviewer.principal_id,
+                reviewer.policy_digest,
+                "b" * 64,
+                "c" * 64,
+                "d" * 64,
+                "e" * 64,
+                "fixture",
+                "fixture/1",
+                candidate,
+                digest,
             ),
         )
     calls = []
@@ -116,8 +132,10 @@ def test_apply_commits_asset_and_unapproved_revision_once(scene):
         "apply_background_candidate"
     ]
     undo = reopened.execute(
-        doc.document_id, CommandBatch(command_id="undo-background", expected_revision=2,
-                                      actor="user", operations=[Undo()])
+        doc.document_id,
+        CommandBatch(
+            command_id="undo-background", expected_revision=2, actor="user", operations=[Undo()]
+        ),
     )
     assert undo.document.revision == 3
     assert undo.document.nodes == doc.nodes
@@ -133,7 +151,9 @@ def test_apply_rejects_other_reviewer_wrong_digest_and_stale_head(scene):
     repo.execute(
         doc.document_id,
         CommandBatch(
-            command_id="advance-head", expected_revision=1, actor="user",
+            command_id="advance-head",
+            expected_revision=1,
+            actor="user",
             operations=[{"op": "set_text", "node_id": "title", "text": "Changed"}],
         ),
     )
@@ -141,3 +161,22 @@ def test_apply_rejects_other_reviewer_wrong_digest_and_stale_head(scene):
         _apply(repo, doc, reviewer, operation, digest)
     assert calls == []
     assert repo.get(doc.document_id).revision == 2
+
+
+def test_failed_commit_rolls_back_asset_index_and_head(scene, monkeypatch):
+    repo, doc, reviewer, operation, digest, _ = scene
+
+    def failed(*args, **kwargs):
+        raise sqlite3.OperationalError("synthetic transaction failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(repo, "_commit_revision", failed)
+        with pytest.raises(StorageError):
+            _apply(repo, doc, reviewer, operation, digest)
+    assert repo.get(doc.document_id) == doc
+    assert repo.approval_target(doc.document_id)["approved"] is True
+    with repo._connect() as db:
+        assert db.execute("SELECT COUNT(*) FROM assets").fetchone()[0] == 1
+        assert db.execute("SELECT COUNT(*) FROM commands").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM revisions").fetchone()[0] == 1
+    assert _apply(repo, doc, reviewer, operation, digest).document.revision == 2
