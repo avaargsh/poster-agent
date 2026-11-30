@@ -16,8 +16,8 @@ from typing import Literal
 
 from fastapi import Request
 
-_SCOPE = Literal["approve", "export", "audit.read", "background.apply"]
-_VALID_SCOPES = frozenset({"approve", "export", "audit.read", "background.apply"})
+_SCOPE = Literal["approve", "export", "audit.read", "repair.apply"]
+_VALID_SCOPES = frozenset({"approve", "export", "audit.read", "repair.apply"})
 _PRINCIPAL_ID = re.compile(r"^[a-z][a-z0-9_-]{2,63}$")
 _SHA256 = re.compile(r"^[a-f0-9]{64}$")
 
@@ -89,6 +89,10 @@ def reviewer_for_request(request: Request, scope: _SCOPE) -> ReviewerContext | N
     """Use the policy captured at app lifespan start, never user headers as identity."""
     raw = getattr(request.app.state, "design_reviewer_policy_raw", None)
     if raw is None:
+        if scope == "repair.apply":
+            raise ReviewerAccessError(
+                403, "DESIGN_REVIEWER_FORBIDDEN", "named apply reviewer policy required"
+            )
         return None  # Legacy loopback behavior: no named-reviewer evidence.
     policy, policy_digest = _parse_policy(raw)
 
