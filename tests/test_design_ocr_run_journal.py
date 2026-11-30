@@ -1926,7 +1926,9 @@ def test_masked_candidate_execution_is_durable_and_never_updates_design(
         assert client.get(endpoint, headers=_headers(APPROVER)).status_code == 403
         assert client.get(endpoint).status_code == 401
         assert client.get(endpoint, params={"limit": 9}, headers=_headers()).status_code == 422
-        assert client.get(endpoint, params={"after": "invalid"}, headers=_headers()).status_code == 422
+        assert (
+            client.get(endpoint, params={"after": "invalid"}, headers=_headers()).status_code == 422
+        )
         missing = client.get(
             f"/api/designs/{doc}/revisions/2/background-candidates", headers=_headers()
         )
@@ -1990,4 +1992,3 @@ def test_masked_candidate_execution_is_durable_and_never_updates_design(
         assert [row["operation_id"] for row in tail.json()["candidates"]] == ordered[1:]
         assert tail.json()["next_cursor"] is None
         assert calls == [command["prompt"], command["prompt"]]
-
