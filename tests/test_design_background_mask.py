@@ -1,3 +1,5 @@
+import hashlib
+from dataclasses import replace
 from decimal import Decimal
 from io import BytesIO
 
@@ -103,8 +105,17 @@ def test_refuses_missing_alpha_or_degenerate_mask(monkeypatch, mode, fill):
     )
     with pytest.raises(background_mask.BackgroundMaskUnavailable):
         background_mask.plan_background_mask(
-            document, _svg(document), _raster(Image.new("RGB", (1024, 1024)))
+            document, _svg(document), _bound_source(_svg(document))
         )
+
+
+def _bound_source(svg):
+    source = _raster(Image.new("RGB", (1024, 1024)))
+    return replace(
+        source,
+        svg_sha256=hashlib.sha256(svg.encode()).hexdigest(),
+        png_sha256=hashlib.sha256(source.png).hexdigest(),
+    )
 
 
 def _background_node(*, locked=False):
@@ -133,7 +144,8 @@ def test_original_background_raster_contains_only_background(monkeypatch):
         return result
 
     monkeypatch.setattr(background_mask, "rasterize_svg", rasterize)
-    assert background_mask.render_original_background(document, _svg(document), result) == result
+    svg = _svg(document)
+    assert background_mask.render_original_background(document, svg, _bound_source(svg)) == result
 
 
 def test_original_background_supports_page_fill_without_background_node(monkeypatch):
@@ -146,7 +158,8 @@ def test_original_background_supports_page_fill_without_background_node(monkeypa
         return result
 
     monkeypatch.setattr(background_mask, "rasterize_svg", rasterize)
-    assert background_mask.render_original_background(document, _svg(document), result) == result
+    svg = _svg(document)
+    assert background_mask.render_original_background(document, svg, _bound_source(svg)) == result
 
 
 @pytest.mark.parametrize("locked,late", [(True, False), (False, True)])
@@ -166,7 +179,7 @@ def test_original_background_rejects_unsafe_layer_order_or_lock(monkeypatch, loc
 
 def test_original_background_rejects_transparency_and_engine_drift(monkeypatch):
     document = _document()
-    source = _raster(Image.new("RGB", (1024, 1024)))
+    source = _bound_source(_svg(document))
     for result in (
         _raster(Image.new("RGBA", (1024, 1024), (0, 0, 0, 1))),
         _raster(Image.new("RGB", (1024, 1024)), engine="other/2"),
@@ -186,5 +199,19 @@ def test_original_background_rejects_unrecognized_svg_child(monkeypatch):
     monkeypatch.setattr(background_mask, "rasterize_svg", unexpected)
     with pytest.raises(background_mask.BackgroundMaskUnavailable):
         background_mask.render_original_background(
-            document, svg, _raster(Image.new("RGB", (1024, 1024)))
+            document, svg, _bound_source(svg)
         )
+
+
+@pytest.mark.parametrize("field", ["svg_sha256", "png_sha256"])
+def test_original_background_rejects_unbound_source_before_render(monkeypatch, field):
+    document = _document()
+    svg = _svg(document)
+    source = replace(_bound_source(svg), **{field: "0" * 64})
+
+    def unexpected(svg):
+        pytest.fail("unbound source must not reach rasterizer")
+
+    monkeypatch.setattr(background_mask, "rasterize_svg", unexpected)
+    with pytest.raises(background_mask.BackgroundMaskUnavailable):
+        background_mask.render_original_background(document, svg, source)
