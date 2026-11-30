@@ -29,13 +29,8 @@ class BackgroundMask:
     editable_pixels: int
 
 
-def plan_background_mask(
-    document: DesignDocument, approved_svg: str, source: RasterArtifact
-) -> BackgroundMask:
-    """Remove only known background elements, render foreground and guard its alpha."""
-    size = (document.page.width, document.page.height)
-    if size not in ((512, 512), (1024, 1024)) or size != (source.width, source.height):
-        raise BackgroundMaskUnavailable()
+def _validated_layers(document: DesignDocument, approved_svg: str):
+    """Validate the renderer-shaped SVG against the visible document nodes."""
     try:
         root = ElementTree.fromstring(approved_svg)
     except ElementTree.ParseError:
@@ -45,10 +40,9 @@ def plan_background_mask(
     nodes = {node.node_id: node for node in document.nodes if node.visible}
     seen = set()
     page_count = 0
-    for child in list(root):
+    for child in root:
         if child.tag == _RECT and child.get("data-page-background") == "true":
             page_count += 1
-            root.remove(child)
             continue
         node_id = child.get("data-node-id")
         node = nodes.get(node_id)
@@ -60,10 +54,59 @@ def plan_background_mask(
         ):
             raise BackgroundMaskUnavailable()
         seen.add(node_id)
-        if node.role == "background" and not node.locked:
-            root.remove(child)
     if page_count != 1 or seen != set(nodes):
         raise BackgroundMaskUnavailable()
+    return root, nodes
+
+
+def _source_size(document: DesignDocument, source: RasterArtifact):
+    size = (document.page.width, document.page.height)
+    if size not in ((512, 512), (1024, 1024)) or size != (source.width, source.height):
+        raise BackgroundMaskUnavailable()
+    return size
+
+
+def render_original_background(
+    document: DesignDocument, approved_svg: str, source: RasterArtifact
+) -> RasterArtifact:
+    """Render page fill and bottom-most editable background; never bake foreground."""
+    size = _source_size(document, source)
+    root, nodes = _validated_layers(document, approved_svg)
+    if not len(root) or root[0].tag != _RECT or root[0].get("data-page-background") != "true":
+        raise BackgroundMaskUnavailable()
+    foreground_seen = False
+    for child in list(root)[1:]:
+        node = nodes[child.get("data-node-id")]
+        if node.role == "background":
+            if node.locked or foreground_seen:
+                raise BackgroundMaskUnavailable()
+        else:
+            foreground_seen = True
+            root.remove(child)
+    result = rasterize_svg(ElementTree.tostring(root, encoding="unicode"))
+    if result.rasterizer != source.rasterizer or (result.width, result.height) != size:
+        raise BackgroundMaskUnavailable()
+    with Image.open(BytesIO(result.png)) as image:
+        if image.size != size or image.mode not in ("RGB", "RGBA"):
+            raise BackgroundMaskUnavailable()
+        if image.mode == "RGBA" and image.getchannel("A").getextrema() != (255, 255):
+            raise BackgroundMaskUnavailable()
+    return result
+
+
+def plan_background_mask(
+    document: DesignDocument, approved_svg: str, source: RasterArtifact
+) -> BackgroundMask:
+    """Remove only known background elements, render foreground and guard its alpha."""
+    size = _source_size(document, source)
+    root, nodes = _validated_layers(document, approved_svg)
+    for child in list(root):
+        if child.tag == _RECT and child.get("data-page-background") == "true":
+            root.remove(child)
+            continue
+        node = nodes[child.get("data-node-id")]
+        if node.role == "background" and not node.locked:
+            root.remove(child)
 
     foreground = rasterize_svg(ElementTree.tostring(root, encoding="unicode"))
     if foreground.rasterizer != source.rasterizer or (foreground.width, foreground.height) != size:
