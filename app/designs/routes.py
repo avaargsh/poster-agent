@@ -1315,7 +1315,7 @@ def apply_background_candidate(
     if os.environ.get("POSTER_DESIGN_BACKGROUND_APPLY_ENABLED") != "1":
         return _error_response(403, "MASK_APPLY_DISABLED", "background application disabled")
     try:
-        reviewer = reviewer_for_request(request, "background.apply")
+        reviewer = reviewer_for_request(request, "repair.apply")
         if reviewer is None:
             return _error_response(
                 403, "VLM_REVIEWER_REQUIRED", "named background application reviewer required"
