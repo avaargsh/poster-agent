@@ -258,7 +258,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "command",
-        choices=["plan", "doctor", "install", "start", "stop", "status", "smoke", "backup", "restore"],
+        choices=[
+            "plan",
+            "doctor",
+            "install",
+            "start",
+            "stop",
+            "status",
+            "smoke",
+            "backup",
+            "restore",
+        ],
     )
     parser.add_argument("operands", nargs="*")
     parser.add_argument("--stopped", action="store_true")
