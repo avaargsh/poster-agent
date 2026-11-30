@@ -1,8 +1,10 @@
-"""Offline structural checks for fixed Hugging Face cache snapshots."""
+"""Offline structural and optional content checks for fixed Hugging Face snapshots."""
 
 from __future__ import annotations
 
 import argparse
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -14,7 +16,20 @@ class SnapshotError(RuntimeError):
     pass
 
 
-def inspect_snapshot(cache: Path, model: str, revision: str) -> dict:
+def inspect_snapshot(
+    cache: Path,
+    model: str,
+    revision: str,
+    *,
+    include_manifest: bool = False,
+    expected_manifest_sha256: str | None = None,
+) -> dict:
+    if expected_manifest_sha256 is not None and not re.fullmatch(
+        r"[0-9a-f]{64}", expected_manifest_sha256
+    ):
+        raise SnapshotError("manifest SHA must be a full lowercase SHA256 digest")
+    hash_contents = include_manifest or expected_manifest_sha256 is not None
+    entries = []
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", model):
         raise SnapshotError("expected namespace/model identifier")
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
@@ -27,7 +42,7 @@ def inspect_snapshot(cache: Path, model: str, revision: str) -> dict:
         for directory in (root / "hub", repo, repo / "snapshots", snapshot):
             if directory.is_symlink() or not directory.is_dir():
                 raise SnapshotError("missing or invalid snapshot directory")
-        if blobs.exists() and (blobs.is_symlink() or not blobs.is_dir()):
+        if blobs.is_symlink() or (blobs.exists() and not blobs.is_dir()):
             raise SnapshotError("invalid blob directory")
         count = 0
         size = 0
@@ -54,6 +69,25 @@ def inspect_snapshot(cache: Path, model: str, revision: str) -> dict:
                     raise SnapshotError("snapshot file count exceeds inspection limit")
                 length = resolved.stat().st_size
                 size += length
+                if hash_contents:
+                    with resolved.open("rb") as stream:
+                        before = os.fstat(stream.fileno())
+                        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                        after = os.fstat(stream.fileno())
+                    if (
+                        before.st_size != length
+                        or before.st_size != after.st_size
+                        or before.st_mtime_ns != after.st_mtime_ns
+                        or before.st_ctime_ns != after.st_ctime_ns
+                    ):
+                        raise SnapshotError("snapshot file changed during hashing")
+                    entries.append(
+                        {
+                            "path": entry.relative_to(snapshot).as_posix(),
+                            "size_bytes": length,
+                            "sha256": digest,
+                        }
+                    )
                 if entry.parent == snapshot and name in {"config.json", "model_index.json"}:
                     has_config = has_config or length > 0
                 if name.endswith(".safetensors") and length > 0:
@@ -62,7 +96,7 @@ def inspect_snapshot(cache: Path, model: str, revision: str) -> dict:
             raise SnapshotError("missing nonempty root model config")
         if not has_weight:
             raise SnapshotError("missing nonempty safetensors weight")
-        return {
+        report = {
             "status": "SNAPSHOT_STRUCTURE_OK",
             "model": model,
             "revision": revision,
@@ -72,6 +106,25 @@ def inspect_snapshot(cache: Path, model: str, revision: str) -> dict:
             "snapshot_completeness_verified": False,
             "model_load_verified": False,
         }
+        if hash_contents:
+            manifest = {
+                "schema": "poster-model-manifest-v1",
+                "model": model,
+                "revision": revision,
+                "files": sorted(entries, key=lambda item: item["path"]),
+            }
+            canonical = json.dumps(
+                manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+            ).encode()
+            digest = hashlib.sha256(canonical).hexdigest()
+            if expected_manifest_sha256 is not None:
+                if not hmac.compare_digest(digest, expected_manifest_sha256):
+                    raise SnapshotError("manifest digest mismatch")
+                report["content_integrity_verified"] = True
+            report["manifest_sha256"] = digest
+            if include_manifest:
+                report["manifest"] = manifest
+        return report
     except (OSError, RuntimeError) as exc:
         if isinstance(exc, SnapshotError):
             raise
@@ -83,9 +136,21 @@ def main() -> int:
     parser.add_argument("cache", type=Path)
     parser.add_argument("model")
     parser.add_argument("revision")
+    parser.add_argument("--manifest", action="store_true")
+    parser.add_argument("--expected-manifest-sha256")
     args = parser.parse_args()
     try:
-        print(json.dumps(inspect_snapshot(args.cache, args.model, args.revision)))
+        print(
+            json.dumps(
+                inspect_snapshot(
+                    args.cache,
+                    args.model,
+                    args.revision,
+                    include_manifest=args.manifest,
+                    expected_manifest_sha256=args.expected_manifest_sha256,
+                )
+            )
+        )
         return 0
     except SnapshotError as exc:
         print(json.dumps({"status": "BLOCKED", "reason": str(exc)}))
