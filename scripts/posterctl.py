@@ -75,6 +75,8 @@ def execute(command, profiles, *, run=run_command, env=None, wait_timeout=1800, 
     # An explicit shell pin opts selected vision into the offline overlay.
     # Stop/status must remain usable even when a pin is missing or invalid.
     pinned = "vision" in profiles and "POSTER_VISION_REVISION" in actual_env
+    if "vision" in profiles and "POSTER_VISION_MANIFEST_SHA256" in actual_env and not pinned:
+        raise OpsError("manifest verification requires an explicit vision revision")
     if pinned:
         try:
             model, revision = validate_pin(
