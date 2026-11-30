@@ -1420,57 +1420,188 @@ class DesignRepository:
                 self._assert_bound_assets(candidate)
                 self._assert_assets_indexed(connection, candidate)
 
+                return self._commit_revision(
+                    connection, candidate, head_revision, undo_stack, redo_stack,
+                    command_id=batch.command_id, fingerprint=fingerprint, actor=batch.actor,
+                    request_json=request_json, source_texts_json=source_texts_json,
+                )
+        except sqlite3.Error:
+            raise StorageError() from None
+
+    @staticmethod
+    def _commit_revision(
+        connection: sqlite3.Connection,
+        candidate: DesignDocument,
+        parent_revision: int,
+        undo_stack: list[int],
+        redo_stack: list[int],
+        *,
+        command_id: str,
+        fingerprint: str,
+        actor: str,
+        request_json: str,
+        source_texts_json: str,
+    ) -> CommandResult:
+        """Write the snapshot, head and command receipt in the caller's transaction."""
+        document_id = candidate.document_id
+        revision = candidate.revision
+        connection.execute(
+            """
+            INSERT INTO revisions
+                (document_id, revision, parent_revision, document_json, command_id, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (document_id, revision, parent_revision, candidate.model_dump_json(), command_id, _now()),
+        )
+        connection.execute(
+            """
+            UPDATE heads SET revision = ?, undo_stack = ?, redo_stack = ?
+            WHERE document_id = ?
+            """,
+            (
+                revision, _canonical_json(undo_stack), _canonical_json(redo_stack), document_id,
+            ),
+        )
+        connection.execute(
+            """
+            INSERT INTO commands
+                (document_id, command_id, fingerprint, result_revision, actor,
+                 request_json, source_texts_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                document_id, command_id, fingerprint, revision, actor,
+                request_json, source_texts_json, _now(),
+            ),
+        )
+        return CommandResult(document=candidate, command_id=command_id, replayed=False)
+
+    def apply_background_candidate(
+        self,
+        document_id: str,
+        expected_revision: int,
+        operation_id: str,
+        candidate_sha256: str,
+        *,
+        reviewer: ReviewerContext,
+    ) -> CommandResult:
+        """Commit a verified candidate once after a trusted explicit apply decision.
+
+        Internal entry point only. The caller must enforce apply authorization;
+        export permission alone is not authority to mutate a document.
+        """
+        from app.mask_composite import MaskError
+
+        from .background_candidates import _authorize, _result, _row
+        from .background_preview import prepare_background_preview
+
+        if (
+            not _valid_document_id(document_id)
+            or type(expected_revision) is not int
+            or expected_revision < 1
+            or not re.fullmatch(r"mask_[0-9a-f]{32}", operation_id)
+            or not re.fullmatch(r"[0-9a-f]{64}", candidate_sha256)
+        ):
+            raise InvalidCommandError()
+        command_id = "apply_" + operation_id
+        try:
+            with self._write_transaction() as connection:
+                row = _row(connection, operation_id)
+                _authorize(
+                    row, document_id, expected_revision,
+                    reviewer.principal_id, reviewer.policy_digest,
+                )
+                receipt = _result(row)
+                if receipt["status"] != "EXECUTED":
+                    raise InvalidCommandError("background candidate is not available")
+                if receipt["candidate_sha256"] != candidate_sha256:
+                    raise IdempotencyConflictError()
+                request_json = _canonical_json({
+                    "command_id": command_id,
+                    "expected_revision": expected_revision,
+                    "actor": "user",
+                    "operations": [{
+                        "op": "apply_background_candidate",
+                        "operation_id": operation_id,
+                        "candidate_sha256": candidate_sha256,
+                        "approval_id": receipt["approval_id"],
+                        "principal_id": reviewer.principal_id,
+                        "policy_digest": reviewer.policy_digest,
+                    }],
+                })
+                fingerprint = hashlib.sha256(request_json.encode("utf-8")).hexdigest()
+                existing = connection.execute(
+                    """
+                    SELECT fingerprint, result_revision FROM commands
+                    WHERE document_id = ? AND command_id = ?
+                    """,
+                    (document_id, command_id),
+                ).fetchone()
+                if existing is not None:
+                    if not hmac.compare_digest(existing["fingerprint"], fingerprint):
+                        raise IdempotencyConflictError()
+                    committed = self._load_revision(
+                        connection, document_id, existing["result_revision"]
+                    )
+                    self.read_assets(committed)
+                    return CommandResult(
+                        document=committed, command_id=command_id, replayed=True
+                    )
+
+                source, _, _, _ = self._approved_snapshot(
+                    connection, document_id, expected_revision,
+                    required_policy_digest=reviewer.policy_digest,
+                )
+                approval = self._approval_record(connection, document_id, expected_revision)
+                if approval is None or approval["approval_id"] != receipt["approval_id"]:
+                    raise ApprovalRequiredError()
+                assets = self.read_assets(source)
+                preview = prepare_background_preview(source, assets, receipt, row["candidate_png"])
+                if (
+                    preview.document.document_id != document_id
+                    or preview.document.revision != expected_revision
+                    or preview.asset_ref not in preview.document.asset_refs
+                ):
+                    raise InvalidCommandError()
+                ref = preview.asset_ref
+                raw = preview.asset_png
+                if (
+                    ref.media_type != "image/png"
+                    or ref.byte_size != len(raw)
+                    or not 0 < len(raw) <= MAX_ASSET_BYTES
+                    or ref.sha256 != hashlib.sha256(raw).hexdigest()
+                ):
+                    raise AssetInvalidError()
+                # Publication is content-addressed; rollback may leave an
+                # unreferenced file, but never a visible partial revision.
+                self._publish_asset(sha256=ref.sha256, raw=raw)
                 connection.execute(
                     """
-                    INSERT INTO revisions
-                        (document_id, revision, parent_revision, document_json, command_id, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    INSERT INTO assets (document_id, asset_id, sha256, media_type, byte_size)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(document_id, asset_id) DO NOTHING
                     """,
-                    (
-                        document_id,
-                        new_revision,
-                        head_revision,
-                        candidate.model_dump_json(),
-                        batch.command_id,
-                        _now(),
-                    ),
+                    (document_id, ref.asset_id, ref.sha256, ref.media_type, ref.byte_size),
                 )
-                connection.execute(
-                    """
-                    UPDATE heads
-                    SET revision = ?, undo_stack = ?, redo_stack = ?
-                    WHERE document_id = ?
-                    """,
-                    (
-                        new_revision,
-                        _canonical_json(undo_stack),
-                        _canonical_json(redo_stack),
-                        document_id,
-                    ),
+                payload = preview.document.model_dump(mode="json")
+                payload["revision"] = expected_revision + 1
+                candidate = DesignDocument.model_validate(payload)
+                self._assert_bound_assets(candidate)
+                self._assert_assets_indexed(connection, candidate)
+                head = connection.execute(
+                    "SELECT undo_stack FROM heads WHERE document_id = ?", (document_id,)
+                ).fetchone()
+                if head is None:
+                    raise NotFoundError()
+                undo_stack = list(json.loads(head["undo_stack"]))
+                undo_stack.append(expected_revision)
+                return self._commit_revision(
+                    connection, candidate, expected_revision, undo_stack, [],
+                    command_id=command_id, fingerprint=fingerprint, actor="user",
+                    request_json=request_json, source_texts_json="[]",
                 )
-                connection.execute(
-                    """
-                    INSERT INTO commands
-                        (document_id, command_id, fingerprint, result_revision, actor,
-                         request_json, source_texts_json, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        document_id,
-                        batch.command_id,
-                        fingerprint,
-                        new_revision,
-                        batch.actor,
-                        request_json,
-                        source_texts_json,
-                        _now(),
-                    ),
-                )
-                return CommandResult(
-                    document=candidate,
-                    command_id=batch.command_id,
-                    replayed=False,
-                )
+        except (MaskError, ValidationError):
+            raise InvalidCommandError("background candidate verification failed") from None
         except sqlite3.Error:
             raise StorageError() from None
 
