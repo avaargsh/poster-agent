@@ -105,3 +105,86 @@ def test_refuses_missing_alpha_or_degenerate_mask(monkeypatch, mode, fill):
         background_mask.plan_background_mask(
             document, _svg(document), _raster(Image.new("RGB", (1024, 1024)))
         )
+
+
+def _background_node(*, locked=False):
+    return RectNode(
+        node_id="bg",
+        role="background",
+        x=0,
+        y=0,
+        width=1024,
+        height=1024,
+        fill="#123456",
+        locked=locked,
+    )
+
+
+def test_original_background_raster_contains_only_background(monkeypatch):
+    document = _document()
+    document.nodes.insert(0, _background_node())
+    result = _raster(Image.new("RGB", (1024, 1024), "#123456"))
+
+    def rasterize(svg):
+        assert "data-page-background" in svg
+        assert 'data-node-id="bg"' in svg
+        assert 'data-node-id="product"' not in svg
+        assert 'data-node-id="price"' not in svg
+        return result
+
+    monkeypatch.setattr(background_mask, "rasterize_svg", rasterize)
+    assert background_mask.render_original_background(document, _svg(document), result) == result
+
+
+def test_original_background_supports_page_fill_without_background_node(monkeypatch):
+    document = _document()
+    result = _raster(Image.new("RGB", (1024, 1024)))
+
+    def rasterize(svg):
+        assert "data-page-background" in svg
+        assert "data-node-id" not in svg
+        return result
+
+    monkeypatch.setattr(background_mask, "rasterize_svg", rasterize)
+    assert background_mask.render_original_background(document, _svg(document), result) == result
+
+
+@pytest.mark.parametrize("locked,late", [(True, False), (False, True)])
+def test_original_background_rejects_unsafe_layer_order_or_lock(monkeypatch, locked, late):
+    document = _document()
+    document.nodes.insert(len(document.nodes) if late else 0, _background_node(locked=locked))
+
+    def unexpected(svg):
+        pytest.fail("unsupported source must not reach rasterizer")
+
+    monkeypatch.setattr(background_mask, "rasterize_svg", unexpected)
+    with pytest.raises(background_mask.BackgroundMaskUnavailable):
+        background_mask.render_original_background(
+            document, _svg(document), _raster(Image.new("RGB", (1024, 1024)))
+        )
+
+
+def test_original_background_rejects_transparency_and_engine_drift(monkeypatch):
+    document = _document()
+    source = _raster(Image.new("RGB", (1024, 1024)))
+    for result in (
+        _raster(Image.new("RGBA", (1024, 1024), (0, 0, 0, 1))),
+        _raster(Image.new("RGB", (1024, 1024)), engine="other/2"),
+    ):
+        monkeypatch.setattr(background_mask, "rasterize_svg", lambda svg: result)
+        with pytest.raises(background_mask.BackgroundMaskUnavailable):
+            background_mask.render_original_background(document, _svg(document), source)
+
+
+def test_original_background_rejects_unrecognized_svg_child(monkeypatch):
+    document = _document()
+    svg = _svg(document).replace("</svg>", "<path/></svg>")
+
+    def unexpected(svg):
+        pytest.fail("unrecognized child must not reach rasterizer")
+
+    monkeypatch.setattr(background_mask, "rasterize_svg", unexpected)
+    with pytest.raises(background_mask.BackgroundMaskUnavailable):
+        background_mask.render_original_background(
+            document, svg, _raster(Image.new("RGB", (1024, 1024)))
+        )
