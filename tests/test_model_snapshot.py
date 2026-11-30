@@ -101,9 +101,12 @@ def test_manifest_hashes_contents_and_uses_stable_relative_paths(tmp_path):
     ]
     assert manifest["files"][0]["sha256"] == hashlib.sha256(b"synthetic weights").hexdigest()
     assert report["content_integrity_verified"] is False
-    assert report["manifest_sha256"] == hashlib.sha256(
-        json.dumps(manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
-    ).hexdigest()
+    assert (
+        report["manifest_sha256"]
+        == hashlib.sha256(
+            json.dumps(manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
+        ).hexdigest()
+    )
 
 
 def test_trusted_manifest_digest_verifies_exact_snapshot(tmp_path):
