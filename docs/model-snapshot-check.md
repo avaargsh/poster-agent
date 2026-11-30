@@ -18,8 +18,24 @@ docker run --rm --pull=never --network=none --read-only --user=0:0 \
   /cache Qwen/Qwen-Image "$MODEL_REVISION"
 ```
 
-A passing result requires an existing revision directory, nonempty root config.json or model_index.json, at least one nonempty safetensors file, and regular files or file symlinks targeting that repository's blobs. Broken links and directory symlinks are rejected. Logical bytes count each snapshot file (including repeated references), not physical disk usage. This is not a complete remote file manifest, digest verification, cryptographic provenance, model compatibility, or successful offline loading. Use only trusted cache data, with no concurrent cache modifications. The existing Compose model serving configuration does not yet pin this revision; do not infer runtime identity from this check.
+A passing result requires an existing revision directory, nonempty root config.json or model_index.json, at least one nonempty safetensors file, and regular files or file symlinks targeting that repository's blobs. Broken links and directory symlinks are rejected. Logical bytes count each snapshot file (including repeated references), not physical disk usage. This is not a complete remote file manifest, digest verification, cryptographic provenance, model compatibility, or successful offline loading. Use only trusted cache data, with no concurrent cache modifications. Ordinary vLLM vision serving now supports an explicit pinned revision; do not infer runtime identity from this check. See [pinned vision serving](pinned-vision-serving.md).
 
 ```bash
 uv run --locked python -m pytest -q tests/test_model_snapshot.py
 ```
+
+## Optional content manifest
+
+Generate a deterministic local manifest and its aggregate SHA256 on a trusted, quiesced cache:
+
+```bash
+python3 -m scripts.model_snapshot /path/to/hf-home Qwen/Qwen-Image "$MODEL_REVISION" --manifest
+```
+
+The canonical manifest binds the model identifier, revision, schema version and sorted relative file paths, sizes and SHA256 of every present file. Files are hashed incrementally. Normal structural inspection does not hash weights. Store the manifest receipt and digest independently on trusted storage after validating the source. Later, compare against that previously trusted digest:
+
+```bash
+python3 -m scripts.model_snapshot /path/to/hf-home Qwen/Qwen-Image "$MODEL_REVISION" --expected-manifest-sha256 "$TRUSTED_MANIFEST_SHA256"
+```
+
+A digest mismatch returns BLOCKED and a nonzero exit status. Generating a manifest by itself does not verify integrity. The matching trusted digest proves consistency with that recorded local file set, not completeness against the remote repository, signed provenance, runtime revision, or successful model loading. Large weights require substantial disk read time; avoid concurrent writers and do not use this as a race-proof verification of an untrusted cache. The default serving preflight remains structural-only; content verification is an explicit operator step.
