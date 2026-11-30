@@ -38,7 +38,7 @@ POSTER_IMAGE_PROVIDER=vllm_omni GENERATION_GPU=0 EDIT_GPU=1 VISION_GPU=2 \
 - 8092：Qwen-Image-Edit-2511，/v1/images/edits
 - 8093：Qwen2.5-VL-7B-Instruct，/v1/chat/completions
 
-图像编辑和视觉理解已提供独立模型容器、复用适配器及显式候选图/视觉诊断 CLI。画布已支持与当前批准版本绑定的背景遮罩和持久化编辑候选（#186、#187）；需显式启用 `POSTER_DESIGN_MASKED_REPAIR_ENABLED=1` 并准备 `edit` Profile，由 named export reviewer 提交，详见[画布修复与候选](design-repair-plan-preview.md#persistent-background-repair-candidates)。候选不会自动写入设计或产生新审批。持久化 Visual Critic 仍使用独立的本地 Ollama adapter，启用 Compose `vision` Profile 不会自动启用或替代该账本；详见[本地 VLM 执行](design-vlm-shadow-runs.md)。不能把服务健康或接口返回视为商品质量验收。可选 CPU OCR 镜像已配置，实际容器运行验证尚待完成；生产级权限仍待开发。单 GPU 环境请分时运行模型，先停止不需要的服务；服务未启动时对应能力不可用。默认 GPU 0/1/2 为不同设备，并非自动调度。量化、缓存和并行参数需按具体模型、显卡及官方 recipe 验证后配置。
+图像编辑和视觉理解已提供独立模型容器、复用适配器及显式候选图/视觉诊断 CLI。画布已支持与当前批准版本绑定的背景遮罩和持久化编辑候选（#186、#187）；需显式启用 `POSTER_DESIGN_MASKED_REPAIR_ENABLED=1` 并准备 `edit` Profile，由 named export reviewer 提交，详见[画布修复与候选](design-repair-plan-preview.md#persistent-background-repair-candidates)。候选不会自动写入设计或产生新审批。持久化 Visual Critic 仍使用独立的本地 Ollama adapter，启用 Compose `vision` Profile 不会自动启用或替代该账本；详见[本地 VLM 执行](design-vlm-shadow-runs.md)。不能把服务健康或接口返回视为商品质量验收。可选 CPU OCR 镜像已通过构建和容器启动冒烟测试；真实 OCR 模型推理、商品精度及生产级权限仍待独立验证。单 GPU 环境请分时运行模型，先停止不需要的服务；服务未启动时对应能力不可用。默认 GPU 0/1/2 为不同设备，并非自动调度。量化、缓存和并行参数需按具体模型、显卡及官方 recipe 验证后配置。
 
 ## 运维
 
@@ -190,7 +190,7 @@ docker compose exec -T poster python -m scripts.generate_demo
 docker compose exec -T poster python -m scripts.ocr_probe --infer --image data/examples/sample_preview.png
 ```
 
-可以同时选择图像生成、编辑或视觉理解 Profile。每次 build/start 使用相同 POSTER_BUILD_TARGET，或在本地 .env 中配置。OCR 运行于 Poster 应用进程内的 CPU，并非独立 RPC 服务；默认镜像仍可无 OCR 启动。PaddleX 缓存 `ocr-cache` 与业务卷分离；缓存目录以应用 UID 10001 初始化，不要删除业务卷。模型下载、缓存实际复用、OCR 精度、CPU 内存及容器兼容性均需要真实运行验证。本镜像当前未完成 Docker 构建验证。
+可以同时选择图像生成、编辑或视觉理解 Profile。每次 build/start 使用相同 POSTER_BUILD_TARGET，或在本地 .env 中配置。OCR 运行于 Poster 应用进程内的 CPU，并非独立 RPC 服务；默认镜像仍可无 OCR 启动。PaddleX 缓存 `ocr-cache` 与业务卷分离；缓存目录以应用 UID 10001 初始化，不要删除业务卷。默认及 OCR 两种 CPU 镜像已通过 [实际容器冒烟测试](https://github.com/avaargsh/poster-agent/actions/runs/46317538119)；该记录不证明真实 OCR 模型下载、权重缓存复用、精度或实际负载下 CPU 内存需求。
 
 
 ### 容器验证 CI
