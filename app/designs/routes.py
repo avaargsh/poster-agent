@@ -21,7 +21,7 @@ from typing import Annotated
 from fastapi import APIRouter, File, Form, Path, Query, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
 from app.review_service import ReviewNotFound, get_run
 from app.schemas import PosterSpec
@@ -1283,6 +1283,70 @@ def get_background_candidate(
         return _error_response(exc.status, exc.code, exc.message)
     except DesignError as exc:
         return _design_error_response(exc, asset_invalid_status=409)
+    except Exception:
+        return _unexpected_error_response()
+
+
+class BackgroundApplyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    candidate_sha256: str = Field(pattern=r"^[0-9a-f]{64}$", strict=True)
+    confirm: StrictBool
+
+    @field_validator("confirm")
+    @classmethod
+    def require_confirmation(cls, value: bool) -> bool:
+        if not value:
+            raise ValueError("explicit background application confirmation required")
+        return value
+
+
+@router.post(
+    "/api/designs/{document_id}/revisions/{revision}/background-candidates/{operation_id}/apply"
+)
+def apply_background_candidate(
+    document_id: str,
+    revision: Annotated[int, Path(ge=1)],
+    operation_id: Annotated[str, Path(pattern=r"^mask_[0-9a-f]{32}$")],
+    payload: BackgroundApplyRequest,
+    request: Request,
+):
+    """Explicitly apply an owned candidate; the result does not inherit approval."""
+    if os.environ.get("POSTER_DESIGN_BACKGROUND_APPLY_ENABLED") != "1":
+        return _error_response(403, "MASK_APPLY_DISABLED", "background application disabled")
+    try:
+        reviewer = reviewer_for_request(request, "background.apply")
+        if reviewer is None:
+            return _error_response(
+                403, "VLM_REVIEWER_REQUIRED", "named background application reviewer required"
+            )
+        reviewer_for_request(request, "export")
+        result = _manager(request).repository().apply_background_candidate(
+            document_id,
+            revision,
+            operation_id,
+            payload.candidate_sha256,
+            reviewer=reviewer,
+        )
+        return _session_response(
+            {
+                "document": result.document.model_dump(mode="json"),
+                "preview_url": _preview_url(result.document),
+                "command_id": result.command_id,
+                "replayed": result.replayed,
+                "quality_verified": False,
+                "release_ready": False,
+            },
+            200 if result.replayed else 201,
+        )
+    except ReviewerAccessError as exc:
+        return _error_response(exc.status, exc.code, exc.message)
+    except DesignError as exc:
+        return _design_error_response(exc, asset_invalid_status=409)
+    except RasterUnavailable:
+        return _error_response(503, "DESIGN_RASTER_UNAVAILABLE", "rasterizer unavailable")
+    except RasterInvalid:
+        return _error_response(503, "DESIGN_RASTER_INVALID", "approved raster unavailable")
     except Exception:
         return _unexpected_error_response()
 
