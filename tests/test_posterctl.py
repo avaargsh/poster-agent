@@ -176,3 +176,26 @@ def test_pinned_stop_remains_available_with_invalid_revision():
     execute("stop", [], run=run, env={"POSTER_VISION_REVISION": "main"})
     assert calls[-1][0][-1] == "stop"
     assert calls[-1][1]["COMPOSE_FILE"].endswith("compose.yaml")
+
+def test_manifest_without_revision_never_starts_vision():
+    calls, run = recorder()
+    with pytest.raises(OpsError, match="revision"):
+        execute(
+            "start",
+            ["vision"],
+            run=run,
+            env={"POSTER_VISION_MANIFEST_SHA256": "c" * 64},
+        )
+    assert not calls
+
+
+def test_manifest_passes_to_pinned_preflight():
+    calls, run = recorder()
+    execute(
+        "start",
+        ["vision"],
+        run=run,
+        env={"POSTER_VISION_REVISION": "a" * 40, "POSTER_VISION_MANIFEST_SHA256": "c" * 64},
+    )
+    preflight = next(call for call in calls if "scripts.pinned_vision" in call[0])
+    assert preflight[1]["POSTER_VISION_MANIFEST_SHA256"] == "c" * 64
