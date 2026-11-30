@@ -16,6 +16,20 @@ class SnapshotError(RuntimeError):
     pass
 
 
+def validate_model_identity(model: str, revision: str) -> tuple[str, str]:
+    """Validate one unambiguous public repository identity before deriving cache paths."""
+    if (
+        not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", model)
+        or "--" in model
+        or ".." in model
+        or any(len(part) > 96 or part.endswith((".", "-")) for part in model.split("/"))
+    ):
+        raise SnapshotError("invalid namespace/model identifier")
+    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise SnapshotError("revision must be a full lowercase commit SHA")
+    return model, revision
+
+
 def inspect_snapshot(
     cache: Path,
     model: str,
@@ -30,10 +44,7 @@ def inspect_snapshot(
         raise SnapshotError("manifest SHA must be a full lowercase SHA256 digest")
     hash_contents = include_manifest or expected_manifest_sha256 is not None
     entries = []
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", model):
-        raise SnapshotError("expected namespace/model identifier")
-    if not re.fullmatch(r"[0-9a-f]{40}", revision):
-        raise SnapshotError("revision must be a full lowercase commit SHA")
+    validate_model_identity(model, revision)
     try:
         root = cache.resolve(strict=True)
         repo = root / "hub" / ("models--" + model.replace("/", "--"))

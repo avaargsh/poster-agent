@@ -1,5 +1,7 @@
 """Operator command contracts; no Docker daemon needed."""
 
+import json
+
 import pytest
 
 from scripts.posterctl import OpsError, execute, execute_data_command
@@ -248,3 +250,85 @@ def test_mixed_pins_select_each_overlay():
     assert "compose.generate-pinned.yaml" in calls[-1][1]["COMPOSE_FILE"]
     assert any("scripts.pinned_vision" in args for args, _, _ in calls)
     assert any("scripts.pinned_omni" in args for args, _, _ in calls)
+
+
+def plan_recorder(devices, *, extra=None):
+    calls = []
+
+    def run(args, env, *, capture=False):
+        calls.append((args, env.copy(), capture))
+        services = {"poster": {"environment": {"DASHSCOPE_API_KEY": "secret-example"}}}
+        for name, device in devices.items():
+            services[name] = {
+                "deploy": {
+                    "resources": {
+                        "reservations": {"devices": [{"driver": "nvidia", "device_ids": [device]}]}
+                    }
+                }
+            }
+        services.update(extra or {})
+        return json.dumps({"services": services})
+
+    return calls, run
+
+
+def test_plan_resolves_selected_pins_without_start_or_secret_output():
+    calls, run = plan_recorder({"image-generation": "0"})
+    report = execute(
+        "plan",
+        ["generate"],
+        run=run,
+        env={"POSTER_GENERATE_REVISION": "a" * 40, "DASHSCOPE_API_KEY": "secret-example"},
+    )
+    assert report["status"] == "CONFIG_PLAN_OK"
+    assert report["profiles"]["generate"]["revision"] == "a" * 40
+    assert report["profiles"]["generate"]["configured_gpu"] == "0"
+    assert report["gpu_inventory_verified"] is False
+    assert report["model_load_verified"] is False
+    assert "secret-example" not in json.dumps(report)
+    assert len(calls) == 1
+    assert calls[0][0][-3:] == ["config", "--format", "json"]
+    assert calls[0][2] is True
+
+
+def test_plan_rejects_duplicate_configured_device():
+    _, run = plan_recorder({"image-generation": "0", "vision": "0"})
+    with pytest.raises(OpsError, match="collision"):
+        execute("plan", ["generate", "vision"], run=run, env={})
+
+
+def test_plan_rejects_unexpected_enabled_service():
+    _, run = plan_recorder({}, extra={"image-edit": {}})
+    with pytest.raises(OpsError, match="selected services"):
+        execute("plan", [], run=run, env={})
+
+
+def test_plan_cpu_only_does_not_require_gpu():
+    _, run = plan_recorder({})
+    report = execute("plan", [], run=run, env={})
+    assert report["profiles"] == {}
+    assert report["gpu_inventory_verified"] is False
+
+
+def test_plan_rejects_malformed_compose_output():
+    with pytest.raises(OpsError, match="configuration"):
+        execute("plan", [], run=lambda *a, **k: "not json", env={})
+
+
+def test_plan_rejects_invalid_device_without_echoing_value():
+    _, run = plan_recorder({"vision": "secret-example"})
+    with pytest.raises(OpsError, match="device") as exc:
+        execute("plan", ["vision"], run=run, env={})
+    assert "secret-example" not in str(exc.value)
+
+
+def test_plan_rejects_malformed_vision_digest_before_compose():
+    calls, run = plan_recorder({"vision": "0"})
+    with pytest.raises(OpsError, match="manifest"):
+        execute(
+            "plan",
+            ["vision"],
+            run=run,
+            env={"POSTER_VISION_REVISION": "a" * 40, "POSTER_VISION_MANIFEST_SHA256": ""},
+        )
+    assert not calls

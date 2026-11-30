@@ -9,6 +9,7 @@ import re
 
 from scripts.data_backup import BackupError
 from scripts.model_cache import VOLUME, check_cache
+from scripts.model_snapshot import SnapshotError, validate_model_identity
 from scripts.volume_backup import docker
 
 DEFAULT_MODEL = "Qwen/Qwen2.5-VL-7B-Instruct"
@@ -19,11 +20,10 @@ class PinnedVisionError(ValueError):
 
 
 def validate_pin(model: str, revision: str) -> tuple[str, str]:
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", model):
-        raise PinnedVisionError("expected namespace/model identifier")
-    if not re.fullmatch(r"[0-9a-f]{40}", revision):
-        raise PinnedVisionError("revision must be a full lowercase commit SHA")
-    return model, revision
+    try:
+        return validate_model_identity(model, revision)
+    except SnapshotError as exc:
+        raise PinnedVisionError(str(exc)) from exc
 
 
 def check_pin(

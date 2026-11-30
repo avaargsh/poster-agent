@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import shutil
 from pathlib import Path
 
-from scripts.model_snapshot import SnapshotError, inspect_snapshot
+from scripts.model_snapshot import SnapshotError, inspect_snapshot, validate_model_identity
 
 
 class PrepareError(RuntimeError):
@@ -23,10 +22,10 @@ def prepare_model(
     min_free_bytes: int,
     download=None,
 ) -> dict:
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", model):
-        raise PrepareError("expected namespace/model identifier")
-    if not re.fullmatch(r"[0-9a-f]{40}", revision):
-        raise PrepareError("revision must be a full lowercase commit SHA")
+    try:
+        validate_model_identity(model, revision)
+    except SnapshotError as exc:
+        raise PrepareError(str(exc)) from exc
     if type(min_free_bytes) is not int or min_free_bytes <= 0:
         raise PrepareError("minimum free bytes must be a positive integer")
     try:
