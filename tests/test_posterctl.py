@@ -320,3 +320,15 @@ def test_plan_rejects_invalid_device_without_echoing_value():
     with pytest.raises(OpsError, match="device") as exc:
         execute("plan", ["vision"], run=run, env={})
     assert "secret-example" not in str(exc.value)
+
+
+def test_plan_rejects_malformed_vision_digest_before_compose():
+    calls, run = plan_recorder({"vision": "0"})
+    with pytest.raises(OpsError, match="manifest"):
+        execute(
+            "plan",
+            ["vision"],
+            run=run,
+            env={"POSTER_VISION_REVISION": "a" * 40, "POSTER_VISION_MANIFEST_SHA256": ""},
+        )
+    assert not calls
