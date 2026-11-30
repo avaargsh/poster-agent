@@ -12,7 +12,7 @@ from app.designs.background_mask import BackgroundMask
 from app.designs.models import AssetRef, ImageNode
 from app.designs.rasterization import RasterArtifact
 from app.designs.templates import create_template
-from app.mask_composite import MaskError
+from app.mask_composite import MaskError, compose_masked_candidate, read_binary_mask
 
 
 def _png(image):
@@ -159,3 +159,44 @@ def test_preview_replaces_only_unreferenced_old_background_asset(scene, monkeypa
     assert preview.document.nodes[1:] == document.nodes[1:]
     assert document.model_dump() == before
     assert assets == before_assets
+
+
+def test_real_cairosvg_preview_preserves_rendered_foreground():
+    pytest.importorskip("cairosvg")
+    document = create_template(title="Demo", price=Decimal("12"), product_asset_id="product")
+    # Keep required price node but avoid a dependency on installed CJK fonts.
+    for node in document.nodes:
+        if node.node_type == "text":
+            node.visible = False
+    product = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
+    for x in range(4, 12):
+        for y in range(4, 12):
+            product.putpixel((x, y), (210, 40, 70, 128))
+    assets = {"product": _png(product)}
+    svg = background_preview.render_svg(document, assets=assets)
+    source = background_preview.rasterize_svg(svg)
+    mask = background_preview.plan_background_mask(document, svg, source)
+    with Image.open(BytesIO(source.png)) as image:
+        approved = image.convert("RGB")
+    edited = Image.new("RGB", approved.size, "#2a7d9f")
+    binary = read_binary_mask(mask.png, approved.size)
+    candidate = compose_masked_candidate(approved, edited, binary)
+    candidate_png = _png(candidate)
+    receipt = {
+        "document_id": document.document_id,
+        "revision": document.revision,
+        "status": "EXECUTED",
+        "svg_sha256": source.svg_sha256,
+        "png_sha256": source.png_sha256,
+        "mask_sha256": _sha(mask.png),
+        "candidate_sha256": _sha(candidate_png),
+        "rasterizer": source.rasterizer,
+    }
+    preview = background_preview.prepare_background_preview(document, assets, receipt, candidate_png)
+    with Image.open(BytesIO(preview.raster.png)) as image:
+        assert image.convert("RGB").tobytes() == candidate.tobytes()
+    with Image.open(BytesIO(preview.asset_png)) as background:
+        assert background.getpixel((0, 0)) == (42, 125, 159)
+        assert binary.getpixel((750, 558)) == 0
+        assert background.getpixel((750, 558)) == (11, 31, 58)
+    assert preview.document.nodes[1:] == document.nodes
