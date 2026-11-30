@@ -38,7 +38,7 @@ POSTER_IMAGE_PROVIDER=vllm_omni GENERATION_GPU=0 EDIT_GPU=1 VISION_GPU=2 \
 - 8092：Qwen-Image-Edit-2511，/v1/images/edits
 - 8093：Qwen2.5-VL-7B-Instruct，/v1/chat/completions
 
-图像编辑和视觉理解已提供独立模型容器、复用适配器及显式候选图/视觉诊断 CLI，尚未连接画布修复及持久化 Visual Critic 执行账本。不能把服务健康或接口返回视为商品质量验收。可选 CPU OCR 镜像已配置，实际容器运行验证尚待完成；生产级权限仍待开发。单 GPU 环境请分时运行模型，先停止不需要的服务；服务未启动时对应能力不可用。默认 GPU 0/1/2 为不同设备，并非自动调度。量化、缓存和并行参数需按具体模型、显卡及官方 recipe 验证后配置。
+图像编辑和视觉理解已提供独立模型容器、复用适配器及显式候选图/视觉诊断 CLI。画布已支持与当前批准版本绑定的背景遮罩和持久化编辑候选（#186、#187）；需显式启用 `POSTER_DESIGN_MASKED_REPAIR_ENABLED=1` 并准备 `edit` Profile，由 named export reviewer 提交，详见[画布修复与候选](design-repair-plan-preview.md#persistent-background-repair-candidates)。候选不会自动写入设计或产生新审批。持久化 Visual Critic 仍使用独立的本地 Ollama adapter，启用 Compose `vision` Profile 不会自动启用或替代该账本；详见[本地 VLM 执行](design-vlm-shadow-runs.md)。不能把服务健康或接口返回视为商品质量验收。可选 CPU OCR 镜像已通过构建和容器启动冒烟测试；真实 OCR 模型推理、商品精度及生产级权限仍待独立验证。单 GPU 环境请分时运行模型，先停止不需要的服务；服务未启动时对应能力不可用。默认 GPU 0/1/2 为不同设备，并非自动调度。量化、缓存和并行参数需按具体模型、显卡及官方 recipe 验证后配置。
 
 ## 运维
 
@@ -118,7 +118,7 @@ uv run --locked python -m scripts.local_model_candidate edit ./source.png \
   --size 1024x1024 --output ./masked-candidate.png --apply
 ```
 
-Mask 必须为与归一化 RGB 原图同尺寸的单通道二值 PNG，白色允许修改，黑色保留；拒绝全黑、全白、非二值及尺寸不一致的 Mask。原图必须匹配所选输出尺寸，候选返回尺寸不匹配时拒绝合成，不自动缩放。模型仍收到完整原图；Mask 在模型返回后由确定性像素合成执行，并非模型原生 inpainting 或隐私遮盖。黑色区域与归一化 RGB 原图逐像素一致；白色区域内的商品及文字仍需人工验证。保存新的 PNG 候选文件，不修改业务库。未接入画布自动修复或正式模型账本。
+Mask 必须为与归一化 RGB 原图同尺寸的单通道二值 PNG，白色允许修改，黑色保留；拒绝全黑、全白、非二值及尺寸不一致的 Mask。原图必须匹配所选输出尺寸，候选返回尺寸不匹配时拒绝合成，不自动缩放。模型仍收到完整原图；Mask 在模型返回后由确定性像素合成执行，并非模型原生 inpainting 或隐私遮盖。黑色区域与归一化 RGB 原图逐像素一致；白色区域内的商品及文字仍需人工验证。保存新的 PNG 候选文件，不修改业务库。此 CLI 不接入画布修复账本；画布的独立持久化背景候选路径见[画布修复与候选](design-repair-plan-preview.md#persistent-background-repair-candidates)，仍不自动应用候选或授权发布。
 
 隔离测试：`uv run --locked python -m pytest -q tests/test_mask_composite.py`。
 
@@ -160,7 +160,7 @@ Docker 参数参考：https://docs.docker.com/reference/cli/docker/compose/up/ �
 
 ### 共享 Mask 修复执行器
 
-`app/masked_repair.py` 提供 `execute_masked_repair`，CLI 与未来工作台可复用同一执行逻辑。输入原图与二值 Mask 必须在调用模型前通过几何校验，候选输出不得缩放。返回候选 RGB 图、原始输入 SHA-256、Mask SHA-256 和可编辑像素数量。这些字段是本地输入与像素合成记录，不是模型权重证明、持久化操作账本或发布授权。调用方仍负责 revision 绑定、明确授权、持久化及幂等处理。
+`app/masked_repair.py` 提供 `execute_masked_repair`，CLI 与现有 DesignDocument 背景候选服务共用同一执行逻辑。输入原图与二值 Mask 必须在调用模型前通过几何校验，候选输出不得缩放。返回候选 RGB 图、原始输入 SHA-256、Mask SHA-256 和可编辑像素数量。这些字段是本地输入与像素合成记录，不是模型权重证明、持久化操作账本或发布授权。调用方仍负责 revision 绑定、明确授权、持久化及幂等处理；画布背景候选服务已提供这些应用层约束，CLI 不具备持久化账本。
 
 离线测试：`uv run --locked python -m pytest -q tests/test_masked_repair.py tests/test_mask_composite.py tests/test_local_model_provider.py`。
 
@@ -190,7 +190,7 @@ docker compose exec -T poster python -m scripts.generate_demo
 docker compose exec -T poster python -m scripts.ocr_probe --infer --image data/examples/sample_preview.png
 ```
 
-可以同时选择图像生成、编辑或视觉理解 Profile。每次 build/start 使用相同 POSTER_BUILD_TARGET，或在本地 .env 中配置。OCR 运行于 Poster 应用进程内的 CPU，并非独立 RPC 服务；默认镜像仍可无 OCR 启动。PaddleX 缓存 `ocr-cache` 与业务卷分离；缓存目录以应用 UID 10001 初始化，不要删除业务卷。模型下载、缓存实际复用、OCR 精度、CPU 内存及容器兼容性均需要真实运行验证。本镜像当前未完成 Docker 构建验证。
+可以同时选择图像生成、编辑或视觉理解 Profile。每次 build/start 使用相同 POSTER_BUILD_TARGET，或在本地 .env 中配置。OCR 运行于 Poster 应用进程内的 CPU，并非独立 RPC 服务；默认镜像仍可无 OCR 启动。PaddleX 缓存 `ocr-cache` 与业务卷分离；缓存目录以应用 UID 10001 初始化，不要删除业务卷。默认及 OCR 两种 CPU 镜像已通过 [实际容器冒烟测试](https://github.com/avaargsh/poster-agent/actions/runs/46317538119)；该记录不证明真实 OCR 模型下载、权重缓存复用、精度或实际负载下 CPU 内存需求。
 
 
 ### 容器验证 CI
