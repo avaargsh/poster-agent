@@ -51,6 +51,7 @@ def test_preflight_rejects_mismatched_snapshot(monkeypatch):
     with pytest.raises(PinnedVisionError, match="does not match"):
         check_pin(MODEL, REV, run=run)
 
+
 def test_trusted_manifest_requires_matching_verified_receipt(monkeypatch):
     digest = "c" * 64
     calls = []
