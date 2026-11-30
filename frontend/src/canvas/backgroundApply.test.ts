@@ -43,13 +43,20 @@ test('explicit application binds the operation and digest and returns the next u
 });
 
 test('no request is dispatched without confirmation, an executed candidate and valid scope', async () => {
-    const never: RepairTransport = async () => { assert.fail('unexpected request'); };
+    let calls = 0;
+    const never: RepairTransport = async () => {
+        calls++;
+        throw new Error('unexpected request');
+    };
     await assert.rejects(applyBackgroundCandidate(receipt, false, token, never));
     for (const patch of [
         { status: 'UNKNOWN' }, { candidate_sha256: null }, { candidate_sha256: 'bad' },
         { operation_id: 'bad' }, { document_id: '../other' }, { revision: 0 },
     ]) await assert.rejects(applyBackgroundCandidate({ ...receipt, ...patch }, true, token, never));
     await assert.rejects(applyBackgroundCandidate(receipt, true, '', never));
+    await assert.rejects(applyBackgroundCandidate(receipt, true, 'token\r\nextra', never));
+    await assert.rejects(applyBackgroundCandidate({ ...receipt, revision: Number.MAX_SAFE_INTEGER }, true, token, never));
+    assert.equal(calls, 0, 'invalid input must not reach the transport');
 });
 
 test('rejects mismatched or authority-inflating application receipts', async () => {
