@@ -50,3 +50,53 @@ def test_preflight_rejects_mismatched_snapshot(monkeypatch):
 
     with pytest.raises(PinnedVisionError, match="does not match"):
         check_pin(MODEL, REV, run=run)
+
+
+def test_trusted_manifest_requires_matching_verified_receipt(monkeypatch):
+    digest = "c" * 64
+    calls = []
+    monkeypatch.setattr("scripts.pinned_vision.check_cache", lambda **kwargs: None)
+
+    def run(args):
+        calls.append(args)
+        return json.dumps(
+            {
+                "status": "SNAPSHOT_STRUCTURE_OK",
+                "model": MODEL,
+                "revision": REV,
+                "manifest_sha256": digest,
+                "content_integrity_verified": True,
+            }
+        )
+
+    report = check_pin(MODEL, REV, expected_manifest_sha256=digest, run=run)
+    assert calls[0][-2:] == ["--expected-manifest-sha256", digest]
+    assert report["content_integrity_verified"] is True
+    assert report["manifest_sha256"] == digest
+
+
+@pytest.mark.parametrize("verified,actual", [(False, "c" * 64), (True, "d" * 64), (1, "c" * 64)])
+def test_trusted_manifest_rejects_unverified_or_wrong_receipt(monkeypatch, verified, actual):
+    monkeypatch.setattr("scripts.pinned_vision.check_cache", lambda **kwargs: None)
+
+    def run(args):
+        return json.dumps(
+            {
+                "status": "SNAPSHOT_STRUCTURE_OK",
+                "model": MODEL,
+                "revision": REV,
+                "manifest_sha256": actual,
+                "content_integrity_verified": verified,
+            }
+        )
+
+    with pytest.raises(PinnedVisionError, match="manifest"):
+        check_pin(MODEL, REV, expected_manifest_sha256="c" * 64, run=run)
+
+
+def test_invalid_manifest_digest_rejected_before_docker():
+    def unexpected(args):
+        pytest.fail("Docker called with malformed manifest digest")
+
+    with pytest.raises(PinnedVisionError, match="manifest"):
+        check_pin(MODEL, REV, expected_manifest_sha256="", run=unexpected)

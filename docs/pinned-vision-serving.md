@@ -35,3 +35,15 @@ The free-memory value is an example only. Run each command only after the preced
 ```bash
 uv run --locked python -m pytest -q tests/test_pinned_vision.py
 ```
+
+## Optional trusted content check
+
+Export the independently retained aggregate digest from the manifest inspection of the exact model and revision:
+
+```bash
+export POSTER_VISION_MANIFEST_SHA256="$TRUSTED_MANIFEST_SHA256"
+python3 -m scripts.posterctl doctor --profile vision
+python3 -m scripts.posterctl start --profile vision
+```
+
+When set, the read-only pinned vision preflight hashes the snapshot and requires both a matching digest and an explicitly verified receipt before proceeding. A configured digest without a revision, a malformed digest, a missing file or an unverified/mismatched receipt blocks the operation. Unset the digest to intentionally use structural-only checking; an empty value is not a valid digest. The same shell configuration is forwarded through model_switch, which performs doctor before stopping and start preflight after memory observation. Hashing may therefore read the full weights more than once. Use a trusted, quiesced cache, do not regenerate a trusted baseline to bypass mismatch, and rebuild the local application image to include the manifest-capable inspector before using this option. This is local baseline consistency, not remote authenticity or runtime attestation.

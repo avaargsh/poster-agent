@@ -26,32 +26,39 @@ def validate_pin(model: str, revision: str) -> tuple[str, str]:
     return model, revision
 
 
-def check_pin(model: str, revision: str, *, run=docker) -> dict:
+def check_pin(
+    model: str, revision: str, *, expected_manifest_sha256: str | None = None, run=docker
+) -> dict:
     model, revision = validate_pin(model, revision)
+    if expected_manifest_sha256 is not None and not re.fullmatch(
+        r"[0-9a-f]{64}", expected_manifest_sha256
+    ):
+        raise PinnedVisionError("manifest SHA must be a full lowercase SHA256 digest")
     check_cache(run=run)
-    raw = run(
-        [
-            "docker",
-            "run",
-            "--rm",
-            "--pull=never",
-            "--network=none",
-            "--read-only",
-            "--cap-drop=ALL",
-            "--security-opt=no-new-privileges",
-            "--user=0:0",
-            "--entrypoint",
-            "python",
-            "--mount",
-            f"type=volume,source={VOLUME},target=/cache,readonly,volume-nocopy",
-            "poster-agent-poster",
-            "-m",
-            "scripts.model_snapshot",
-            "/cache",
-            model,
-            revision,
-        ]
-    )
+    args = [
+        "docker",
+        "run",
+        "--rm",
+        "--pull=never",
+        "--network=none",
+        "--read-only",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--user=0:0",
+        "--entrypoint",
+        "python",
+        "--mount",
+        f"type=volume,source={VOLUME},target=/cache,readonly,volume-nocopy",
+        "poster-agent-poster",
+        "-m",
+        "scripts.model_snapshot",
+        "/cache",
+        model,
+        revision,
+    ]
+    if expected_manifest_sha256 is not None:
+        args.extend(["--expected-manifest-sha256", expected_manifest_sha256])
+    raw = run(args)
     try:
         result = json.loads(raw)
         if (
@@ -62,11 +69,18 @@ def check_pin(model: str, revision: str, *, run=docker) -> dict:
             raise PinnedVisionError("snapshot receipt does not match requested pin")
     except (KeyError, TypeError, json.JSONDecodeError) as exc:
         raise PinnedVisionError("invalid snapshot receipt") from exc
+    if expected_manifest_sha256 is not None and (
+        result.get("content_integrity_verified") is not True
+        or result.get("manifest_sha256") != expected_manifest_sha256
+    ):
+        raise PinnedVisionError("snapshot manifest receipt is not verified")
     return {
         "status": "PINNED_VISION_PREFLIGHT_OK",
         "model": model,
         "revision": revision,
         "snapshot_structure_verified": True,
+        "content_integrity_verified": expected_manifest_sha256 is not None,
+        "manifest_sha256": expected_manifest_sha256,
         "model_load_verified": False,
         "network_isolation_verified": False,
     }
@@ -81,6 +95,7 @@ def main() -> int:
                 check_pin(
                     os.getenv("VISION_MODEL") or DEFAULT_MODEL,
                     os.getenv("POSTER_VISION_REVISION", ""),
+                    expected_manifest_sha256=os.getenv("POSTER_VISION_MANIFEST_SHA256"),
                 )
             )
         )
