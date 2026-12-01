@@ -74,6 +74,7 @@ def background_recovery(page, origin, document_id, revision, screenshots):
     downloads = []
     application_calls = []
     application_gets = []
+    application_denials = []
 
     def respond(route):
         req = route.request
@@ -125,12 +126,19 @@ def background_recovery(page, origin, document_id, revision, screenshots):
             assert path.endswith(f"/{receipt['operation_id']}/apply")
             application_calls.append(req.method)
             if req.method == "POST":
-                assert application_calls == ["POST"]
+                assert application_calls in (["POST"], ["POST", "POST"])
                 assert req.post_data_json == {
                     "candidate_sha256": sha(candidate),
                     "confirm": True,
                 }
-                route.abort("failed")
+                if not application_denials:
+                    application_denials.append(path)
+                    route.fulfill(
+                        status=403,
+                        json={"error": {"code": "MASK_APPLY_DISABLED"}},
+                    )
+                else:
+                    route.abort("failed")
             else:
                 assert req.method == "GET"
                 assert parse_qs(urlparse(req.url).query) == {
@@ -232,11 +240,18 @@ def background_recovery(page, origin, document_id, revision, screenshots):
         page.once("dialog", lambda dialog: dialog.dismiss())
         apply_button.click()
         assert application_calls == []
+        app_key = f"poster:background-application:v1:{document_id}"
+        page.once("dialog", lambda dialog: dialog.accept())
+        apply_button.click()
+        expect(apply_button).to_be_enabled()
+        assert application_calls == ["POST"]
+        assert page.evaluate("(key) => sessionStorage.getItem(key)", app_key) is None
+        expect(panel.get_by_role("button", name="查询原应用回执")).to_have_count(0)
+
         page.once("dialog", lambda dialog: dialog.accept())
         apply_button.click()
         expect(panel.get_by_role("button", name="查询原应用回执")).to_be_visible()
-        assert application_calls == ["POST"]
-        app_key = f"poster:background-application:v1:{document_id}"
+        assert application_calls == ["POST", "POST"]
         assert page.evaluate("(key) => JSON.parse(sessionStorage.getItem(key))", app_key) == {
             "document_id": document_id,
             "revision": revision,
@@ -269,12 +284,12 @@ def background_recovery(page, origin, document_id, revision, screenshots):
         recover = panel.get_by_role("button", name="查询原应用回执")
         recover.click()
         expect(recover).to_be_enabled()
-        assert application_calls == ["POST", "GET"]
+        assert application_calls == ["POST", "POST", "GET"]
         assert page.evaluate("(key) => sessionStorage.getItem(key)", app_key) is not None
         recover.click()
         expect(panel).to_have_count(0)
         expect(page.locator(".canvas-save-status")).to_contain_text(f"版本 {revision + 2}")
-        assert application_calls == ["POST", "GET", "GET"]
+        assert application_calls == ["POST", "POST", "GET", "GET"]
         assert page.evaluate("(key) => sessionStorage.getItem(key)", app_key) is None
         page.screenshot(
             path=str(screenshots / "background-application-recovery.png"), full_page=True
