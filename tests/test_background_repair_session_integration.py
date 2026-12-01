@@ -167,7 +167,9 @@ def test_verified_background_application_revalidates_existing_session(tmp_path, 
     assert applied.document.revision == 2 and not applied.replayed
     assert repo.approval_target(doc_id)["approved"] is False
     with pytest.raises(ApprovalRequiredError):
-        repo.verify_background_application_transition(doc_id, 1, operation, digest, reviewer=reviewer)
+        repo.verify_background_application_transition(
+            doc_id, 1, operation, digest, reviewer=reviewer
+        )
     _approve(repo, applied.document, reviewer, "approval-background-result")
     after = _visual_run(repo, applied.document, reviewer, "vlm_" + "2" * 32, "minor")
     payload = AppendRepairRun(expected_version=1, run=after)
@@ -192,7 +194,9 @@ def test_verified_background_application_revalidates_existing_session(tmp_path, 
     assert comparison["background_transition"]["operation_id"] == operation
     assert report["version"] == 2 and report["remaining_rounds"] == 1
     assert report["next_action"] == "REVIEW_NEXT_PROPOSAL"
-    assert not any(report[key] for key in ("quality_verified", "repair_authorized", "release_ready"))
+    assert not any(
+        report[key] for key in ("quality_verified", "repair_authorized", "release_ready")
+    )
 
     reopened = DesignRepository(repo.db_path, repo.asset_dir)
     recovered = RepairSessionStore(reopened, doc_id, reviewer.principal_id, reviewer.policy_digest)
