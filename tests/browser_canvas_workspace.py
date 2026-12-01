@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import sys
 import tempfile
 from contextlib import contextmanager
@@ -717,11 +718,12 @@ def run(origin: str, screenshots: Path):
 
 
 if __name__ == "__main__":
-    output = (
-        Path(sys.argv[2])
-        if len(sys.argv) > 2
-        else Path(tempfile.mkdtemp(prefix="poster-canvas-shots-"))
-    )
+    if len(sys.argv) > 2:
+        output = Path(sys.argv[2])
+    elif screenshot_dir := os.environ.get("POSTER_CANVAS_SCREENSHOT_DIR"):
+        output = Path(screenshot_dir)
+    else:
+        output = Path(tempfile.mkdtemp(prefix="poster-canvas-shots-"))
     if len(sys.argv) > 1:
         run(sys.argv[1].rstrip("/"), output)
     else:
