@@ -1370,8 +1370,12 @@ def get_background_application(
                 403, "VLM_REVIEWER_REQUIRED", "named background application reviewer required"
             )
         reviewer_for_request(request, "export")
-        result = _manager(request).repository().read_background_application(
-            document_id, revision, operation_id, candidate_sha256, reviewer=reviewer
+        result = (
+            _manager(request)
+            .repository()
+            .read_background_application(
+                document_id, revision, operation_id, candidate_sha256, reviewer=reviewer
+            )
         )
         return _session_response(result)
     except ReviewerAccessError as exc:
