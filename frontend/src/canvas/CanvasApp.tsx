@@ -375,8 +375,26 @@ export function CanvasApp() {
                 };
                 // Persist before sending the mutation, including across a page reload.
                 retainPendingApplication(sessionStorage, identity);
-                const applied = await applyBackgroundCandidate(candidate, true, token, request);
-                minimum = applied.design.revision;
+                try {
+                    const applied = await applyBackgroundCandidate(candidate, true, token, request);
+                    minimum = applied.design.revision;
+                } catch (error) {
+                    // These explicit server denials precede repository invocation.
+                    // Only clear the identity newly retained by this call. Never
+                    // clear a previous uncertain attempt or a failed GET recovery.
+                    if (error instanceof CanvasError && [
+                        'MASK_APPLY_DISABLED',
+                        'DESIGN_REVIEWER_FORBIDDEN',
+                        'DESIGN_REVIEWER_UNAUTHENTICATED',
+                        'VLM_REVIEWER_REQUIRED',
+                        'DESIGN_REVIEWER_CONFIG_INVALID',
+                    ].includes(error.code)) {
+                        clearPendingApplication(sessionStorage, identity);
+                        setNotice(describe(error));
+                        return false;
+                    }
+                    throw error;
+                }
             } else {
                 const pending = readPendingApplication(sessionStorage, snapshot.document_id);
                 if (!pending) throw new Error('没有待核对的应用操作。');
