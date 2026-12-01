@@ -288,6 +288,7 @@ def test_read_application_receipt_rejects_wrong_identity_and_corrupt_journal(sce
     assert repo.get(doc.document_id).revision == 2
     assert calls == [operation]
 
+
 @pytest.mark.parametrize(
     "statement,params",
     [
@@ -310,4 +311,3 @@ def test_apply_replay_rejects_corrupted_committed_receipt(scene, statement, para
         )
     assert repo.get(doc.document_id) == applied.document
     assert calls == [operation]
-
