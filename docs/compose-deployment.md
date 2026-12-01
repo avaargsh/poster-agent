@@ -13,6 +13,8 @@ curl -fsS http://127.0.0.1:8000/health
 
 打开 http://127.0.0.1:8000，选择本地背景。无需 GPU 或云端 Key。远程服务器仅建议通过 SSH 本地端口转发访问（例如 ssh -L 8000:127.0.0.1:8000 user@server）。
 
+两个应用镜像（`default` / `ocr`）均内置 CairoSVG 2.9.1、系统 Cairo 动态库与 Fontconfig，并沿用 Noto CJK 字体，用于批准版 PNG 导出和画布背景修复的确定性栅格化。CairoSVG 在镜像构建中显式固定版本，其传递依赖及系统软件包尚未完全锁定；宿主机 `uv sync` 的可选栅格化依赖策略不变。默认镜像仍不包含 PaddleOCR/PaddlePaddle，不会启动或下载模型权重。容器冒烟测试会实际渲染 DesignDocument 并校验尺寸与栅格化版本。
+
 ## NVIDIA GPU 模型服务
 
 安装匹配驱动和 NVIDIA Container Toolkit，运行 nvidia-smi 核对可用设备；先选择一个有足够显存的 GPU，默认配置不代表显存已验证。版本固定为 v0.32.0，可按官方 recipe 显式覆盖镜像及模型；不要混装不兼容的 vLLM / Omni 版本。
