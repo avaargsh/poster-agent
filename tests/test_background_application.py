@@ -11,6 +11,7 @@ from app.designs import background_preview
 from app.designs.approvals import ApprovalRequest
 from app.designs.commands import CommandBatch, Undo
 from app.designs.errors import (
+    ApprovalRequiredError,
     IdempotencyConflictError,
     InvalidCommandError,
     NotFoundError,
@@ -287,3 +288,63 @@ def test_read_application_receipt_rejects_wrong_identity_and_corrupt_journal(sce
         repo.read_background_application(*args, reviewer=reviewer)
     assert repo.get(doc.document_id).revision == 2
     assert calls == [operation]
+
+
+def _approve_applied(repo, document_id, reviewer):
+    target = repo.approval_target(document_id)
+    repo.approve(
+        document_id,
+        ApprovalRequest(
+            approval_id="approval-background-revalidation",
+            expected_revision=target["revision"],
+            spec_digest=target["spec_digest"],
+            asset_manifest_digest=target["asset_manifest_digest"],
+        ),
+        reviewer=reviewer,
+    )
+
+
+def test_verify_transition_requires_new_approval_and_same_owner(scene):
+    repo, doc, reviewer, operation, digest, calls = scene
+    args = (doc.document_id, doc.revision, operation, digest)
+    _apply(repo, doc, reviewer, operation, digest)
+    with pytest.raises(ApprovalRequiredError):
+        repo.verify_background_application_transition(*args, reviewer=reviewer)
+    _approve_applied(repo, doc.document_id, reviewer)
+    with pytest.raises(NotFoundError):
+        repo.verify_background_application_transition(
+            *args, reviewer=ReviewerContext("another", reviewer.policy_digest)
+        )
+    proof = repo.verify_background_application_transition(*args, reviewer=reviewer)
+    assert proof["operation_id"] == operation
+    assert proof["source_revision"] == 1
+    assert proof["applied_revision"] == 2
+    assert proof["source_approval_id"] == "approval-background-fixture"
+    assert proof["result_approval_id"] == "approval-background-revalidation"
+    assert proof["quality_verified"] is False
+    assert proof["release_ready"] is False
+    assert repo.get(doc.document_id).revision == 2
+    assert calls == [operation, operation]
+
+
+@pytest.mark.parametrize("revision", [1, 2])
+def test_verify_transition_rejects_rotated_historical_approval(scene, revision):
+    repo, doc, reviewer, operation, digest, _ = scene
+    _apply(repo, doc, reviewer, operation, digest)
+    _approve_applied(repo, doc.document_id, reviewer)
+    with repo._write_transaction() as db:
+        db.execute(
+            """
+            UPDATE design_approval_attributions SET policy_digest = ?
+            WHERE document_id = ? AND approval_id IN (
+                SELECT approval_id FROM design_approvals
+                WHERE document_id = ? AND revision = ?
+            )
+            """,
+            ("f" * 64, doc.document_id, doc.document_id, revision),
+        )
+    with pytest.raises(ApprovalRequiredError):
+        repo.verify_background_application_transition(
+            doc.document_id, doc.revision, operation, digest, reviewer=reviewer
+        )
+    assert repo.get(doc.document_id).revision == 2
