@@ -13,7 +13,7 @@ from app.designs import background_candidates
 from app.designs.approvals import ApprovalRequest
 from app.designs.background_candidates import BackgroundCandidateRequest, submit_candidate
 from app.designs.background_mask import plan_background_mask
-from app.designs.errors import ApprovalRequiredError, StorageError
+from app.designs.errors import ApprovalRequiredError, AssetInvalidError, NotFoundError, StorageError
 from app.designs.rasterization import rasterize_svg
 from app.designs.repair_progress import RepairRunRef
 from app.designs.repair_sessions import AppendRepairRun, CreateRepairSession, RepairSessionStore
@@ -188,6 +188,60 @@ def test_verified_background_application_revalidates_existing_session(tmp_path, 
             "UPDATE design_background_candidates SET mask_sha256 = ? WHERE operation_id = ?",
             (request.mask_sha256, operation),
         )
+    # A different reviewer or policy cannot extend the session.
+    for principal, policy in (
+        ("another-reviewer", reviewer.policy_digest),
+        (reviewer.principal_id, "f" * 64),
+    ):
+        other = RepairSessionStore(repo, doc_id, principal, policy)
+        with pytest.raises(NotFoundError):
+            other.append(session_id, payload)
+        assert store.get(session_id)["version"] == 1
+
+    # Corrupt each historical binding independently and restore the fixture
+    # only after verifying that no observation or round was consumed.
+    with repo._write_transaction() as db:
+        candidate_bytes = db.execute(
+            "SELECT candidate_png FROM design_background_candidates WHERE operation_id = ?",
+            (operation,),
+        ).fetchone()[0]
+    for statement, identity, damaged, restored in (
+        ("UPDATE commands SET actor = ? WHERE command_id = ?", applied.command_id, "agent", "user"),
+        (
+            "UPDATE revisions SET parent_revision = ? WHERE command_id = ?",
+            applied.command_id,
+            None,
+            1,
+        ),
+        (
+            "UPDATE design_background_candidates SET candidate_png = ? WHERE operation_id = ?",
+            operation,
+            b"corrupt",
+            candidate_bytes,
+        ),
+    ):
+        with repo._write_transaction() as db:
+            db.execute(statement, (damaged, identity))
+        with pytest.raises(StorageError):
+            store.append(session_id, payload)
+        assert store.get(session_id)["version"] == 1
+        assert store.get(session_id)["remaining_rounds"] == 2
+        with repo._write_transaction() as db:
+            db.execute(statement, (restored, identity))
+
+    # A missing or changed indexed asset is not a comparable repair.
+    for ref in applied.document.asset_refs:
+        asset_path = repo._asset_path(ref.sha256)
+        asset_bytes = asset_path.read_bytes()
+        asset_path.write_bytes(b"corrupt")
+        try:
+            with pytest.raises(AssetInvalidError):
+                store.append(session_id, payload)
+            assert store.get(session_id)["version"] == 1
+            assert store.get(session_id)["remaining_rounds"] == 2
+        finally:
+            asset_path.write_bytes(asset_bytes)
+
     report = store.append(session_id, payload)
     comparison = report["comparisons"][0]
     assert comparison["trend"] == "IMPROVED"
