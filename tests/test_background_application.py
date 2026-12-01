@@ -19,6 +19,7 @@ from app.designs.errors import (
     StorageError,
 )
 from app.designs.models import AssetRef, DesignDocument, ImageNode
+from app.designs.rasterization import RasterArtifact
 from app.designs.repository import DesignRepository
 from app.designs.reviewer_auth import ReviewerContext
 
@@ -101,8 +102,9 @@ def scene(tmp_path, monkeypatch):
         payload = source.model_dump()
         payload["nodes"] = [node.model_dump()] + [n.model_dump() for n in source.nodes]
         payload["asset_refs"] = [r.model_dump() for r in source.asset_refs] + [ref.model_dump()]
+        raster = RasterArtifact(candidate, "f" * 64, digest, "fixture/1", 1024, 1024)
         return background_preview.BackgroundPreview(
-            DesignDocument.model_validate(payload), ref, candidate, None
+            DesignDocument.model_validate(payload), ref, candidate, raster
         )
 
     monkeypatch.setattr(background_preview, "prepare_background_preview", verified)
@@ -321,6 +323,9 @@ def test_verify_transition_requires_new_approval_and_same_owner(scene):
     assert proof["applied_revision"] == 2
     assert proof["source_approval_id"] == "approval-background-fixture"
     assert proof["result_approval_id"] == "approval-background-revalidation"
+    assert proof["source_png_sha256"] == "d" * 64
+    assert proof["result_png_sha256"] == digest
+    assert proof["rasterizer"] == "fixture/1"
     assert proof["quality_verified"] is False
     assert proof["release_ready"] is False
     assert repo.get(doc.document_id).revision == 2
