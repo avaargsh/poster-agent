@@ -64,6 +64,29 @@ jobs:
         run: |
           docker compose up -d --force-recreate --wait --wait-timeout 180 poster
           docker compose exec -T poster python -c "from pathlib import Path; assert Path('/app/data/.container-smoke').read_text() == 'ok'; assert Path('/home/poster/.paddlex/.container-smoke').read_text() == 'ok'"
+      - name: Verify real approved-raster runtime inside the selected image
+        run: |
+          docker compose exec -T poster python - <<'PY'
+          from decimal import Decimal
+          from io import BytesIO
+
+          import cairosvg
+          from PIL import Image
+          from app.designs.models import DesignDocument
+          from app.designs.rasterization import rasterize_svg
+          from app.designs.rendering import render_svg
+          from app.designs.templates import create_template
+
+          assert cairosvg.__version__ == "2.9.1"
+          product = BytesIO()
+          Image.new("RGB", (16, 16), "red").save(product, format="PNG")
+          document = create_template(title="Demo", price=Decimal("12"), product_asset_id="product")
+          assert isinstance(document, DesignDocument)
+          raster = rasterize_svg(render_svg(document, assets={"product": product.getvalue()}))
+          assert raster.rasterizer == "cairosvg/2.9.1"
+          assert (raster.width, raster.height) == (1024, 1024)
+          print("Container raster acceptance:", raster.rasterizer, raster.png_sha256)
+          PY
       - name: Verify lightweight runtime does not contain OCR
         if: ${{ matrix.target == 'default' }}
         run: docker compose exec -T poster python -c "import importlib.util; assert importlib.util.find_spec('paddle') is None; assert importlib.util.find_spec('paddleocr') is None"
