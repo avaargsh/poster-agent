@@ -396,7 +396,9 @@ def repair_session_evidence(page, origin, document_id, revision, screenshots):
         read.click()
         expect(panel.get_by_role("heading", name="复验观察趋势")).to_be_visible()
         expect(panel.get_by_text("观察结果改善", exact=False)).to_be_visible()
-        expect(panel.get_by_text("仅比较模型报告的发现数量，不代表质量通过或允许发布。")).to_be_visible()
+        expect(
+            panel.get_by_text("仅比较模型报告的发现数量，不代表质量通过或允许发布。")
+        ).to_be_visible()
         evidence = panel.get_by_text("已记录的背景变更证据", exact=True)
         evidence.click()
         expect(panel.get_by_text(proof["operation_id"], exact=False)).to_be_visible()
