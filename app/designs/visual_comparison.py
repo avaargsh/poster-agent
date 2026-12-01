@@ -1,6 +1,7 @@
 """Compare local VLM observation counts without inferring actual quality."""
 
 from collections import Counter
+from dataclasses import asdict, dataclass
 
 _SEVERITIES = ("info", "minor", "major")
 _SOURCE_FIELDS = (
@@ -11,7 +12,42 @@ _SOURCE_FIELDS = (
 )
 
 
-def compare_visual_runs(before: dict, after: dict, *, same_assets: bool) -> dict:
+@dataclass(frozen=True)
+class BackgroundTransitionEvidence:
+    """Internal comparison evidence; only construct from repository verification."""
+
+    document_id: str
+    source_revision: int
+    applied_revision: int
+    operation_id: str
+    source_approval_id: str
+    result_approval_id: str
+    source_png_sha256: str
+    result_png_sha256: str
+    rasterizer: str
+
+    def matches(self, before: dict, after: dict) -> bool:
+        return (
+            self.source_revision + 1 == self.applied_revision
+            and before["document_id"] == after["document_id"] == self.document_id
+            and before["revision"] == self.source_revision
+            and after["revision"] == self.applied_revision
+            and before.get("approval_id") == self.source_approval_id
+            and after.get("approval_id") == self.result_approval_id
+            and self.source_approval_id != self.result_approval_id
+            and before["png_sha256"] == self.source_png_sha256
+            and after["png_sha256"] == self.result_png_sha256
+            and before["rasterizer"] == after["rasterizer"] == self.rasterizer
+        )
+
+
+def compare_visual_runs(
+    before: dict,
+    after: dict,
+    *,
+    same_assets: bool,
+    background_transition: BackgroundTransitionEvidence | None = None,
+) -> dict:
     """Consume validated journal results; never call a model or mutate a design.
 
     Cumulative severity counts avoid treating a major-to-minor downgrade as a
@@ -42,7 +78,12 @@ def compare_visual_runs(before: dict, after: dict, *, same_assets: bool) -> dict
     if any(before[key] != after[key] for key in _SOURCE_FIELDS):
         result["reason"] = "SOURCE_CONTEXT_CHANGED"
         return result
-    if not same_assets:
+    if background_transition is not None:
+        if not background_transition.matches(before, after):
+            result["reason"] = "BACKGROUND_TRANSITION_MISMATCH"
+            return result
+        result["background_transition"] = asdict(background_transition)
+    elif not same_assets:
         result["reason"] = "ASSETS_CHANGED"
         return result
     if before["png_sha256"] == after["png_sha256"]:
