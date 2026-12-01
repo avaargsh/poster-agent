@@ -252,12 +252,15 @@ def test_read_application_receipt_is_read_only_and_survives_newer_head(scene):
     reopened.execute(
         doc.document_id,
         CommandBatch(
-            command_id="advance-after-application", expected_revision=2,
-            actor="user", operations=[Undo()],
+            command_id="advance-after-application",
+            expected_revision=2,
+            actor="user",
+            operations=[Undo()],
         ),
     )
     assert reopened.read_background_application(*args, reviewer=reviewer) == {
-        **receipt, "current_revision": 3,
+        **receipt,
+        "current_revision": 3,
     }
     assert reopened.get(doc.document_id).revision == 3
     assert calls == [operation]
