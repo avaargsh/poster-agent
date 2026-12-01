@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { applyBackgroundCandidate } from './backgroundApply';
+import { applyBackgroundCandidate, readBackgroundApplication } from './backgroundApply';
 import type { BackgroundReceipt } from './backgroundRepair';
 import type { RepairTransport } from './repairRequests';
 
@@ -80,4 +80,64 @@ test('explicit same-operation replay is accepted but lost acknowledgement is not
     const replay: RepairTransport = async (_path, _init, read) =>
         read(new Response(JSON.stringify({ ...envelope, replayed: true }), { status: 200 }));
     assert.equal((await applyBackgroundCandidate(receipt, true, token, replay)).replayed, true);
+});
+
+
+const identity = {
+    document_id: receipt.document_id, revision: receipt.revision,
+    operation_id: receipt.operation_id, candidate_sha256: 'e'.repeat(64),
+};
+const committed = {
+    document_id: identity.document_id, source_revision: 2,
+    operation_id: identity.operation_id, candidate_sha256: identity.candidate_sha256,
+    command_id: 'apply_' + identity.operation_id, applied_revision: 3,
+    current_revision: 5, quality_verified: false, release_ready: false,
+};
+
+test('lost application acknowledgement can be recovered with GET only, without loading a historical head', async () => {
+    const calls: string[] = [];
+    const transport: RepairTransport = async (path, init, read) => {
+        calls.push(String(init.method));
+        assert.equal(path, '/api/designs/doc_demo/revisions/2/background-candidates/' +
+            identity.operation_id + '/apply?candidate_sha256=' + identity.candidate_sha256);
+        assert.equal(init.body, undefined);
+        assert.equal(new Headers(init.headers).get('Authorization'), 'Bearer ' + token);
+        assert.equal(init.cache, 'no-store');
+        assert.equal(init.redirect, 'error');
+        return read(new Response(JSON.stringify(committed), { status: 200 }));
+    };
+    const result = await readBackgroundApplication(identity, token, transport);
+    assert.deepEqual(result, { appliedRevision: 3, currentRevision: 5, commandId: committed.command_id });
+    assert.deepEqual(calls, ['GET']);
+});
+
+test('recovery rejects unrelated, stale, malformed or authority-inflating receipts', async () => {
+    for (const patch of [
+        { document_id: 'other' }, { source_revision: 1 }, { operation_id: 'mask_' + 'f'.repeat(32) },
+        { candidate_sha256: 'f'.repeat(64) }, { command_id: 'wrong' }, { applied_revision: 4 },
+        { current_revision: 2 }, { current_revision: 3.5 }, { current_revision: Number.MAX_SAFE_INTEGER + 1 },
+        { quality_verified: true }, { release_ready: true }, { release_ready: undefined },
+    ]) {
+        const transport: RepairTransport = async (_path, _init, read) =>
+            read(new Response(JSON.stringify({ ...committed, ...patch }), { status: 200 }));
+        await assert.rejects(readBackgroundApplication(identity, token, transport));
+    }
+});
+
+test('recovery never dispatches invalid inputs or automatically retries a missing receipt', async () => {
+    let calls = 0;
+    const missing: RepairTransport = async (_path, init) => {
+        calls++;
+        assert.equal(init.method, 'GET');
+        throw new Error('NOT_FOUND');
+    };
+    for (const patch of [
+        { document_id: '../other' }, { revision: 0 }, { revision: Number.MAX_SAFE_INTEGER },
+        { operation_id: 'bad' }, { candidate_sha256: 'bad' },
+    ]) await assert.rejects(readBackgroundApplication({ ...identity, ...patch }, token, missing));
+    await assert.rejects(readBackgroundApplication(identity, '', missing));
+    await assert.rejects(readBackgroundApplication(identity, 'token\r\nextra', missing));
+    assert.equal(calls, 0);
+    await assert.rejects(readBackgroundApplication(identity, token, missing), /NOT_FOUND/);
+    assert.equal(calls, 1);
 });
