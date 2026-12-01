@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-import runpy
+import os
 import shutil
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
+from dotenv import dotenv_values
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -18,14 +21,29 @@ DEMO_LINE = "已生成 data/examples/sample_product.png, sample_logo.png, sample
 DEMO_FILES = ("sample_product.png", "sample_logo.png", "sample_preview.png")
 
 
-def test_generate_demo_writes_documented_examples(tmp_path, monkeypatch, capsys):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("POSTER_FONT_PATH", raising=False)
-    shutil.copy(ROOT / ".env.example", tmp_path / ".env")
+def test_generate_demo_writes_documented_examples(tmp_path):
+    example = ROOT / ".env.example"
+    shutil.copy(example, tmp_path / ".env")
 
-    runpy.run_module("scripts.generate_demo", run_name="__main__")
+    # Match a clean first launch without mutating pytest's process environment.
+    # Shell overrides must not silently replace the documented sample settings.
+    env = os.environ.copy()
+    for key in dotenv_values(example, interpolate=False):
+        env.pop(key, None)
+    env["PYTHONPATH"] = str(ROOT)
+    env["PYTHONIOENCODING"] = "utf-8"
+    completed = subprocess.run(
+        [sys.executable, "-m", "scripts.generate_demo"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=60,
+        check=False,
+    )
 
-    assert capsys.readouterr().out == DEMO_LINE
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout == DEMO_LINE
     for name in DEMO_FILES:
         with Image.open(tmp_path / "data" / "examples" / name) as image:
             image.load()
