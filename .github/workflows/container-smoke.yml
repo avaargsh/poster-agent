@@ -109,6 +109,91 @@ jobs:
           curl --fail --silent --show-error http://127.0.0.1:8000/health
           unset POSTER_DESIGN_OCR_MODEL_CONFIG_JSON POSTER_DESIGN_OCR_RUNS_ENABLED
           docker compose up -d --force-recreate --wait --wait-timeout 180 poster
+      - name: Verify named approval and protected PNG/mask HTTP contract in Compose
+        timeout-minutes: 5
+        run: |
+          export SMOKE_APPROVER="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+          export SMOKE_EXPORTER="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+          export POSTER_DESIGN_REVIEWERS_JSON="$(python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+
+          print(json.dumps({
+              "smoke-approver": {
+                  "token_sha256": hashlib.sha256(os.environ["SMOKE_APPROVER"].encode()).hexdigest(),
+                  "scopes": ["approve"],
+              },
+              "smoke-exporter": {
+                  "token_sha256": hashlib.sha256(os.environ["SMOKE_EXPORTER"].encode()).hexdigest(),
+                  "scopes": ["export"],
+              },
+          }))
+          PY
+          )"
+          docker compose up -d --force-recreate --wait --wait-timeout 180 poster
+          docker compose exec -T -e SMOKE_APPROVER -e SMOKE_EXPORTER poster python - <<'PY'
+          import hashlib
+          import os
+          from io import BytesIO
+          from uuid import uuid4
+
+          import httpx
+          from PIL import Image
+
+          def sha(blob):
+              return hashlib.sha256(blob).hexdigest()
+
+          approve = {"Authorization": "Bearer " + os.environ["SMOKE_APPROVER"]}
+          export = {"Authorization": "Bearer " + os.environ["SMOKE_EXPORTER"]}
+          product = BytesIO()
+          Image.new("RGB", (16, 16), "red").save(product, format="PNG")
+          with httpx.Client(base_url="http://127.0.0.1:8000", trust_env=False, timeout=20) as client:
+              created = client.post(
+                  "/api/designs",
+                  data={"title": "容器验收", "price": "12.00", "cta": "立即购买"},
+                  files={"product": ("product.png", product.getvalue(), "image/png")},
+              )
+              assert created.status_code == 201, created.status_code
+              doc = created.json()["document"]
+              api = "/api/designs/" + doc["document_id"]
+              revision = doc["revision"]
+              path = api + f"/revisions/{revision}"
+              assert client.get(path + "/approved.png", headers=export).status_code == 409
+              target = client.get(api + "/approval-target").raise_for_status().json()
+              decision = {
+                  "approval_id": uuid4().hex,
+                  "expected_revision": revision,
+                  "spec_digest": target["spec_digest"],
+                  "asset_manifest_digest": target["asset_manifest_digest"],
+              }
+              assert client.post(api + "/approvals", json=decision, headers=export).status_code == 403
+              assert client.post(api + "/approvals", json=decision, headers=approve).status_code == 201
+              assert client.get(path + "/approved.png").status_code == 401
+              assert client.get(path + "/approved.png", headers=approve).status_code == 403
+              png = client.get(path + "/approved.png", headers=export).raise_for_status()
+              svg = client.get(path + "/approved.svg", headers=export).raise_for_status()
+              assert png.headers["X-Design-Rasterizer"] == "cairosvg/2.9.1"
+              assert png.headers["X-Raster-PNG-SHA256"] == sha(png.content)
+              assert png.headers["X-Approved-SVG-SHA256"] == sha(svg.content)
+              assert png.headers["X-Design-OCR-Status"] == "NOT_RUN"
+              assert png.headers["X-Design-Release-Ready"] == "false"
+              with Image.open(BytesIO(png.content)) as image:
+                  assert image.format == "PNG" and image.size == (1024, 1024)
+              mask = client.get(
+                  path + "/background-mask.png",
+                  params={"svg_sha256": sha(svg.content), "png_sha256": sha(png.content)},
+                  headers=export,
+              ).raise_for_status()
+              assert mask.headers["X-Mask-SHA256"] == sha(mask.content)
+              assert mask.headers["X-Design-Release-Ready"] == "false"
+              with Image.open(BytesIO(mask.content)) as image:
+                  assert image.mode == "L" and image.size == (1024, 1024)
+                  assert image.getextrema() == (0, 255)
+              print("PASS: Compose named approval, exact PNG/SVG and protected background mask")
+          PY
+          unset SMOKE_APPROVER SMOKE_EXPORTER POSTER_DESIGN_REVIEWERS_JSON
+          docker compose up -d --force-recreate --wait --wait-timeout 180 poster
       - name: Explicit real OCR inference on synthetic input only
         if: ${{ matrix.target == 'ocr' && github.event_name == 'workflow_dispatch' && inputs.real_ocr }}
         timeout-minutes: 15
