@@ -260,3 +260,60 @@ def test_real_cairosvg_repeated_background_preview():
     with Image.open(BytesIO(second.asset_png)) as background:
         assert background.getpixel((0, 0)) == (130, 86, 51)
         assert background.getpixel((750, 558)) == (11, 31, 58)
+
+
+def test_committed_background_transition_rederives_exact_snapshot_and_bytes(scene):
+    document, assets, receipt, candidate = scene
+    preview = background_preview.prepare_background_preview(document, assets, receipt, candidate)
+    committed = preview.document.model_copy(update={"revision": document.revision + 1})
+    committed_assets = {**assets, preview.asset_ref.asset_id: preview.asset_png}
+    verified = background_preview.verify_committed_background_preview(
+        document, assets, committed, committed_assets, receipt, candidate
+    )
+    assert verified.asset_ref == preview.asset_ref
+    assert verified.raster.png_sha256 == preview.raster.png_sha256
+    assert committed.nodes[1:] == document.nodes
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "revision",
+        "foreground",
+        "page",
+        "asset_reference",
+        "product_bytes",
+        "background_bytes",
+        "extra_asset",
+        "mask",
+        "candidate",
+    ],
+)
+def test_committed_background_transition_rejects_unproven_changes(scene, mutation):
+    document, assets, receipt, candidate = scene
+    preview = background_preview.prepare_background_preview(document, assets, receipt, candidate)
+    committed = preview.document.model_copy(update={"revision": document.revision + 1}, deep=True)
+    committed_assets = {**assets, preview.asset_ref.asset_id: preview.asset_png}
+    receipt = dict(receipt)
+    if mutation == "revision":
+        committed.revision += 1
+    elif mutation == "foreground":
+        committed.nodes[1].visible = not committed.nodes[1].visible
+    elif mutation == "page":
+        committed.page.background = "#ffffff"
+    elif mutation == "asset_reference":
+        committed.asset_refs.append(AssetRef(asset_id="unrelated"))
+    elif mutation == "product_bytes":
+        committed_assets["product"] = _png(Image.new("RGB", (1, 1), "green"))
+    elif mutation == "background_bytes":
+        committed_assets[preview.asset_ref.asset_id] = b"invalid"
+    elif mutation == "extra_asset":
+        committed_assets["unrelated"] = b"unexpected"
+    elif mutation == "mask":
+        receipt["mask_sha256"] = "0" * 64
+    elif mutation == "candidate":
+        candidate = b"tampered"
+    with pytest.raises(MaskError):
+        background_preview.verify_committed_background_preview(
+            document, assets, committed, committed_assets, receipt, candidate
+        )
