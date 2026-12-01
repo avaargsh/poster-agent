@@ -160,10 +160,7 @@ def verify_committed_background_preview(
     committed command identity. This function only proves exact content; it
     cannot authorize mutation or classify an observation as quality verified.
     """
-    if (
-        committed.document_id != source.document_id
-        or committed.revision != source.revision + 1
-    ):
+    if committed.document_id != source.document_id or committed.revision != source.revision + 1:
         raise MaskError("background transition revision mismatch")
 
     preview = prepare_background_preview(source, source_assets, receipt, candidate_png)
@@ -173,10 +170,9 @@ def verify_committed_background_preview(
 
     available = {**source_assets, preview.asset_ref.asset_id: preview.asset_png}
     expected_ids = {ref.asset_id for ref in expected.asset_refs}
-    if (
-        not expected_ids <= available.keys()
-        or committed_assets != {asset_id: available[asset_id] for asset_id in expected_ids}
-    ):
+    if not expected_ids <= available.keys() or committed_assets != {
+        asset_id: available[asset_id] for asset_id in expected_ids
+    }:
         raise MaskError("committed background asset bytes differ from verified preview")
 
     return preview
