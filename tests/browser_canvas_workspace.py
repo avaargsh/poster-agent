@@ -72,6 +72,8 @@ def background_recovery(page, origin, document_id, revision, screenshots):
     receipt = {}
     token = "synthetic-reviewer-token-" + "A" * 48
     downloads = []
+    application_calls = []
+    application_gets = []
 
     def respond(route):
         req = route.request
@@ -119,6 +121,38 @@ def background_recovery(page, origin, document_id, revision, screenshots):
                 release_ready=False,
             )
             route.abort("failed")  # The server journal exists, but the ACK is lost.
+        elif path.endswith("/apply"):
+            assert path.endswith(f"/{receipt['operation_id']}/apply")
+            application_calls.append(req.method)
+            if req.method == "POST":
+                assert application_calls == ["POST"]
+                assert req.post_data_json == {
+                    "candidate_sha256": sha(candidate),
+                    "confirm": True,
+                }
+                route.abort("failed")
+            else:
+                assert req.method == "GET"
+                assert parse_qs(urlparse(req.url).query) == {
+                    "candidate_sha256": [sha(candidate)],
+                }
+                application_gets.append(path)
+                if len(application_gets) == 1:
+                    route.fulfill(status=404, json={"detail": "not yet visible"})
+                else:
+                    route.fulfill(
+                        json={
+                            "document_id": document_id,
+                            "source_revision": revision,
+                            "operation_id": receipt["operation_id"],
+                            "candidate_sha256": sha(candidate),
+                            "command_id": "apply_" + receipt["operation_id"],
+                            "applied_revision": revision + 1,
+                            "current_revision": revision + 2,
+                            "quality_verified": False,
+                            "release_ready": False,
+                        }
+                    )
         elif path.endswith("/candidate.png"):
             assert req.method == "GET"
             assert path.endswith(f"/{receipt['operation_id']}/candidate.png")
@@ -190,7 +224,59 @@ def background_recovery(page, origin, document_id, revision, screenshots):
         panel.get_by_role("button", name="结束本地跟踪").click()
         expect(panel.get_by_label("背景修复操作 ID")).to_have_value("")
         assert page.evaluate("(key) => sessionStorage.getItem(key)", tracking_key) is None
-        panel.get_by_role("button", name="返回属性").click()
+        # Restore the released candidate and exercise the distinct application journal.
+        panel.get_by_label("背景修复操作 ID").fill(operation_id)
+        panel.get_by_role("button", name="查询原修复记录").click()
+        expect(image).to_be_visible()
+        apply_button = panel.get_by_role("button", name="确认应用背景候选")
+        page.once("dialog", lambda dialog: dialog.dismiss())
+        apply_button.click()
+        assert application_calls == []
+        page.once("dialog", lambda dialog: dialog.accept())
+        apply_button.click()
+        expect(panel.get_by_role("button", name="查询原应用回执")).to_be_visible()
+        assert application_calls == ["POST"]
+        app_key = f"poster:background-application:v1:{document_id}"
+        assert page.evaluate("(key) => JSON.parse(sessionStorage.getItem(key))", app_key) == {
+            "document_id": document_id,
+            "revision": revision,
+            "operation_id": operation_id,
+            "candidate_sha256": sha(candidate),
+        }
+
+        # Synthetic application outcome; advance the real disposable backend head
+        # using ordinary commands, not the actual background application endpoint.
+        # Repository/HTTP application behavior is tested separately.
+        for number in range(2):
+            advance = page.request.post(
+                f"{origin}/api/designs/{document_id}/commands",
+                data={
+                    "command_id": str(uuid4()),
+                    "expected_revision": revision + number,
+                    "actor": "user",
+                    "operations": [
+                        {"op": "set_text", "node_id": "title", "text": f"回执测试 {number}"}
+                    ],
+                },
+            )
+            assert advance.ok, advance.text()
+        page.reload(wait_until="networkidle")
+        expect(page.locator(".canvas-save-status")).to_contain_text(f"版本 {revision + 2}")
+        page.get_by_role("button", name="背景局部修复", exact=True).click()
+        expect(credential).to_have_value("")
+        expect(panel.get_by_role("button", name="预览背景 Mask")).to_be_disabled()
+        credential.fill(token)
+        recover = panel.get_by_role("button", name="查询原应用回执")
+        recover.click()
+        expect(recover).to_be_enabled()
+        assert application_calls == ["POST", "GET"]
+        assert page.evaluate("(key) => sessionStorage.getItem(key)", app_key) is not None
+        recover.click()
+        expect(panel).to_have_count(0)
+        expect(page.locator(".canvas-save-status")).to_contain_text(f"版本 {revision + 2}")
+        assert application_calls == ["POST", "GET", "GET"]
+        assert page.evaluate("(key) => sessionStorage.getItem(key)", app_key) is None
+        page.screenshot(path=str(screenshots / "background-application-recovery.png"), full_page=True)
     finally:
         for pattern in patterns:
             page.unroute(pattern, respond)
