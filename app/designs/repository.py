@@ -1817,10 +1817,14 @@ class DesignRepository:
                 if existing is not None:
                     if not hmac.compare_digest(existing["fingerprint"], fingerprint):
                         raise IdempotencyConflictError()
-                    committed = self._load_revision(
-                        connection, document_id, existing["result_revision"]
+                    _, _, committed = self._read_background_application(
+                        connection,
+                        document_id,
+                        expected_revision,
+                        operation_id,
+                        candidate_sha256,
+                        reviewer=reviewer,
                     )
-                    self.read_assets(committed)
                     return CommandResult(document=committed, command_id=command_id, replayed=True)
 
                 source, _, _, _ = self._approved_snapshot(
