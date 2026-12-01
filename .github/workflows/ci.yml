@@ -347,6 +347,33 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends fonts-noto-cjk fontconfig libcairo2
           uv run --no-sync --with 'playwright>=1.55,<2' --with 'CairoSVG>=2.7,<3' python tests/browser_canvas_export.py --require-png
+      - name: Require real background repair raster acceptance
+        if: ${{ hashFiles('tests/test_background_repair_session_integration.py') != '' }}
+        timeout-minutes: 5
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk fontconfig libcairo2
+          REPORT="$(mktemp)"
+          trap 'rm -f "$REPORT"' EXIT
+          uv run --no-sync --with 'CairoSVG>=2.7,<3' python -c 'import cairosvg; print("CairoSVG:", cairosvg.__version__)'
+          uv run --no-sync --with 'CairoSVG>=2.7,<3' python -m pytest -q -rs \
+            tests/test_background_preview.py::test_real_cairosvg_preview_preserves_rendered_foreground \
+            tests/test_background_preview.py::test_real_cairosvg_repeated_background_preview \
+            tests/test_background_repair_session_integration.py::test_verified_background_application_revalidates_existing_session \
+            --junitxml="$REPORT"
+          python3 - "$REPORT" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = list(ElementTree.parse(sys.argv[1]).iter("testcase"))
+          if len(cases) != 3 or any(
+              case.find(tag) is not None
+              for case in cases
+              for tag in ("skipped", "failure", "error")
+          ):
+              raise SystemExit("Expected three executed and passing real-raster acceptance tests")
+          print("Real-raster acceptance: 3 passed, 0 skipped")
+          PY
       - name: Exercise historical preview and version restore
         if: ${{ hashFiles('tests/browser_canvas_history.py') != '' }}
         run: uv run --no-sync --with 'playwright>=1.55,<2' python tests/browser_canvas_history.py
