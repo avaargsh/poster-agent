@@ -1556,7 +1556,11 @@ class DesignRepository:
                 connection.execute("BEGIN")
                 row = _row(connection, operation_id)
                 _authorize(
-                    row, document_id, expected_revision, reviewer.principal_id, reviewer.policy_digest
+                    row,
+                    document_id,
+                    expected_revision,
+                    reviewer.principal_id,
+                    reviewer.policy_digest,
                 )
                 receipt = _result(row)
                 if receipt["status"] != "EXECUTED":
@@ -1573,7 +1577,11 @@ class DesignRepository:
                 if command is None:
                     raise NotFoundError()
                 request_json = self._background_application_request(
-                    expected_revision, operation_id, candidate_sha256, receipt["approval_id"], reviewer
+                    expected_revision,
+                    operation_id,
+                    candidate_sha256,
+                    receipt["approval_id"],
+                    reviewer,
                 )
                 fingerprint = hashlib.sha256(request_json.encode("utf-8")).hexdigest()
                 if (
@@ -1665,7 +1673,11 @@ class DesignRepository:
                 if receipt["candidate_sha256"] != candidate_sha256:
                     raise IdempotencyConflictError()
                 request_json = self._background_application_request(
-                    expected_revision, operation_id, candidate_sha256, receipt["approval_id"], reviewer
+                    expected_revision,
+                    operation_id,
+                    candidate_sha256,
+                    receipt["approval_id"],
+                    reviewer,
                 )
                 fingerprint = hashlib.sha256(request_json.encode("utf-8")).hexdigest()
                 existing = connection.execute(
