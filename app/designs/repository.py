@@ -1734,7 +1734,7 @@ class DesignRepository:
             raise ApprovalRequiredError()
 
         try:
-            verify_committed_background_preview(
+            preview = verify_committed_background_preview(
                 source,
                 self.read_assets(source),
                 committed,
@@ -1749,6 +1749,11 @@ class DesignRepository:
             **result,
             "source_approval_id": approvals[0],
             "result_approval_id": approvals[1],
+            "source_png_sha256": row["png_sha256"],
+            "result_png_sha256": preview.raster.png_sha256,
+            "source_svg_sha256": row["svg_sha256"],
+            "result_svg_sha256": preview.raster.svg_sha256,
+            "rasterizer": preview.raster.rasterizer,
         }
 
     def apply_background_candidate(
