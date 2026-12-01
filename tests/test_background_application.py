@@ -20,8 +20,10 @@ from app.designs.errors import (
 )
 from app.designs.models import AssetRef, DesignDocument, ImageNode
 from app.designs.rasterization import RasterArtifact
+from app.designs.repair_sessions import RepairSessionStore
 from app.designs.repository import DesignRepository
 from app.designs.reviewer_auth import ReviewerContext
+from app.designs.visual_critic import VisualSourceMismatch
 
 
 def _png(color):
@@ -353,3 +355,45 @@ def test_verify_transition_rejects_rotated_historical_approval(scene, revision):
             doc.document_id, doc.revision, operation, digest, reviewer=reviewer
         )
     assert repo.get(doc.document_id).revision == 2
+
+
+def test_session_resolves_only_exact_committed_background_raster(scene):
+    repo, doc, reviewer, operation, digest, _ = scene
+    _apply(repo, doc, reviewer, operation, digest)
+    _approve_applied(repo, doc.document_id, reviewer)
+    session = RepairSessionStore(
+        repo, doc.document_id, reviewer.principal_id, reviewer.policy_digest
+    )
+    before = {
+        "document_id": doc.document_id,
+        "revision": 1,
+        "approval_id": "approval-background-fixture",
+        "svg_sha256": "c" * 64,
+        "png_sha256": "d" * 64,
+        "rasterizer": "fixture/1",
+    }
+    after = {
+        **before,
+        "revision": 2,
+        "approval_id": "approval-background-revalidation",
+        "svg_sha256": "f" * 64,
+        "png_sha256": digest,
+    }
+    with repo._write_transaction() as db:
+        evidence = session._background_transition(db, before, after)
+        assert evidence.operation_id == operation
+        assert evidence.matches(before, after)
+        with pytest.raises(VisualSourceMismatch):
+            session._background_transition(db, before, {**after, "svg_sha256": "0" * 64})
+
+    repo.execute(
+        doc.document_id,
+        CommandBatch(
+            command_id="undo-verified-background",
+            expected_revision=2,
+            actor="user",
+            operations=[Undo()],
+        ),
+    )
+    with repo._write_transaction() as db:
+        assert session._background_transition(db, after, {**after, "revision": 3}) is None
