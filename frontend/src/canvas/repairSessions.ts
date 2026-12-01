@@ -38,6 +38,48 @@ function parseSummary(value: unknown) {
         current_head: row.current_head };
 }
 export type SessionSummary = ReturnType<typeof parseSummary>;
+const trends = ['INCOMPARABLE', 'NO_FINDINGS', 'MIXED', 'IMPROVED', 'REGRESSED', 'UNCHANGED'] as const;
+const reasons = ['RUN_NOT_EXECUTED', 'INVALID_REVISION_ORDER', 'SOURCE_CONTEXT_CHANGED',
+    'BACKGROUND_TRANSITION_MISMATCH', 'ASSETS_CHANGED', 'SAME_RASTER', 'PRIOR_REVIEW_REQUIRED',
+    'ROUND_LIMIT_EXCEEDED', 'ROUND_LIMIT_REACHED'] as const;
+function choice<T extends string>(value: unknown, allowed: readonly T[]): T {
+    if (typeof value !== 'string' || !allowed.some(item => item === value)) invalid();
+    return value as T;
+}
+function parseReason(value: unknown) {
+    return value === null ? null : choice(value, reasons);
+}
+function parseComparison(value: unknown, doc: string, before: Run, after: Run) {
+    const row = object(value);
+    if (row.schema_version !== 1 || row.before_operation_id !== before.operation_id ||
+        row.after_operation_id !== after.operation_id || row.before_revision !== before.revision ||
+        row.after_revision !== after.revision || row.requires_human_review !== true ||
+        row.model_execution_attested !== false || row.quality_verified !== false ||
+        row.repair_authorized !== false || row.release_ready !== false) invalid();
+    const trend = choice(row.trend, trends);
+    const reason = parseReason(row.reason);
+    if ((trend === 'INCOMPARABLE') !== (reason !== null)) invalid();
+    let background_transition = null;
+    if (row.background_transition !== undefined) {
+        const proof = object(row.background_transition);
+        if (proof.document_id !== doc || proof.source_revision !== before.revision ||
+            proof.applied_revision !== after.revision) invalid();
+        const source = identifier(proof.source_approval_id, /^[A-Za-z0-9_-]{8,128}$/);
+        const result = identifier(proof.result_approval_id, /^[A-Za-z0-9_-]{8,128}$/);
+        if (source === result) invalid();
+        background_transition = {
+            operation_id: identifier(proof.operation_id, /^mask_[a-f0-9]{32}$/),
+            source_approval_id: source, result_approval_id: result,
+            source_png_sha256: identifier(proof.source_png_sha256, /^[a-f0-9]{64}$/),
+            result_png_sha256: identifier(proof.result_png_sha256, /^[a-f0-9]{64}$/),
+            rasterizer: identifier(proof.rasterizer, /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/),
+        };
+    }
+    return { before_revision: before.revision, after_revision: after.revision,
+        before_operation_id: before.operation_id, after_operation_id: after.operation_id,
+        trend, reason, background_transition };
+}
+
 function parseSession(value: unknown, doc: string, id: string) {
     const row = object(value);
     const summary = parseSummary(row);
@@ -54,7 +96,12 @@ function parseSession(value: unknown, doc: string, id: string) {
         new Set(runs.map(run => run.operation_id)).size !== runs.length ||
         (row.state === 'OPEN') !== ['REVIEW_FIRST_PROPOSAL', 'REVIEW_NEXT_PROPOSAL'].includes(row.next_action) ||
         (row.state === 'OPEN' && summary.remaining_rounds === 0)) invalid();
-    return { ...summary, state: row.state, next_action: row.next_action, runs };
+    const comparisons = row.comparisons === undefined ? [] : row.comparisons;
+    if (!Array.isArray(comparisons) || (row.comparisons !== undefined &&
+        comparisons.length !== runs.length - 1)) invalid();
+    const reason = row.reason === undefined ? null : parseReason(row.reason);
+    return { ...summary, state: row.state, next_action: row.next_action, runs, reason,
+        comparisons: comparisons.map((item, index) => parseComparison(item, doc, runs[index], runs[index + 1])) };
 }
 export type RepairSession = ReturnType<typeof parseSession>;
 function root(doc: string) {
