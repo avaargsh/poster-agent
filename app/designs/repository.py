@@ -1540,8 +1540,6 @@ class DesignRepository:
         reviewer: ReviewerContext,
     ) -> dict:
         """Read an existing committed application without running or applying anything."""
-        from .background_candidates import _authorize, _result, _row
-
         if (
             not _valid_document_id(document_id)
             or type(expected_revision) is not int
@@ -1550,84 +1548,108 @@ class DesignRepository:
             or not re.fullmatch(r"[0-9a-f]{64}", candidate_sha256)
         ):
             raise InvalidCommandError()
-        command_id = "apply_" + operation_id
         try:
             with self._connect() as connection:
                 connection.execute("BEGIN")
-                row = _row(connection, operation_id)
-                _authorize(
-                    row,
+                result, _, _ = self._read_background_application(
+                    connection,
                     document_id,
-                    expected_revision,
-                    reviewer.principal_id,
-                    reviewer.policy_digest,
-                )
-                receipt = _result(row)
-                if receipt["status"] != "EXECUTED":
-                    raise NotFoundError()
-                if receipt["candidate_sha256"] != candidate_sha256:
-                    raise IdempotencyConflictError()
-                command = connection.execute(
-                    """
-                    SELECT fingerprint, result_revision, actor, request_json
-                    FROM commands WHERE document_id = ? AND command_id = ?
-                    """,
-                    (document_id, command_id),
-                ).fetchone()
-                if command is None:
-                    raise NotFoundError()
-                request_json = self._background_application_request(
                     expected_revision,
                     operation_id,
                     candidate_sha256,
-                    receipt["approval_id"],
-                    reviewer,
+                    reviewer=reviewer,
                 )
-                fingerprint = hashlib.sha256(request_json.encode("utf-8")).hexdigest()
-                if (
-                    command["actor"] != "user"
-                    or command["request_json"] != request_json
-                    or not hmac.compare_digest(command["fingerprint"], fingerprint)
-                    or command["result_revision"] != expected_revision + 1
-                ):
-                    raise StorageError()
-                result_revision = command["result_revision"]
-                revision_row = connection.execute(
-                    """
-                    SELECT parent_revision, command_id FROM revisions
-                    WHERE document_id = ? AND revision = ?
-                    """,
-                    (document_id, result_revision),
-                ).fetchone()
-                head = connection.execute(
-                    "SELECT revision FROM heads WHERE document_id = ?", (document_id,)
-                ).fetchone()
-                if (
-                    revision_row is None
-                    or revision_row["parent_revision"] != expected_revision
-                    or revision_row["command_id"] != command_id
-                    or head is None
-                    or head["revision"] < result_revision
-                ):
-                    raise StorageError()
-                committed = self._load_revision(connection, document_id, result_revision)
-                if committed.document_id != document_id or committed.revision != result_revision:
-                    raise StorageError()
-                self._assert_assets_indexed(connection, committed)
-                self.read_assets(committed)
-                return {
-                    "document_id": document_id,
-                    "source_revision": expected_revision,
-                    "operation_id": operation_id,
-                    "candidate_sha256": candidate_sha256,
-                    "command_id": command_id,
-                    "applied_revision": result_revision,
-                    "current_revision": head["revision"],
-                    "quality_verified": False,
-                    "release_ready": False,
-                }
+                return result
         except sqlite3.Error:
             raise StorageError() from None
+
+    def _read_background_application(
+        self,
+        connection: sqlite3.Connection,
+        document_id: str,
+        expected_revision: int,
+        operation_id: str,
+        candidate_sha256: str,
+        *,
+        reviewer: ReviewerContext,
+    ) -> tuple[dict, sqlite3.Row, DesignDocument]:
+        """Validate a committed receipt within the caller's read snapshot."""
+        from .background_candidates import _authorize, _result, _row
+
+        command_id = "apply_" + operation_id
+        row = _row(connection, operation_id)
+        _authorize(
+            row,
+            document_id,
+            expected_revision,
+            reviewer.principal_id,
+            reviewer.policy_digest,
+        )
+        receipt = _result(row)
+        if receipt["status"] != "EXECUTED":
+            raise NotFoundError()
+        if receipt["candidate_sha256"] != candidate_sha256:
+            raise IdempotencyConflictError()
+        command = connection.execute(
+            """
+            SELECT fingerprint, result_revision, actor, request_json
+            FROM commands WHERE document_id = ? AND command_id = ?
+            """,
+            (document_id, command_id),
+        ).fetchone()
+        if command is None:
+            raise NotFoundError()
+        request_json = self._background_application_request(
+            expected_revision,
+            operation_id,
+            candidate_sha256,
+            receipt["approval_id"],
+            reviewer,
+        )
+        fingerprint = hashlib.sha256(request_json.encode("utf-8")).hexdigest()
+        if (
+            command["actor"] != "user"
+            or command["request_json"] != request_json
+            or not hmac.compare_digest(command["fingerprint"], fingerprint)
+            or command["result_revision"] != expected_revision + 1
+        ):
+            raise StorageError()
+        result_revision = command["result_revision"]
+        revision_row = connection.execute(
+            """
+            SELECT parent_revision, command_id FROM revisions
+            WHERE document_id = ? AND revision = ?
+            """,
+            (document_id, result_revision),
+        ).fetchone()
+        head = connection.execute(
+            "SELECT revision FROM heads WHERE document_id = ?", (document_id,)
+        ).fetchone()
+        if (
+            revision_row is None
+            or revision_row["parent_revision"] != expected_revision
+            or revision_row["command_id"] != command_id
+            or head is None
+            or head["revision"] < result_revision
+        ):
+            raise StorageError()
+        committed = self._load_revision(connection, document_id, result_revision)
+        if committed.document_id != document_id or committed.revision != result_revision:
+            raise StorageError()
+        self._assert_assets_indexed(connection, committed)
+        self.read_assets(committed)
+        result = {
+            "document_id": document_id,
+            "source_revision": expected_revision,
+            "operation_id": operation_id,
+            "candidate_sha256": candidate_sha256,
+            "command_id": command_id,
+            "applied_revision": result_revision,
+            "current_revision": head["revision"],
+            "quality_verified": False,
+            "release_ready": False,
+        }
+        return result, row, committed
 
     def apply_background_candidate(
         self,
@@ -1690,10 +1712,14 @@ class DesignRepository:
                 if existing is not None:
                     if not hmac.compare_digest(existing["fingerprint"], fingerprint):
                         raise IdempotencyConflictError()
-                    committed = self._load_revision(
-                        connection, document_id, existing["result_revision"]
+                    _, _, committed = self._read_background_application(
+                        connection,
+                        document_id,
+                        expected_revision,
+                        operation_id,
+                        candidate_sha256,
+                        reviewer=reviewer,
                     )
-                    self.read_assets(committed)
                     return CommandResult(document=committed, command_id=command_id, replayed=True)
 
                 source, _, _, _ = self._approved_snapshot(
