@@ -398,6 +398,7 @@ def test_session_resolves_only_exact_committed_background_raster(scene):
     with repo._write_transaction() as db:
         assert session._background_transition(db, after, {**after, "revision": 3}) is None
 
+
 @pytest.mark.parametrize(
     "statement,params",
     [
@@ -420,4 +421,3 @@ def test_apply_replay_rejects_corrupted_committed_receipt(scene, statement, para
         )
     assert repo.get(doc.document_id) == applied.document
     assert calls == [operation]
-
