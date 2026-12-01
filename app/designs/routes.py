@@ -1352,6 +1352,36 @@ def apply_background_candidate(
         return _unexpected_error_response()
 
 
+@router.get(
+    "/api/designs/{document_id}/revisions/{revision}/background-candidates/{operation_id}/apply"
+)
+def get_background_application(
+    document_id: str,
+    revision: Annotated[int, Path(ge=1)],
+    operation_id: Annotated[str, Path(pattern=r"^mask_[0-9a-f]{32}$")],
+    candidate_sha256: Annotated[str, Query(pattern=r"^[0-9a-f]{64}$")],
+    request: Request,
+):
+    """Recover a committed application without enabling writes or calling a model."""
+    try:
+        reviewer = reviewer_for_request(request, "repair.apply")
+        if reviewer is None:
+            return _error_response(
+                403, "VLM_REVIEWER_REQUIRED", "named background application reviewer required"
+            )
+        reviewer_for_request(request, "export")
+        result = _manager(request).repository().read_background_application(
+            document_id, revision, operation_id, candidate_sha256, reviewer=reviewer
+        )
+        return _session_response(result)
+    except ReviewerAccessError as exc:
+        return _error_response(exc.status, exc.code, exc.message)
+    except DesignError as exc:
+        return _design_error_response(exc, asset_invalid_status=409)
+    except Exception:
+        return _unexpected_error_response()
+
+
 @router.post("/api/designs/{document_id}/revisions/{revision}/ocr-runs")
 def submit_design_ocr_execution(
     document_id: str,
