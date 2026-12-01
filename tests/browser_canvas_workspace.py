@@ -276,7 +276,9 @@ def background_recovery(page, origin, document_id, revision, screenshots):
         expect(page.locator(".canvas-save-status")).to_contain_text(f"版本 {revision + 2}")
         assert application_calls == ["POST", "GET", "GET"]
         assert page.evaluate("(key) => sessionStorage.getItem(key)", app_key) is None
-        page.screenshot(path=str(screenshots / "background-application-recovery.png"), full_page=True)
+        page.screenshot(
+            path=str(screenshots / "background-application-recovery.png"), full_page=True
+        )
     finally:
         for pattern in patterns:
             page.unroute(pattern, respond)
