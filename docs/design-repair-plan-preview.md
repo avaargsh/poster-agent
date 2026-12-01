@@ -277,6 +277,37 @@ and works without enabling the apply switch; a missing receipt is not proof
 of failure. Never issue a new model call or automatic POST on this basis.
 Load the current design after recovery rather than replacing a newer head.
 
+### Recover when the browser journal is unavailable
+
+The Canvas stores only document ID, source revision, operation ID and
+candidate SHA-256 in tab-scoped sessionStorage, not the reviewer credential.
+Reloading the same tab can recover the pending operation; closing the tab,
+clearing browser storage or opening another browser is not guaranteed to
+preserve that identity. Keep the original operation ID, source revision and
+digest in the authorized local operator record when investigating a lost
+acknowledgement. Do not store bearer tokens with these identifiers.
+
+If the journal is unavailable but the original identity is known, an
+authorized operator can query the existing receipt directly through the
+loopback API. Use the original source revision (not the latest revision)
+and the same named reviewer under the captured policy. The following is a
+request shape, not an instruction to disclose credentials:
+
+```http
+GET /api/designs/{document_id}/revisions/{source_revision}/background-candidates/{operation_id}/apply?candidate_sha256={candidate_sha256}
+Authorization: Bearer <locally supplied reviewer credential>
+```
+
+A successful response identifies both applied_revision and current_revision;
+the latter may be newer. Verify document, source revision, operation,
+candidate digest and command identity before loading the current design.
+An HTTP 404 does not establish that the original mutation failed or cannot
+still commit. A denied or malformed response is not a verified receipt.
+If any identity component is missing, stop and reconcile with the authorized
+operator; do not fabricate a replacement ID, resubmit generation or retry
+application automatically. This is a manual recovery procedure, not a
+cross-tab synchronization feature, global application lock or quality gate.
+
 For revalidation, explicitly approve the applied revision, run a separate
 visual inspection using the same model profile and rasterizer, and append
 the next consecutive observation to the existing repair session. The
