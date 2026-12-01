@@ -1,6 +1,7 @@
 """Persistent review sessions, not automatic repair execution or global admission."""
 
 import json
+import re
 import sqlite3
 from typing import Annotated
 
@@ -9,6 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 from .approvals import snapshot_digests
 from .errors import IdempotencyConflictError, NotFoundError, RevisionConflictError, StorageError
 from .repair_progress import RepairProgressRequest, RepairRunRef, summarize_repair_progress
+from .reviewer_auth import ReviewerContext
+from .visual_comparison import BackgroundTransitionEvidence
 from .visual_critic import VisualSourceMismatch
 from .visual_runs import VisualRunJournal, _result
 
@@ -69,6 +72,55 @@ class RepairSessionStore:
             raise NotFoundError()
         return row["revision"]
 
+    def _background_transition(self, db, before, after):
+        """Resolve the exact committed application, never a client-supplied bypass."""
+        revision = db.execute(
+            """
+            SELECT command_id FROM revisions WHERE document_id = ? AND revision = ?
+            """,
+            (self.document_id, after["revision"]),
+        ).fetchone()
+        if revision is None:
+            raise StorageError()
+        command = revision["command_id"]
+        if not isinstance(command, str) or not re.fullmatch(r"apply_mask_[0-9a-f]{32}", command):
+            return None
+        operation = command.removeprefix("apply_")
+        candidate = db.execute(
+            """
+            SELECT candidate_sha256 FROM design_background_candidates WHERE operation_id = ?
+            """,
+            (operation,),
+        ).fetchone()
+        if candidate is None or not isinstance(candidate["candidate_sha256"], str):
+            raise StorageError()
+        proof = self.repository._verify_background_application_transition(
+            db,
+            self.document_id,
+            before["revision"],
+            operation,
+            candidate["candidate_sha256"],
+            reviewer=ReviewerContext(self.principal, self.policy),
+        )
+        evidence = BackgroundTransitionEvidence(
+            document_id=proof["document_id"],
+            source_revision=proof["source_revision"],
+            applied_revision=proof["applied_revision"],
+            operation_id=proof["operation_id"],
+            source_approval_id=proof["source_approval_id"],
+            result_approval_id=proof["result_approval_id"],
+            source_png_sha256=proof["source_png_sha256"],
+            result_png_sha256=proof["result_png_sha256"],
+            rasterizer=proof["rasterizer"],
+        )
+        if (
+            not evidence.matches(before, after)
+            or before["svg_sha256"] != proof["source_svg_sha256"]
+            or after["svg_sha256"] != proof["result_svg_sha256"]
+        ):
+            raise VisualSourceMismatch()
+        return evidence
+
     def _report(self, db, session_id, chain):
         runs, assets = [], []
         for ref in chain.runs:
@@ -92,7 +144,16 @@ class RepairSessionStore:
                     key=lambda item: item["asset_id"],
                 )
             )
-        result = summarize_repair_progress(runs, assets, max_rounds=chain.max_rounds)
+        transitions = {}
+        for before, after in zip(runs, runs[1:], strict=False):
+            if before["status"] != "EXECUTED" or after["status"] != "EXECUTED":
+                continue
+            evidence = self._background_transition(db, before, after)
+            if evidence is not None:
+                transitions[after["revision"]] = evidence
+        result = summarize_repair_progress(
+            runs, assets, max_rounds=chain.max_rounds, background_transitions=transitions
+        )
         is_open = result["next_action"] in ("REVIEW_FIRST_PROPOSAL", "REVIEW_NEXT_PROPOSAL")
         return {
             **result,
