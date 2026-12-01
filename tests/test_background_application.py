@@ -287,3 +287,27 @@ def test_read_application_receipt_rejects_wrong_identity_and_corrupt_journal(sce
         repo.read_background_application(*args, reviewer=reviewer)
     assert repo.get(doc.document_id).revision == 2
     assert calls == [operation]
+
+@pytest.mark.parametrize(
+    "statement,params",
+    [
+        ("UPDATE commands SET result_revision = ? WHERE command_id = ?", (1,)),
+        ("UPDATE commands SET request_json = ? WHERE command_id = ?", ("{}",)),
+        ("UPDATE commands SET actor = ? WHERE command_id = ?", ("agent",)),
+        ("UPDATE revisions SET parent_revision = ? WHERE command_id = ?", (None,)),
+    ],
+)
+def test_apply_replay_rejects_corrupted_committed_receipt(scene, statement, params):
+    repo, doc, reviewer, operation, digest, calls = scene
+    applied = _apply(repo, doc, reviewer, operation, digest)
+    with repo._write_transaction() as db:
+        db.execute(statement, (*params, applied.command_id))
+    with pytest.raises(StorageError):
+        _apply(repo, doc, reviewer, operation, digest)
+    with pytest.raises(StorageError):
+        repo.read_background_application(
+            doc.document_id, doc.revision, operation, digest, reviewer=reviewer
+        )
+    assert repo.get(doc.document_id) == applied.document
+    assert calls == [operation]
+
