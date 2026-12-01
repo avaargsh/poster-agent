@@ -2,7 +2,7 @@
 
 import pytest
 
-from app.designs.visual_comparison import compare_visual_runs
+from app.designs.visual_comparison import BackgroundTransitionEvidence, compare_visual_runs
 
 
 def _run(base_revision, findings, **changes):
@@ -98,3 +98,57 @@ def test_repair_next_action_is_advisory(before, after, expected):
     assert report["next_action"] == expected
     assert report["requires_human_review"] is True
     assert report["repair_authorized"] is False
+
+
+def _background_evidence():
+    return BackgroundTransitionEvidence(
+        document_id="doc_demo",
+        source_revision=1,
+        applied_revision=2,
+        operation_id="mask_" + "a" * 32,
+        source_approval_id="source-approval",
+        result_approval_id="result-approval",
+        source_png_sha256="1" * 64,
+        result_png_sha256="2" * 64,
+        rasterizer="png/1",
+    )
+
+
+def test_verified_background_transition_is_comparable_but_never_authorizes_release():
+    before = _run(1, [_finding()], approval_id="source-approval")
+    after = _run(2, [_finding(severity="minor")], approval_id="result-approval")
+    result = compare_visual_runs(
+        before, after, same_assets=False, background_transition=_background_evidence()
+    )
+    assert result["trend"] == "IMPROVED"
+    assert result["background_transition"]["operation_id"] == "mask_" + "a" * 32
+    assert result["quality_verified"] is False
+    assert result["repair_authorized"] is False
+    assert result["release_ready"] is False
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"approval_id": "unrelated"},
+        {"png_sha256": "f" * 64},
+        {"revision": 3},
+    ],
+)
+def test_background_transition_cannot_override_unbound_observation(changes):
+    before = _run(1, [_finding()], approval_id="source-approval")
+    after = _run(2, [], **{"approval_id": "result-approval", **changes})
+    result = compare_visual_runs(
+        before, after, same_assets=False, background_transition=_background_evidence()
+    )
+    assert result["trend"] == "INCOMPARABLE"
+    assert result["reason"] == "BACKGROUND_TRANSITION_MISMATCH"
+
+
+def test_background_transition_preserves_model_compatibility_gate():
+    before = _run(1, [_finding()], approval_id="source-approval")
+    after = _run(2, [], approval_id="result-approval", model_profile_sha256="f" * 64)
+    result = compare_visual_runs(
+        before, after, same_assets=False, background_transition=_background_evidence()
+    )
+    assert result["reason"] == "SOURCE_CONTEXT_CHANGED"
