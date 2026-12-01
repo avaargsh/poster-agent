@@ -7,7 +7,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from .visual_comparison import compare_visual_runs
+from .visual_comparison import BackgroundTransitionEvidence, compare_visual_runs
 
 
 class RepairRunRef(BaseModel):
@@ -33,11 +33,23 @@ class RepairProgressRequest(BaseModel):
         return self
 
 
-def summarize_repair_progress(runs: list[dict], assets: list, *, max_rounds: int) -> dict:
+def summarize_repair_progress(
+    runs: list[dict],
+    assets: list,
+    *,
+    max_rounds: int,
+    background_transitions: dict[int, BackgroundTransitionEvidence] | None = None,
+) -> dict:
     """Use verified journal records and matching historical asset snapshots."""
     completed = len(runs) - 1
+    transitions = background_transitions or {}
     comparisons = [
-        compare_visual_runs(before, after, same_assets=assets[i] == assets[i + 1])
+        compare_visual_runs(
+            before,
+            after,
+            same_assets=assets[i] == assets[i + 1],
+            background_transition=transitions.get(after["revision"]),
+        )
         for i, (before, after) in enumerate(zip(runs, runs[1:], strict=False))
     ]
     initial = runs[0]
