@@ -3,6 +3,8 @@ import { request } from './api';
 import type { Design } from './api';
 import { prepareBackground, submitBackground, readBackground, downloadCandidate } from './backgroundRepair';
 import type { BackgroundReceipt } from './backgroundRepair';
+import type { BackgroundApplicationIdentity } from './backgroundApply';
+import { readPendingApplication } from './backgroundApplicationState';
 import { assertBackgroundIdentity, mayPrepareBackground, trackingKey } from './backgroundRepairFlow';
 
 type Preview = Awaited<ReturnType<typeof prepareBackground>>;
@@ -22,8 +24,10 @@ function PngPreview({ blob, label }: { blob: Blob; label: string }) {
     </figure>;
 }
 
-export function BackgroundRepairPanel({ design, disabled, onClose }: {
+export function BackgroundRepairPanel({ design, disabled, onClose, onApply, onRecover }: {
     design: Design; disabled: boolean; onClose: () => void;
+    onApply: (candidate: BackgroundReceipt, token: string) => Promise<boolean>;
+    onRecover: (token: string) => Promise<boolean>;
 }) {
     const [token, setToken] = useState('');
     const [prompt, setPrompt] = useState('');
@@ -36,11 +40,14 @@ export function BackgroundRepairPanel({ design, disabled, onClose }: {
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
     const [hydrated, setHydrated] = useState(false);
+    const [pending, setPending] = useState<BackgroundApplicationIdentity | null>(null);
     const controller = useRef<AbortController | null>(null);
     const key = trackingKey(design);
 
     useEffect(() => {
         try {
+            const application = readPendingApplication(sessionStorage, design.document_id);
+            setPending(application);
             const id = sessionStorage.getItem(key) ?? '';
             if (id && !validOperation(id)) throw new Error('本地操作标识无效。');
             setTracked(id);
@@ -80,7 +87,7 @@ export function BackgroundRepairPanel({ design, disabled, onClose }: {
     }
 
     function prepare() {
-        if (!mayPrepareBackground(tracked)) return;
+        if (pending || !mayPrepareBackground(tracked)) return;
         setPreview(null);
         setCandidate(null);
         setReceipt(null);
@@ -99,7 +106,7 @@ export function BackgroundRepairPanel({ design, disabled, onClose }: {
     }
 
     function submit() {
-        if (!preview || tracked || !prompt.trim()) return;
+        if (pending || !preview || tracked || !prompt.trim()) return;
         const prepared = preview.prepared;
         void perform(async signal => {
             // Persist before network dispatch. A timeout is not permission to send again.
@@ -114,6 +121,7 @@ export function BackgroundRepairPanel({ design, disabled, onClose }: {
     }
 
     function reconcile() {
+        if (pending) return;
         const id = tracked || lookup.trim();
         if (!validOperation(id)) return;
         void perform(async signal => {
@@ -134,8 +142,27 @@ export function BackgroundRepairPanel({ design, disabled, onClose }: {
         });
     }
 
+    function applyCandidate() {
+        if (pending || !receipt || receipt.status !== 'EXECUTED' || !candidate || !preview ||
+            !token.trim() || disabled || controller.current || !hydrated) return;
+        if (!window.confirm('确认应用已核对的背景候选？将生成新版本，不继承原审批，也不会自动发布。')) return;
+        const verified = receipt;
+        void perform(async signal => {
+            await onApply(verified, token);
+            if (!signal.aborted) setPending(readPendingApplication(sessionStorage, design.document_id));
+        });
+    }
+
+    function recoverApplication() {
+        if (!pending || !token.trim()) return;
+        void perform(async signal => {
+            await onRecover(token);
+            if (!signal.aborted) setPending(readPendingApplication(sessionStorage, design.document_id));
+        });
+    }
+
     function release() {
-        if (!tracked || controller.current || disabled) return;
+        if (pending || !tracked || controller.current || disabled) return;
         if (!window.confirm('结束本地跟踪不会取消服务端执行。请先核对原操作 ID，避免重复调用。确认结束跟踪？')) return;
         try {
             if (sessionStorage.getItem(key) !== tracked)
@@ -158,7 +185,7 @@ export function BackgroundRepairPanel({ design, disabled, onClose }: {
             <h2>背景局部修复</h2>
             <button type="button" disabled={busy} onClick={onClose}>返回属性</button>
         </div>
-        <p className="canvas-hint">版本 {design.revision}。白色区域可编辑，黑色区域保留原始像素。候选不修改设计、不代表质量通过，也不会自动发布。</p>
+        <p className="canvas-hint">版本 {design.revision}。白色区域可编辑，黑色区域保留原始像素。生成候选不修改设计；人工确认应用后创建新版本，不继承原审批，也不会自动发布。</p>
         {error && <p role="alert" className="canvas-field-error">{error}</p>}
         <fieldset disabled={busy || disabled || !hydrated}>
             <label className="canvas-field">导出审核凭据
@@ -172,20 +199,26 @@ export function BackgroundRepairPanel({ design, disabled, onClose }: {
                         setError('');
                     }} />
             </label>
-            <button type="button" disabled={!token.trim() || !!tracked} onClick={prepare}>预览背景 Mask</button>
+            <button type="button" disabled={!token.trim() || !!tracked || !!pending} onClick={prepare}>预览背景 Mask</button>
             <label className="canvas-field">背景修复提示词
-                <textarea value={prompt} maxLength={2000} disabled={!!tracked}
+                <textarea value={prompt} maxLength={2000} disabled={!!tracked || !!pending}
                     onChange={event => setPrompt(event.target.value)} />
             </label>
-            <button type="button" disabled={!preview || !token.trim() || !prompt.trim() || !!tracked}
+            <button type="button" disabled={!preview || !token.trim() || !prompt.trim() || !!tracked || !!pending}
                 onClick={submit}>生成修复候选</button>
             <label className="canvas-field">背景修复操作 ID
-                <input value={tracked || lookup} maxLength={37} readOnly={!!tracked}
+                <input value={tracked || lookup} maxLength={37} readOnly={!!tracked || !!pending}
                     placeholder="mask_…" onChange={event => setLookup(event.target.value.trim())} />
             </label>
-            <button type="button" disabled={!token.trim() || !validOperation(tracked || lookup)}
+            <button type="button" disabled={!token.trim() || !!pending || !validOperation(tracked || lookup)}
                 onClick={reconcile}>查询原修复记录</button>
-            {tracked && <button type="button" onClick={release}>结束本地跟踪</button>}
+            {tracked && <button type="button" disabled={!!pending} onClick={release}>结束本地跟踪</button>}
+            {candidate && preview && receipt?.status === 'EXECUTED' && !pending &&
+                <button type="button" disabled={!token.trim()} onClick={applyCandidate}>确认应用背景候选</button>}
+            {pending && <>
+                <p className="canvas-hint">应用待核对：原版本 {pending.revision}，操作 {pending.operation_id}。请查询原应用回执，不会重新提交。</p>
+                <button type="button" disabled={!token.trim()} onClick={recoverApplication}>查询原应用回执</button>
+            </>}
         </fieldset>
         {status && <p role="status" className="canvas-hint">修复状态：{status}。请求中断后仅查询原操作，不自动重试。</p>}
         {receipt && <p className="canvas-hint">候选需要人工审核。{receipt.status === 'EXECUTED' ? '已记录候选摘要。' : '当前无可用候选。'}</p>}
