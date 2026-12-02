@@ -790,12 +790,42 @@ jobs:
           h, s = int(os.environ["HISTORY_RC"]), int(os.environ["STATIC_RC"])
           t = int(os.environ["SNAPSHOT_RC"])
           summary = {"history_exit": h, "snapshot_exit": t, "static_exit": s}
+          # Fixed categories only: never emit raw rule IDs, paths, matches or secrets.
+          def candidate_categories(rows, prefix):
+              allowed_rules = {"generic-api-key", "private-key", "github-pat", "github-fine-grained-pat",
+                               "github-oauth", "github-app-token", "aws-access-token", "openai-api-key",
+                               "anthropic-api-key", "jwt"}
+              scopes = {"app": "runtime", "scripts": "operator-script", "tests": "test-or-eval",
+                        "evals": "test-or-eval", "docs": "documentation", ".github": "automation"}
+              rule_counts, scope_counts = Counter(), Counter()
+              for row in rows:
+                  if not isinstance(row, dict):
+                      raise ValueError("invalid candidate record")
+                  rule = row.get("RuleID")
+                  rule_counts[rule if isinstance(rule, str) and rule in allowed_rules else "other-or-unknown"] += 1
+                  raw = row.get("File")
+                  scope = "unknown"
+                  if isinstance(raw, str) and raw and "\\" not in raw and "\x00" not in raw:
+                      path = Path(raw)
+                      if ".." not in path.parts:
+                          if path.is_absolute() and prefix == "snapshot":
+                              try:
+                                  path = path.relative_to(root / "snapshot")
+                              except ValueError:
+                                  pass
+                          if not path.is_absolute() and path.parts:
+                              scope = scopes.get(path.parts[0], "other") if len(path.parts) > 1 else "other"
+                  scope_counts[scope] += 1
+              return {f"{prefix}_rule_categories": dict(rule_counts),
+                      f"{prefix}_scope_categories": dict(scope_counts)}
+          
           try:
               history = json.loads((root / "history.json").read_text())
               if history is None:
                   history = []
               assert isinstance(history, list)
               assert h in (0, 42) and (h == 42) == bool(history)
+              summary.update(candidate_categories(history, "history"))
               summary["history_candidate_matches"] = len(history)
           except (OSError, ValueError, AssertionError):
               summary["history_status"] = "INCOMPLETE"
@@ -805,6 +835,7 @@ jobs:
                   snapshot = []
               assert isinstance(snapshot, list)
               assert t in (0, 42) and (t == 42) == bool(snapshot)
+              summary.update(candidate_categories(snapshot, "snapshot"))
               summary["snapshot_candidate_matches"] = len(snapshot)
           except (OSError, ValueError, AssertionError):
               summary["snapshot_status"] = "INCOMPLETE"
