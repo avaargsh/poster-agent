@@ -532,3 +532,99 @@ jobs:
           if errors or dict(counts) != expected:
               raise SystemExit(1)
           PY
+
+  checkpoint-latest-static:
+    if: github.event.label.name == 'ci:checkpoint-latest-static'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 99286de55eec9a915a280ef9c685e14d22cc0576
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Verify migration candidate removes B101 without new findings
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = 99286de55eec9a915a280ef9c685e14d22cc0576
+          work="$(mktemp -d "$RUNNER_TEMP/checkpoint-review.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          umask 077
+          set +e
+          uvx --python 3.12 --from bandit==1.8.6 bandit -r app scripts evals --ignore-nosec -f json -o "$work/static.json" > "$work/static.log" 2>&1
+          rc=$?
+          set -e
+          export STATIC_RC="$rc" PRIVATE_DIR="$work"
+          python3 - <<'PY'
+          import json, os
+          from collections import Counter
+          from pathlib import Path
+          report = json.loads((Path(os.environ["PRIVATE_DIR"]) / "static.json").read_text())
+          rows, errors = report["results"], report["errors"]
+          rc = int(os.environ["STATIC_RC"])
+          assert isinstance(rows, list) and isinstance(errors, list)
+          assert rc in (0, 1) and (rc == 1) == bool(rows)
+          counts = Counter(f'{r["issue_severity"]}:{r["test_id"]}' for r in rows)
+          # Integrated candidate includes merged SQL fixes.
+          expected = {"LOW:B110": 1, "LOW:B404": 8, "LOW:B405": 2,
+                      "LOW:B406": 1, "LOW:B603": 10, "LOW:B607": 2}
+          summary = {"rule_counts": dict(counts), "parse_errors": len(errors),
+                     "b101_remaining": sum(n for k, n in counts.items() if k.endswith(":B101")),
+                     "low_total": sum(n for k, n in counts.items() if k.startswith("LOW:"))}
+          print(json.dumps(summary, sort_keys=True))
+          if errors or dict(counts) != expected:
+              raise SystemExit(1)
+          PY
+
+  batch-candidate-static:
+    if: github.event.label.name == 'ci:batch-static-candidate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 0dd2fec7686faf6d4b96525a1bda598eddcba372
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Verify batch candidate removes B110 without new findings
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = 0dd2fec7686faf6d4b96525a1bda598eddcba372
+          work="$(mktemp -d "$RUNNER_TEMP/checkpoint-review.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          umask 077
+          set +e
+          uvx --python 3.12 --from bandit==1.8.6 bandit -r app scripts evals --ignore-nosec -f json -o "$work/static.json" > "$work/static.log" 2>&1
+          rc=$?
+          set -e
+          export STATIC_RC="$rc" PRIVATE_DIR="$work"
+          python3 - <<'PY'
+          import json, os
+          from collections import Counter
+          from pathlib import Path
+          report = json.loads((Path(os.environ["PRIVATE_DIR"]) / "static.json").read_text())
+          rows, errors = report["results"], report["errors"]
+          rc = int(os.environ["STATIC_RC"])
+          assert isinstance(rows, list) and isinstance(errors, list)
+          assert rc in (0, 1) and (rc == 1) == bool(rows)
+          counts = Counter(f'{r["issue_severity"]}:{r["test_id"]}' for r in rows)
+          # Batch branch is based on main before checkpoint B101 removal.
+          expected = {"LOW:B101": 27, "LOW:B404": 8, "LOW:B405": 2,
+                      "LOW:B406": 1, "LOW:B603": 10, "LOW:B607": 2}
+          summary = {"rule_counts": dict(counts), "parse_errors": len(errors),
+                     "b110_remaining": sum(n for k, n in counts.items() if k.endswith(":B110")),
+                     "low_total": sum(n for k, n in counts.items() if k.startswith("LOW:"))}
+          print(json.dumps(summary, sort_keys=True))
+          if errors or dict(counts) != expected:
+              raise SystemExit(1)
+          PY
