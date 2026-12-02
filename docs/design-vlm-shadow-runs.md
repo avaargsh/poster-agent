@@ -6,7 +6,7 @@ This slice adds a **real, explicit local Ollama /api/chat adapter** and a SQLite
 
 - Run only with the repository's loopback-only app launcher (not a public reverse proxy).
 - Install and operate Ollama separately with a previously downloaded vision-capable model. No runtime model download, no arbitrary upstream URL and no cloud fallback. The adapter calls **only** 127.0.0.1:11434, with redirects and environment proxies disabled.
-- Install the optional CairoSVG rasterizer to render the approved SVG into a bounded PNG. Its absence fails closed.
+- Select the locked `raster` extra for the running service (`uv run --locked --extra raster python -m app.run_local --port 8000`) and prepare its native Cairo/font dependencies; see [approved raster setup](design-approved-raster.md). Its absence fails closed.
 - Configure POSTER_DESIGN_REVIEWERS_JSON with a named `approve` reviewer and a named `export` reviewer. Legacy anonymous local mode is intentionally not enough to launch inference.
 - Set POSTER_DESIGN_VLM_RUNS_ENABLED=1 explicitly and set POSTER_DESIGN_VLM_MODEL_CONFIG_JSON as a single JSON string:
 

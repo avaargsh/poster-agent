@@ -27,6 +27,8 @@ uv run --locked python -m app.run_local --port 8000
 
 以上是 macOS/Linux 本地用户的最短启动路径；默认示例为本地程序渲染，不需要 API Key 或 OCR 模型。不要把本机服务映射到公网。开发者可另行执行 `uv run --locked python -m pytest -q` 与 `uv run --locked ruff check app scripts evals tests`，使用 `--reload` 进行本地开发。排查端口、字体和进程锁问题见 [本地启动与排障](docs/local-only-deployment.md)。
 
+如需在画布中下载批准版 PNG，准备 Cairo、Fontconfig 和指定字体后，使用 `uv run --locked --extra mcp --extra raster python -m app.run_local --port 8000` 替代默认启动命令。默认 SVG 导出仍可用；完整步骤见 [画布审核与导出](docs/canvas-export.md)。
+
 ### 前提（Prerequisites）
 
 在 Linux x86_64 上按上面的命令首次跑通时，实际使用的是：
@@ -205,7 +207,7 @@ POSTER_M6_OCR_DEVICE=cpu
 
 ```bash
 uv run --no-sync python -m scripts.ocr_probe
-uv run --locked python -m scripts.generate_demo
+uv run --no-sync python -m scripts.generate_demo
 uv run --no-sync python -m scripts.ocr_probe --infer --image data/examples/sample_preview.png
 ```
 

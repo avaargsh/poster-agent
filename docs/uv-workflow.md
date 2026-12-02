@@ -35,6 +35,17 @@ uv sync --locked
 
 上述 `uv add` 默认更新 `pyproject.toml` 和锁文件；一次提交这两个文件。不要再编辑已经废弃的 `requirements*.txt`。
 
+## Canvas 栅格化按需安装
+
+宿主机默认同步不安装 CairoSVG。需要批准版 PNG 导出或背景修复时，先准备系统 Cairo 动态库与 Fontconfig，再使用锁定的 `raster` extra：
+
+```bash
+uv sync --locked --extra raster
+uv run --locked --extra raster python -m app.run_local --port 8000
+```
+
+CairoSVG 2.9.1 及其 Python 传递依赖均进入 `uv.lock`；默认与 OCR 两种 CPU 镜像均显式选择该 extra。需要同时使用 OCR 时同步 `--extra ocr --extra raster`，再按下文安装平台引擎并以 `uv run --no-sync` 运行。系统 Cairo/Fontconfig 与平台引擎仍有独立的系统或供应商安装边界。
+
 ## OCR 重依赖按需安装
 
 **日常开发不下载 OCR 模型**。PaddleOCR 3.3.0 在锁文件的 `[project.optional-dependencies].ocr` 中；PaddlePaddle 3.2.0 CPU 推理引擎使用官方平台专属源。安装顺序：
@@ -51,7 +62,7 @@ uv run --no-sync python -m scripts.ocr_probe --infer \
 
 对于 Mac M1，需先确认 PaddlePaddle 官方源提供与 ARM64/Python3.12 相符的 wheel；若安装失败应按官方文档排查，不要声称真实 OCR 已成功。仅 Linux CPU 的真实 OCR 曾在 GitHub Actions 上成功验证。
 
-因为 PaddlePaddle 引擎由平台专属索引单独安装，**它不在 uv.lock 的默认依赖环境中**。真实 OCR 命令显式使用 `uv run --no-sync`，防止 uv 自动精确同步时移除该特殊安装的引擎。需要重建环境时先 `uv sync --locked --extra ocr`，再安装引擎。不要通过 `uv run --locked` 隐式删除 OCR 引擎后再测。
+因为 PaddlePaddle 引擎由平台专属索引单独安装，**它不在 uv.lock 的默认依赖环境中**。真实 OCR 命令显式使用 `uv run --no-sync`，避免运行前再次解析或修改已装配的环境。uv 0.13.10 的 `uv run --locked` 默认进行非精确同步，不会仅因未选择 extra 就删除额外包；`uv sync` 默认精确同步，`uv run --exact` 也会移除未选中的依赖及额外平台包。需要重建环境时先同步所有所需 extras（仅 OCR 时 `uv sync --locked --extra ocr`），再安装引擎。安装后按上述 `--no-sync` 顺序运行，不要在推理前再次精确同步。
 
 此处的 PaddleOCR Python 包版本由 uv.lock 固定；额外的 PaddlePaddle 平台包则由固定版本号和官方索引约束。它是**有说明的混合安装机制**，不能声称 PaddlePaddle 引擎也完全锁在 uv.lock 中。
 
