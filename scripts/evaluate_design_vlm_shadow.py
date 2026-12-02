@@ -324,20 +324,30 @@ def _checked_record(
         if not isinstance(row["runtime_json"], str) or len(row["runtime_json"]) > 4096:
             raise ValueError("missing runtime provenance")
         runtime = _finite_json(row["runtime_json"])
-        runtime_fields = {
-            "source",
-            "local_model_digest_claim",
-            "execution_evidence",
-            "attested",
-        }
+        if not isinstance(runtime, dict):
+            raise ValueError("unexpected runtime provenance claim")
+        source = runtime.get("source")
+        if source == "local_ollama":
+            digest_key = "local_model_digest_claim"
+            profile_config = {"schema_version": 1, "model": row["model_name"]}
+            profile_digest_key = "digest"
+        elif source == "local_vllm":
+            digest_key = "operator_deployment_digest"
+            profile_config = {
+                "schema_version": 2,
+                "provider": "vllm",
+                "model": row["model_name"],
+            }
+            profile_digest_key = "deployment_digest"
+        else:
+            raise ValueError("unexpected runtime provenance claim")
+        runtime_fields = {"source", digest_key, "execution_evidence", "attested"}
         if (
-            not isinstance(runtime, dict)
-            or set(runtime) not in (runtime_fields, runtime_fields | {"execution_metrics"})
-            or runtime["source"] != "local_ollama"
+            set(runtime) not in (runtime_fields, runtime_fields | {"execution_metrics"})
             or runtime["execution_evidence"] != "OPERATOR_LOCAL_NOT_ATTESTED"
             or runtime["attested"] is not False
-            or not isinstance(runtime["local_model_digest_claim"], str)
-            or _LOCAL_MODEL_DIGEST.fullmatch(runtime["local_model_digest_claim"]) is None
+            or not isinstance(runtime[digest_key], str)
+            or _LOCAL_MODEL_DIGEST.fullmatch(runtime[digest_key]) is None
         ):
             raise ValueError("unexpected runtime provenance claim")
         execution_metrics = None
@@ -349,15 +359,8 @@ def _checked_record(
     except (ValueError, TypeError, UnicodeError, RecursionError):
         raise CalibrationError("invalid or untrusted local VLM observations") from None
     try:
-        profile = load_vlm_profile(
-            json.dumps(
-                {
-                    "schema_version": 1,
-                    "model": row["model_name"],
-                    "digest": runtime["local_model_digest_claim"],
-                }
-            )
-        )
+        profile_config[profile_digest_key] = runtime[digest_key]
+        profile = load_vlm_profile(json.dumps(profile_config))
     except VLMModelProfileError:
         raise CalibrationError("invalid journal model profile fingerprint") from None
     if profile.fingerprint != row["model_profile_sha256"]:
@@ -408,8 +411,8 @@ def _execution_metrics_report(
         "output_token_limit_missing_count": executed_count - len(output_token_limits),
         "scope": "local_client_round_trip_and_provider_reported_counters",
         "limitations": [
-            "client elapsed time is the local /api/chat request round trip",
-            "provider durations and token counts are Ollama-reported, not independently measured",
+            "client elapsed time is the local inference request round trip",
+            "provider durations and token counts, when retained, are not independently measured",
             "null provider counters are missing measurements, not zero",
             "metrics do not attest model weights, quality or release readiness",
             "monetary cost remains a separate operator-rate estimate over journal wall time",

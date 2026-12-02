@@ -727,3 +727,73 @@ def test_calibration_rejects_runtime_not_bound_to_model_profile(tmp_path, mutati
 
     with pytest.raises(CalibrationError, match="model profile fingerprint"):
         _eval(db, labels)
+
+
+def _vllm_fixture(tmp_path):
+    db, labels, rows = _fixture(tmp_path)
+    model = "Qwen/Qwen2.5-VL-7B-Instruct"
+    profile = load_vlm_profile(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "provider": "vllm",
+                "model": model,
+                "deployment_digest": MODEL_DIGEST,
+            }
+        )
+    )
+    runtime = {
+        "source": "local_vllm",
+        "operator_deployment_digest": MODEL_DIGEST,
+        "execution_evidence": "OPERATOR_LOCAL_NOT_ATTESTED",
+        "attested": False,
+        "execution_metrics": VLMExecutionMetrics(client_elapsed_ms=123).model_dump(mode="json"),
+    }
+    with sqlite3.connect(db) as connection:
+        connection.execute(
+            "UPDATE design_vlm_runs SET model_name=?, model_profile_sha256=?, runtime_json=?",
+            (model, profile.fingerprint, json.dumps(runtime)),
+        )
+    for row in rows:
+        row["model_profile_sha256"] = profile.fingerprint
+    _write_labels(labels, rows)
+    return db, labels, runtime
+
+
+def test_vllm_profile_v2_calibration_preserves_denominators_and_authority(tmp_path):
+    db, labels, _ = _vllm_fixture(tmp_path)
+    report = _eval(db, labels)
+    assert report["status"] == "OPERATOR_CALIBRATION_ONLY_NOT_ATTESTED"
+    assert report["complete_case_count"] == 20
+    contrast = report["by_category"]["contrast"]
+    assert (contrast["tp"], contrast["fp"], contrast["fn"], contrast["tn"]) == (10, 2, 0, 8)
+    metrics = report["execution_metrics"]
+    assert metrics["records_with_metrics"] == 20
+    assert metrics["by_field"]["client_elapsed_ms"]["p50"] == 123
+    assert metrics["by_field"]["provider_eval_count"]["missing_count"] == 20
+    assert not any(
+        report[key]
+        for key in (
+            "model_execution_attested",
+            "quality_verified",
+            "repair_authorized",
+            "release_ready",
+        )
+    )
+
+
+@pytest.mark.parametrize("mutation", ["digest", "wrong_provider", "extra_digest", "attestation"])
+def test_vllm_calibration_rejects_unbound_runtime(tmp_path, mutation):
+    db, labels, runtime = _vllm_fixture(tmp_path)
+    if mutation == "digest":
+        runtime["operator_deployment_digest"] = "sha256:" + "a" * 64
+    elif mutation == "wrong_provider":
+        runtime["source"] = "local_ollama"
+    elif mutation == "extra_digest":
+        runtime["local_model_digest_claim"] = MODEL_DIGEST
+    else:
+        runtime["attested"] = True
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE design_vlm_runs SET runtime_json=?", (json.dumps(runtime),))
+    with pytest.raises(CalibrationError):
+        _eval(db, labels)
