@@ -121,7 +121,7 @@ class RepairSessionStore:
             raise VisualSourceMismatch()
         return evidence
 
-    def _report(self, db, session_id, chain):
+    def _report(self, db, session_id, chain, *, reject_incompatible_background=False):
         runs, assets = [], []
         for ref in chain.runs:
             row = VisualRunJournal._find(db, ref.operation_id)
@@ -154,6 +154,16 @@ class RepairSessionStore:
         result = summarize_repair_progress(
             runs, assets, max_rounds=chain.max_rounds, background_transitions=transitions
         )
+        # A newly appended, proven background transition must be comparable
+        # under the same critic/renderer context. Reject before persisting
+        # instead of consuming a round and closing an otherwise open session.
+        # Historical reports and ordinary typography comparisons stay readable.
+        if (
+            reject_incompatible_background
+            and chain.runs[-1].revision in transitions
+            and result["comparisons"][-1]["reason"] == "SOURCE_CONTEXT_CHANGED"
+        ):
+            raise VisualSourceMismatch()
         is_open = result["next_action"] in ("REVIEW_FIRST_PROPOSAL", "REVIEW_NEXT_PROPOSAL")
         return {
             **result,
@@ -271,7 +281,9 @@ class RepairSessionStore:
                 updated = RepairProgressRequest(
                     runs=[*chain.runs, payload.run], max_rounds=chain.max_rounds
                 )
-                report = self._report(db, session_id, updated)
+                report = self._report(
+                    db, session_id, updated, reject_incompatible_background=True
+                )
                 db.execute(
                     "UPDATE design_repair_sessions SET runs_json = ? WHERE session_id = ?",
                     (json.dumps(report["runs"]), session_id),
