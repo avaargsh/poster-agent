@@ -24,6 +24,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2
 RUN uv sync --locked --no-dev --extra ocr --extra raster \
     && uv pip install --python .venv/bin/python paddlepaddle==3.2.0 --index-url https://www.paddlepaddle.org.cn/packages/stable/cpu/ \
     && uv --offline --no-cache sync --locked --no-dev --extra ocr --extra raster --inexact --check
+RUN uv pip install --python .venv/bin/python --index-url https://pypi.org/simple protobuf==6.33.6 \
+    && uv --offline --no-cache pip check --python .venv/bin/python \
+    && uv --offline --no-cache sync --locked --no-dev --extra ocr --extra raster --inexact --check
 ENV HOME=/home/poster OMP_NUM_THREADS=2
 USER poster
 RUN python -c "import cairosvg, paddle, paddleocr; assert cairosvg.__version__ == '2.9.1'; assert paddle.__version__ == '3.2.0'; assert paddleocr.__version__ == '3.3.0'"
