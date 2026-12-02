@@ -51,6 +51,7 @@ interface Recent {
     id: string;
     title: string;
 }
+type CanvasPanel = 'inspector' | 'proposals' | 'export' | 'history' | 'agent' | 'repair' | 'backgroundRepair';
 type FailedEdit =
     | { kind: 'command'; id: string; request: EditRequest }
     | { kind: 'proposal'; id: string; proposalId: string };
@@ -105,7 +106,7 @@ export function CanvasApp() {
     const [recent, setRecent] = useState(recentDesigns);
     const [openId, setOpenId] = useState('');
     const [storageNotice, setStorageNotice] = useState('');
-    const [panel, setPanel] = useState<'inspector' | 'proposals' | 'export' | 'history' | 'agent' | 'repair' | 'backgroundRepair'>(
+    const [panel, setPanel] = useState<CanvasPanel>(
         () => (new URL(location.href).searchParams.has('proposal') ? 'proposals' : 'inspector'),
     );
     const [proposalView, setProposalView] = useState<ProposalView | null>(null);
@@ -121,6 +122,40 @@ export function CanvasApp() {
     const loadController = useRef<AbortController | null>(null);
     const stage = useRef<HTMLElement>(null);
     const revealStage = useRef(false);
+    const toolPanel = useRef<HTMLElement>(null);
+    const [handoff, setHandoff] = useState<{ target: 'panel' | 'stage' } | null>(null);
+    // Explicit tool navigation and preview actions on the stacked layout only.
+    // Async refreshes, ordinary saves and direct URLs never request this handoff.
+    const requestHandoff = useCallback((target: 'panel' | 'stage') => {
+        if (window.matchMedia('(max-width: 780px)').matches) setHandoff({ target });
+    }, []);
+    useLayoutEffect(() => {
+        if (!handoff || !window.matchMedia('(max-width: 780px)').matches) return;
+        const target = handoff.target === 'panel' ? toolPanel.current : stage.current;
+        target?.focus({ preventScroll: true });
+        target?.scrollIntoView({ block: 'start' });
+    }, [handoff]);
+
+    function toggleTool(tool: Exclude<CanvasPanel, 'inspector'>) {
+        if (panel === tool) {
+            setPanel('inspector');
+        } else {
+            setPanel(tool);
+            requestHandoff('panel');
+        }
+    }
+    function closeTool() {
+        setPanel('inspector');
+        requestHandoff('panel');
+    }
+    const previewProposal = useCallback((view: ProposalView | null, reveal = false) => {
+        setProposalView(view);
+        if (reveal) requestHandoff('stage');
+    }, [requestHandoff]);
+    const previewHistory = useCallback((view: HistoryView | null, reveal = false) => {
+        setHistoryView(view);
+        if (reveal) requestHandoff('stage');
+    }, [requestHandoff]);
 
     // Only an explicitly requested, successful preview moves focus. Wait until
     // the loaded design and collapsed creation form have committed to the DOM.
@@ -513,9 +548,10 @@ export function CanvasApp() {
                 <div className="canvas-history-actions">
                     <button
                         type="button"
+                        aria-pressed={panel === 'agent'}
                         disabled={!design || Boolean(busy)}
                         onClick={() => {
-                            setPanel((current) => (current === 'agent' ? 'inspector' : 'agent'));
+                            toggleTool('agent');
                             setProposalView(null);
                             setHistoryView(null);
                         }}
@@ -524,9 +560,10 @@ export function CanvasApp() {
                     </button>
                     <button
                         type="button"
+                        aria-pressed={panel === 'repair'}
                         disabled={!design || writeDisabled || hasDraft}
                         onClick={() => {
-                            setPanel((current) => (current === 'repair' ? 'inspector' : 'repair'));
+                            toggleTool('repair');
                             setProposalView(null);
                             setHistoryView(null);
                         }}
@@ -535,9 +572,10 @@ export function CanvasApp() {
                     </button>
                     <button
                         type="button"
+                        aria-pressed={panel === 'backgroundRepair'}
                         disabled={!design || writeDisabled || hasDraft}
                         onClick={() => {
-                            setPanel((current) => current === 'backgroundRepair' ? 'inspector' : 'backgroundRepair');
+                            toggleTool('backgroundRepair');
                             setProposalView(null);
                             setHistoryView(null);
                         }}
@@ -546,11 +584,10 @@ export function CanvasApp() {
                     </button>
                     <button
                         type="button"
+                        aria-pressed={panel === 'proposals'}
                         disabled={!design || Boolean(busy)}
                         onClick={() => {
-                            setPanel((current) =>
-                                current === 'proposals' ? 'inspector' : 'proposals',
-                            );
+                            toggleTool('proposals');
                             setProposalView(null);
                             setHistoryView(null);
                         }}
@@ -559,6 +596,7 @@ export function CanvasApp() {
                     </button>
                     <button
                         type="button"
+                        aria-pressed={panel === 'export'}
                         disabled={
                             !design ||
                             !session?.svg ||
@@ -568,18 +606,17 @@ export function CanvasApp() {
                             Boolean(historyView)
                         }
                         onClick={() => {
-                            setPanel((current) => (current === 'export' ? 'inspector' : 'export'));
+                            toggleTool('export');
                         }}
                     >
                         审核与导出
                     </button>
                     <button
                         type="button"
+                        aria-pressed={panel === 'history'}
                         disabled={!design || Boolean(busy)}
                         onClick={() => {
-                            setPanel((current) =>
-                                current === 'history' ? 'inspector' : 'history',
-                            );
+                            toggleTool('history');
                             setProposalView(null);
                             setHistoryView(null);
                         }}
@@ -805,6 +842,15 @@ export function CanvasApp() {
                 {session ? (
                     <Stage
                         stageRef={stage}
+                        returnToPanel={panel === 'proposals' || panel === 'history' ? {
+                            label: panel === 'proposals' ? '返回修改建议' : '返回历史版本',
+                            status: historyView
+                                ? `只读历史预览 · 版本 ${historyView.design.revision}`
+                                : proposalView
+                                  ? `只读建议预览 · 基于版本 ${proposalView.proposal.base_revision}`
+                                  : `当前保存版本 ${session.design.revision}`,
+                            onReturn: () => requestHandoff('panel'),
+                        } : undefined}
                         design={displayed ?? session.design}
                         svg={historyView?.svg ?? proposalView?.svg ?? session.svg}
                         selected={selected}
@@ -826,74 +872,82 @@ export function CanvasApp() {
                 )}
                 {design && panel === 'backgroundRepair' ? (
                     <BackgroundRepairPanel
+                        panelRef={toolPanel}
                         key={`${design.document_id}:${design.revision}`}
                         design={design}
                         disabled={writeDisabled || hasDraft}
-                        onClose={() => setPanel('inspector')}
+                        onClose={closeTool}
                         onApply={(candidate, token) => completeBackgroundApplication(token, candidate)}
                         onRecover={(token) => completeBackgroundApplication(token)}
                     />
                 ) : design && panel === 'repair' ? (
                     <RepairPanel
+                        panelRef={toolPanel}
                         key={`${design.document_id}:${design.revision}`}
                         design={design}
                         disabled={writeDisabled || hasDraft}
-                        onClose={() => setPanel('inspector')}
+                        onClose={closeTool}
                         onProposal={(id) => {
                             const url = new URL(location.href);
                             url.searchParams.set('proposal', id);
                             history.replaceState(null, '', url);
                             setProposalView(null);
                             setPanel('proposals');
+                            requestHandoff('panel');
                         }}
                     />
                 ) : design && panel === 'agent' ? (
                     <AgentPanel
+                        panelRef={toolPanel}
                         key={design.document_id}
                         design={design}
                         busy={writeDisabled}
                         drafts={agentDrafts.current}
-                        onClose={() => setPanel('inspector')}
+                        onClose={closeTool}
                         onProposal={(id) => {
                             const url = new URL(location.href);
                             url.searchParams.set('proposal', id);
                             history.replaceState(null, '', url);
                             setPanel('proposals');
+                            requestHandoff('panel');
                             setProposalView(null);
                         }}
                     />
                 ) : design && panel === 'history' ? (
                     <HistoryPanel
+                        panelRef={toolPanel}
                         key={`${design.document_id}:${design.revision}`}
                         design={design}
                         busy={writeDisabled}
                         hasDraft={hasDraft}
                         view={historyView}
-                        onPreview={setHistoryView}
+                        onPreview={previewHistory}
                         onRestore={(revision) => submit([{ op: 'restore_revision', revision }])}
                         onReload={() => void open(design.document_id, { discardConfirmed: true })}
                         onClose={() => {
                             setHistoryView(null);
-                            setPanel('inspector');
+                            closeTool();
                         }}
                     />
                 ) : design && panel === 'export' ? (
                     <ExportPanel
+                        panelRef={toolPanel}
                         key={`${design.document_id}:${design.revision}`}
                         design={design}
                         disabled={writeDisabled || hasDraft || !session?.svg}
-                        onClose={() => setPanel('inspector')}
+                        onClose={closeTool}
                     />
                 ) : design && panel === 'proposals' ? (
                     <ProposalPanel
+                        panelRef={toolPanel}
                         key={design.document_id}
                         design={design}
                         busy={writeDisabled}
                         hasDraft={hasDraft}
-                        onPreview={setProposalView}
+                        onPreview={previewProposal}
                         onApply={applySuggestion}
                         onClose={() => {
-                            setPanel('inspector');
+                            closeTool();
                             setProposalView(null);
                             const url = new URL(location.href);
                             url.searchParams.delete('proposal');
@@ -902,6 +956,7 @@ export function CanvasApp() {
                     />
                 ) : design && node ? (
                     <Inspector
+                        panelRef={toolPanel}
                         key={`${design.document_id}:${inspectorEpoch}:${node.node_id}`}
                         design={design}
                         node={node}
@@ -911,7 +966,7 @@ export function CanvasApp() {
                         onDirtyChange={markDirty}
                     />
                 ) : (
-                    <aside className="canvas-inspector canvas-inspector-empty">
+                    <aside ref={toolPanel} tabIndex={-1} aria-label="图层属性" className="canvas-inspector canvas-inspector-empty">
                         <h2>图层属性</h2>
                         <p>选择图层后，在此调整内容、位置和外观。</p>
                     </aside>

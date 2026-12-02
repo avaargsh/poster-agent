@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { Ref } from 'react';
 import { ArrowDown, ArrowUp, LockKeyhole, UnlockKeyhole } from 'lucide-react';
 import type { FormEvent } from 'react';
 import { layerName } from './api';
@@ -12,6 +13,7 @@ import {
 import type { InspectorDraft } from './inspectorDraft';
 
 export function Inspector({
+    panelRef,
     design,
     node,
     busy,
@@ -19,6 +21,7 @@ export function Inspector({
     drafts,
     onDirtyChange,
 }: {
+    panelRef: Ref<HTMLElement>;
     design: Design;
     node: DesignNode;
     busy: boolean;
@@ -120,7 +123,7 @@ export function Inspector({
     }
 
     return (
-        <aside className="canvas-inspector" aria-label="图层属性">
+        <aside ref={panelRef} tabIndex={-1} className="canvas-inspector" aria-label="图层属性">
             <div className="canvas-panel-title">
                 <h2>{layerName(node)}</h2>
                 <span>

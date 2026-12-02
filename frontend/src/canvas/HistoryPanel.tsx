@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { Ref } from 'react';
 import type { Design } from './api';
 import { readHistoricalView, readRevisionPage } from './history';
 import type { HistoryView, RevisionPage } from './history';
@@ -17,6 +18,7 @@ const labels: Record<string, string> = {
 };
 
 export function HistoryPanel({
+    panelRef,
     design,
     busy,
     hasDraft,
@@ -26,11 +28,12 @@ export function HistoryPanel({
     onReload,
     onClose,
 }: {
+    panelRef: Ref<HTMLElement>;
     design: Design;
     busy: boolean;
     hasDraft: boolean;
     view: HistoryView | null;
-    onPreview: (view: HistoryView | null) => void;
+    onPreview: (view: HistoryView | null, reveal?: boolean) => void;
     onRestore: (revision: number) => Promise<boolean>;
     onReload: () => void;
     onClose: () => void;
@@ -80,7 +83,7 @@ export function HistoryPanel({
         try {
             const next = await readHistoricalView(design.document_id, revision, control.signal);
             if (!control.signal.aborted) {
-                onPreview(next);
+                onPreview(next, true);
             }
         } catch (reason) {
             if (!control.signal.aborted)
@@ -98,7 +101,7 @@ export function HistoryPanel({
     }, []);
     const stale = page !== null && page.current_revision !== design.revision;
     return (
-        <aside className="canvas-inspector canvas-history" aria-label="历史版本">
+        <aside ref={panelRef} tabIndex={-1} className="canvas-inspector canvas-history" aria-label="历史版本">
             <div className="canvas-history-heading">
                 <h2>历史版本</h2>
                 <button type="button" onClick={onClose}>

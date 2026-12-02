@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { Ref } from 'react';
 import { request } from './api';
 import type { Design } from './api';
 import { prepareBackground, submitBackground, readBackground, downloadCandidate } from './backgroundRepair';
@@ -24,7 +25,8 @@ function PngPreview({ blob, label }: { blob: Blob; label: string }) {
     </figure>;
 }
 
-export function BackgroundRepairPanel({ design, disabled, onClose, onApply, onRecover }: {
+export function BackgroundRepairPanel({ panelRef, design, disabled, onClose, onApply, onRecover }: {
+    panelRef: Ref<HTMLElement>;
     design: Design; disabled: boolean; onClose: () => void;
     onApply: (candidate: BackgroundReceipt, token: string) => Promise<boolean>;
     onRecover: (token: string) => Promise<boolean>;
@@ -180,7 +182,7 @@ export function BackgroundRepairPanel({ design, disabled, onClose, onApply, onRe
         }
     }
 
-    return <aside className="canvas-inspector canvas-agent" aria-label="背景局部修复" aria-busy={busy}>
+    return <aside ref={panelRef} tabIndex={-1} className="canvas-inspector canvas-agent" aria-label="背景局部修复" aria-busy={busy}>
         <div className="canvas-panel-title">
             <h2>背景局部修复</h2>
             <button type="button" disabled={busy} onClick={onClose}>返回属性</button>

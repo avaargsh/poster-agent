@@ -1,14 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
+import type { Ref } from 'react';
 import { CanvasError } from './api';
 import type { Design } from './api';
 import { approveTarget, downloadApproved, readApprovalTarget } from './exports';
 import type { ApprovalTarget } from './exports';
 
 export function ExportPanel({
+    panelRef,
     design,
     disabled,
     onClose,
 }: {
+    panelRef: Ref<HTMLElement>;
     design: Design;
     disabled: boolean;
     onClose: () => void;
@@ -99,7 +102,7 @@ export function ExportPanel({
     }
 
     return (
-        <aside className="canvas-inspector canvas-export" aria-label="审核与导出" aria-busy={busy}>
+        <aside ref={panelRef} tabIndex={-1} className="canvas-inspector canvas-export" aria-label="审核与导出" aria-busy={busy}>
             <div className="canvas-export-heading">
                 <h2>审核与导出</h2>
                 <button type="button" onClick={onClose}>

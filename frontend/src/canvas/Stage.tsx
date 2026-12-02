@@ -18,6 +18,7 @@ interface Drag {
 
 export function Stage({
     stageRef,
+    returnToPanel,
     design,
     svg,
     selected,
@@ -27,6 +28,7 @@ export function Stage({
     onEdit,
 }: {
     stageRef: Ref<HTMLElement>;
+    returnToPanel?: { label: string; status: string; onReturn: () => void };
     design: Design;
     svg: string | null;
     selected: string | null;
@@ -174,6 +176,14 @@ export function Stage({
                     {design.page.width} × {design.page.height}
                 </span>
                 <span>{node ? layerName(node) : '选择一个图层开始编辑'}</span>
+                {returnToPanel && (
+                    <>
+                        <button type="button" className="canvas-stage-return" onClick={returnToPanel.onReturn}>
+                            {returnToPanel.label}
+                        </button>
+                        <p className="canvas-stage-preview-status">{returnToPanel.status}</p>
+                    </>
+                )}
             </div>
             <div className="canvas-scrollport" ref={viewport}>
                 <div
