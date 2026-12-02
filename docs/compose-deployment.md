@@ -13,6 +13,8 @@ curl -fsS http://127.0.0.1:8000/health
 
 打开 http://127.0.0.1:8000，选择本地背景。无需 GPU 或云端 Key。远程服务器仅建议通过 SSH 本地端口转发访问（例如 ssh -L 8000:127.0.0.1:8000 user@server）。
 
+两个应用镜像（`default` / `ocr`）均内置 CairoSVG 2.9.1、系统 Cairo 动态库与 Fontconfig，并沿用 Noto CJK 字体，用于批准版 PNG 导出和画布背景修复的确定性栅格化。CairoSVG 在镜像构建中显式固定版本，其传递依赖及系统软件包尚未完全锁定；宿主机 `uv sync` 的可选栅格化依赖策略不变。默认镜像仍不包含 PaddleOCR/PaddlePaddle，不会启动或下载模型权重。容器冒烟测试会实际渲染 DesignDocument 并校验尺寸与栅格化版本。
+
 ## NVIDIA GPU 模型服务
 
 安装匹配驱动和 NVIDIA Container Toolkit，运行 nvidia-smi 核对可用设备；先选择一个有足够显存的 GPU，默认配置不代表显存已验证。版本固定为 v0.32.0，可按官方 recipe 显式覆盖镜像及模型；不要混装不兼容的 vLLM / Omni 版本。
@@ -38,7 +40,7 @@ POSTER_IMAGE_PROVIDER=vllm_omni GENERATION_GPU=0 EDIT_GPU=1 VISION_GPU=2 \
 - 8092：Qwen-Image-Edit-2511，/v1/images/edits
 - 8093：Qwen2.5-VL-7B-Instruct，/v1/chat/completions
 
-图像编辑和视觉理解已提供独立模型容器、复用适配器及显式候选图/视觉诊断 CLI。画布已支持与当前批准版本绑定的背景遮罩和持久化编辑候选（#186、#187）；需显式启用 `POSTER_DESIGN_MASKED_REPAIR_ENABLED=1` 并准备 `edit` Profile，由 named export reviewer 提交，详见[画布修复与候选](design-repair-plan-preview.md#persistent-background-repair-candidates)。候选不会自动写入设计或产生新审批。持久化 Visual Critic 仍使用独立的本地 Ollama adapter，启用 Compose `vision` Profile 不会自动启用或替代该账本；详见[本地 VLM 执行](design-vlm-shadow-runs.md)。不能把服务健康或接口返回视为商品质量验收。可选 CPU OCR 镜像已通过构建和容器启动冒烟测试；真实 OCR 模型推理、商品精度及生产级权限仍待独立验证。单 GPU 环境请分时运行模型，先停止不需要的服务；服务未启动时对应能力不可用。默认 GPU 0/1/2 为不同设备，并非自动调度。量化、缓存和并行参数需按具体模型、显卡及官方 recipe 验证后配置。
+图像编辑和视觉理解已提供独立模型容器、复用适配器及显式候选图/视觉诊断 CLI。画布已支持与当前批准版本绑定的背景遮罩和持久化编辑候选（#186、#187）；需显式启用 `POSTER_DESIGN_MASKED_REPAIR_ENABLED=1` 并准备 `edit` Profile，由 named export reviewer 提交，详见[画布修复与候选](design-repair-plan-preview.md#persistent-background-repair-candidates)。候选不会自动写入设计或产生新审批。持久化 Visual Critic 复用同一个 SQLite 账本，支持本地 Ollama（profile v1）和 Compose vision vLLM（profile v2）。启用 `vision` Profile 不会自动开启视觉检测；仍需显式设置 `POSTER_DESIGN_VLM_RUNS_ENABLED=1`、匹配服务模型的 `POSTER_DESIGN_VLM_MODEL_CONFIG_JSON` 和命名审核权限，详见[本地 VLM 执行](design-vlm-shadow-runs.md#optional-vllm-provider-profile-v2)。不能把服务健康或接口返回视为商品质量验收。可选 CPU OCR 镜像已通过构建和容器启动冒烟测试；真实 OCR 模型推理、商品精度及生产级权限仍待独立验证。单 GPU 环境请分时运行模型，先停止不需要的服务；服务未启动时对应能力不可用。默认 GPU 0/1/2 为不同设备，并非自动调度。量化、缓存和并行参数需按具体模型、显卡及官方 recipe 验证后配置。
 
 ## 运维
 
@@ -86,7 +88,7 @@ docker compose exec -T poster python -m scripts.model_smoke edit vision --infer
 uv run --locked python -m pytest -q tests/test_deployment_preflight.py tests/test_model_smoke.py tests/test_omni_image_provider.py
 ```
 
-参考对应固定版本协议：https://docs.vllm.ai/projects/vllm-omni/en/v0.32.0/serving/ 。当前 Visual Critic 的 Ollama digest 证据契约保持不变；vLLM 模型名称不是权重 digest，后续接入需要独立 provider 身份和运行账本版本，不能复用 Ollama 的真实性字段。
+参考对应固定版本协议：https://docs.vllm.ai/projects/vllm-omni/en/v0.32.0/serving/ 。Visual Critic profile v2 已使用独立的 `operator_deployment_digest` 记录操作员声明的 vLLM 部署身份，保留 v1 Ollama 的 digest 契约；模型名称、部署摘要和健康检查均不构成权重或模型执行真实性证明。
 
 ## 本地图片编辑候选与视觉诊断
 

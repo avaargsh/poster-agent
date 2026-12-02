@@ -51,6 +51,8 @@ and duplicate policy object keys fail closed.
 | `approve` | `POST /api/designs/{document_id}/approvals` |
 | `export` | `GET /api/designs/{document_id}/revisions/{revision}/approved.svg` |
 | `audit.read` | `GET /api/designs/{document_id}/approvals` |
+| `export` | Approved PNG, background mask and background candidate generation/read |
+| `export` + `repair.apply` | `POST /api/designs/{document_id}/revisions/{revision}/background-candidates/{operation_id}/apply` |
 
 Unknown/missing bearer => 401. A valid principal without the requested scope
 => 403. `X-Actor` headers are never treated as authenticated identity.
@@ -58,6 +60,57 @@ Unknown/missing bearer => 401. A valid principal without the requested scope
 Preview, create, edit, approval-target and the Brief linkage API retain their
 separate existing local security boundaries; this is **not full-document
 access control**.
+
+## Explicit background application (opt-in)
+
+Configure the intended candidate owner **before** approving the source revision
+or generating candidates. In the policy example above, replace the exporter's
+scope list with `["export", "repair.apply"]` only if that reviewer is explicitly
+authorized to change the design. `repair.apply` alone does not grant export
+or approval rights; an export-only reviewer cannot apply candidates.
+An absent reviewer policy never authorizes background application.
+
+Both execution switches default to off. For a local deployment with the
+required edit model, configure the following in the existing local environment
+or Compose configuration, then restart the service:
+
+```dotenv
+POSTER_DESIGN_MASKED_REPAIR_ENABLED=1
+POSTER_DESIGN_BACKGROUND_APPLY_ENABLED=1
+```
+
+The first switch admits background candidate generation; the second admits
+explicit application. Neither switch installs models, grants reviewer scopes,
+or authorizes publication. See [Compose deployment](compose-deployment.md)
+for model configuration and resource requirements. Do not expose the service
+to the public network.
+
+Use an approved current revision, obtain its approved PNG and matching mask,
+then generate and verify the candidate. Apply through the route in the table
+with the same named candidate owner and exact policy digest, providing:
+
+```json
+{"candidate_sha256": "<candidate SHA-256>", "confirm": true}
+```
+
+The operation ID is in the URL. The server checks the candidate bytes and
+protected pixels, creates a new design revision with the independently derived
+background asset, and leaves the new revision **unapproved**. A successful
+application returns HTTP 201; an exact authorized replay returns HTTP 200.
+Neither receipt establishes quality verification or release readiness.
+
+On a timeout or disconnected response, retain the original operation ID,
+source revision and candidate digest; inspect the original operation and
+current design, and only explicitly replay the same authorized request if
+needed. Do not automatically submit a new candidate or infer success from a
+changed head. The generation receipt alone is not proof of application.
+An old successful application response may refer to a historical revision;
+reload the current design rather than replacing a newer head.
+
+Policy changes (including adding scopes) change the digest for the entire
+policy. Previously bound approvals and candidates do not automatically
+become usable under the new policy. Keep credentials out of logs and Git,
+and create a new revision and approval under the intended policy when needed.
 
 ## Durable evidence and revocation
 
