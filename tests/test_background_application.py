@@ -227,3 +227,87 @@ def test_normal_command_cannot_reserve_background_application_identity(scene):
     with pytest.raises(IdempotencyConflictError):
         repo.execute(doc.document_id, command)
     assert repo.get(doc.document_id) == result.document
+
+
+def test_read_application_receipt_is_read_only_and_survives_newer_head(scene):
+    repo, doc, reviewer, operation, digest, calls = scene
+    args = (doc.document_id, doc.revision, operation, digest)
+    with pytest.raises(NotFoundError):
+        repo.read_background_application(*args, reviewer=reviewer)
+    assert calls == []
+    applied = _apply(repo, doc, reviewer, operation, digest)
+    reopened = DesignRepository(repo.db_path, repo.asset_dir)
+    receipt = reopened.read_background_application(*args, reviewer=reviewer)
+    assert receipt == {
+        "document_id": doc.document_id,
+        "source_revision": 1,
+        "operation_id": operation,
+        "candidate_sha256": digest,
+        "command_id": applied.command_id,
+        "applied_revision": 2,
+        "current_revision": 2,
+        "quality_verified": False,
+        "release_ready": False,
+    }
+    reopened.execute(
+        doc.document_id,
+        CommandBatch(
+            command_id="advance-after-application",
+            expected_revision=2,
+            actor="user",
+            operations=[Undo()],
+        ),
+    )
+    assert reopened.read_background_application(*args, reviewer=reviewer) == {
+        **receipt,
+        "current_revision": 3,
+    }
+    assert reopened.get(doc.document_id).revision == 3
+    assert calls == [operation]
+
+
+def test_read_application_receipt_rejects_wrong_identity_and_corrupt_journal(scene):
+    repo, doc, reviewer, operation, digest, calls = scene
+    _apply(repo, doc, reviewer, operation, digest)
+    args = (doc.document_id, doc.revision, operation, digest)
+    for other in (
+        ReviewerContext("another", reviewer.policy_digest),
+        ReviewerContext(reviewer.principal_id, "f" * 64),
+    ):
+        with pytest.raises(NotFoundError):
+            repo.read_background_application(*args, reviewer=other)
+    with pytest.raises(IdempotencyConflictError):
+        repo.read_background_application(*args[:3], "0" * 64, reviewer=reviewer)
+    with repo._write_transaction() as db:
+        db.execute(
+            "UPDATE commands SET result_revision = 1 WHERE document_id = ? AND command_id = ?",
+            (doc.document_id, "apply_" + operation),
+        )
+    with pytest.raises(StorageError):
+        repo.read_background_application(*args, reviewer=reviewer)
+    assert repo.get(doc.document_id).revision == 2
+    assert calls == [operation]
+
+
+@pytest.mark.parametrize(
+    "statement,params",
+    [
+        ("UPDATE commands SET result_revision = ? WHERE command_id = ?", (1,)),
+        ("UPDATE commands SET request_json = ? WHERE command_id = ?", ("{}",)),
+        ("UPDATE commands SET actor = ? WHERE command_id = ?", ("agent",)),
+        ("UPDATE revisions SET parent_revision = ? WHERE command_id = ?", (None,)),
+    ],
+)
+def test_apply_replay_rejects_corrupted_committed_receipt(scene, statement, params):
+    repo, doc, reviewer, operation, digest, calls = scene
+    applied = _apply(repo, doc, reviewer, operation, digest)
+    with repo._write_transaction() as db:
+        db.execute(statement, (*params, applied.command_id))
+    with pytest.raises(StorageError):
+        _apply(repo, doc, reviewer, operation, digest)
+    with pytest.raises(StorageError):
+        repo.read_background_application(
+            doc.document_id, doc.revision, operation, digest, reviewer=reviewer
+        )
+    assert repo.get(doc.document_id) == applied.document
+    assert calls == [operation]
