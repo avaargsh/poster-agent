@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
     ArrowLeft,
@@ -119,6 +119,18 @@ export function CanvasApp() {
     const receipt = useRef<FailedEdit | null>(null);
     const loadSequence = useRef(0);
     const loadController = useRef<AbortController | null>(null);
+    const stage = useRef<HTMLElement>(null);
+    const revealStage = useRef(false);
+
+    // Only an explicitly requested, successful preview moves focus. Wait until
+    // the loaded design and collapsed creation form have committed to the DOM.
+    useLayoutEffect(() => {
+        if (busy || !revealStage.current) return;
+        revealStage.current = false;
+        if (!window.matchMedia('(max-width: 520px)').matches) return;
+        stage.current?.focus({ preventScroll: true });
+        stage.current?.scrollIntoView({ block: 'start' });
+    }, [busy]);
     const markDirty = useCallback((id: string, dirty: boolean) => {
         setDirtyNodes((current) => (current[id] === dirty ? current : { ...current, [id]: dirty }));
     }, []);
@@ -192,7 +204,10 @@ export function CanvasApp() {
             );
     }
 
-    const open = useCallback(async (id: string, discardConfirmed = false) => {
+    const open = useCallback(async (
+        id: string,
+        { discardConfirmed = false, reveal = false } = {},
+    ) => {
         // All navigation paths (including popstate) share the same guard. Only
         // controls explicitly labelled as discarding the draft may bypass the prompt.
         if (writing.current || (!discardConfirmed && (receipt.current || !confirmDiscardDraft()))) {
@@ -224,6 +239,7 @@ export function CanvasApp() {
             receipt.current = null;
             setFailedEdit(null);
             setNotice(previewError);
+            revealStage.current = reveal && svg !== null;
         } catch (error) {
             if (sequence === loadSequence.current && !controller.signal.aborted) {
                 if (active.current) setDocumentUrl(active.current.design.document_id);
@@ -276,6 +292,7 @@ export function CanvasApp() {
             formElement.reset();
             try {
                 adopt(design, await readPreview(design));
+                revealStage.current = true;
             } catch {
                 setNotice({
                     code: 'PREVIEW_FAILED',
@@ -451,6 +468,7 @@ export function CanvasApp() {
             if (sequence === loadSequence.current) {
                 adopt(snapshot.design, svg);
                 setNotice(null);
+                revealStage.current = true;
             }
         } catch (error) {
             if (sequence === loadSequence.current)
@@ -618,7 +636,7 @@ export function CanvasApp() {
                         <button
                             type="button"
                             disabled={Boolean(busy)}
-                            onClick={() => void open(design.document_id, true)}
+                            onClick={() => void open(design.document_id, { discardConfirmed: true })}
                         >
                             放弃草稿并载入最新版本
                         </button>
@@ -695,7 +713,7 @@ export function CanvasApp() {
                         <form
                             onSubmit={(event) => {
                                 event.preventDefault();
-                                void open(openId);
+                                void open(openId, { reveal: true });
                             }}
                         >
                             <label className="canvas-field">
@@ -720,7 +738,7 @@ export function CanvasApp() {
                                         type="button"
                                         title={item.id}
                                         disabled={writeDisabled}
-                                        onClick={() => void open(item.id)}
+                                        onClick={() => void open(item.id, { reveal: true })}
                                     >
                                         {item.title}
                                     </button>
@@ -737,7 +755,7 @@ export function CanvasApp() {
                         currentId={design?.document_id ?? null}
                         revision={design?.revision ?? null}
                         disabled={writeDisabled}
-                        onOpen={(id) => void open(id)}
+                        onOpen={(id) => void open(id, { reveal: true })}
                     />
                     {design && (
                         <section className="canvas-layer-list" aria-label="图层列表">
@@ -786,6 +804,7 @@ export function CanvasApp() {
                 </aside>
                 {session ? (
                     <Stage
+                        stageRef={stage}
                         design={displayed ?? session.design}
                         svg={historyView?.svg ?? proposalView?.svg ?? session.svg}
                         selected={selected}
@@ -852,7 +871,7 @@ export function CanvasApp() {
                         view={historyView}
                         onPreview={setHistoryView}
                         onRestore={(revision) => submit([{ op: 'restore_revision', revision }])}
-                        onReload={() => void open(design.document_id, true)}
+                        onReload={() => void open(design.document_id, { discardConfirmed: true })}
                         onClose={() => {
                             setHistoryView(null);
                             setPanel('inspector');

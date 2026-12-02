@@ -570,6 +570,134 @@ def draft_navigation_guard(page, origin: str, product: bytes):
     )
 
 
+def mobile_preview_handoff(page, origin: str, product: bytes, screenshots: Path):
+    """On stacked layouts, explicit successful navigation reveals the result, not the form."""
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(origin + "/canvas", wait_until="networkidle")
+    stage = page.get_by_role("region", name="设计预览", exact=True)
+
+    def revealed():
+        expect(page.locator(".canvas-save-status")).to_have_text("已保存 · 版本 1")
+        expect(page.locator(".canvas-surface > svg")).to_be_visible()
+        expect(stage).to_be_focused()
+        assert page.locator(".canvas-paper").evaluate(
+            """paper => {
+                const rect = paper.getBoundingClientRect();
+                return rect.top >= -1 && rect.bottom <= innerHeight + 1
+                    && rect.left >= -1 && rect.right <= innerWidth + 1;
+            }"""
+        ), "the complete fitted poster must be in the mobile viewport"
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert page.locator(".canvas-history-actions button").evaluate_all(
+            "buttons => buttons.every(button => getComputedStyle(button).whiteSpace === 'nowrap')"
+        ), "action labels must not wrap into vertical text"
+
+    def create(title):
+        if not page.locator(".canvas-create").evaluate("element => element.open"):
+            page.locator(".canvas-create summary").click()
+        page.get_by_label("商品图片", exact=True).set_input_files(
+            {"name": "synthetic.png", "mimeType": "image/png", "buffer": product}
+        )
+        page.get_by_label("新设计主标题", exact=True).fill(title)
+        page.get_by_label("新设计活动价", exact=True).fill("99.90")
+        page.get_by_role("button", name="创建画布", exact=True).click()
+        revealed()
+        return page.get_by_label("当前设计 ID", exact=True).input_value()
+
+    first = create("手机首次创建")
+    page.screenshot(path=str(screenshots / "mobile-preview-created.png"))
+    second = create("手机再次创建")
+    assert first != second
+
+    page.locator(".canvas-open summary").click()
+    page.get_by_label("打开设计 ID", exact=True).fill(first)
+    page.get_by_role("button", name="打开设计", exact=True).click()
+    revealed()
+    expect(page.get_by_label("当前设计 ID", exact=True)).to_have_value(first)
+
+    page.locator(".canvas-recent").get_by_role("button", name="手机再次创建").click()
+    revealed()
+    expect(page.get_by_label("当前设计 ID", exact=True)).to_have_value(second)
+
+    library = page.get_by_role("region", name="设计库")
+    library.get_by_role("button", name="手机首次创建").click()
+    revealed()
+    expect(page.get_by_label("当前设计 ID", exact=True)).to_have_value(first)
+
+    # Repeat the handoff on the smallest supported width and at the stacked
+    # layout breakpoint, without changing the saved document.
+    for width, target, expected_id in (
+        (320, "手机再次创建", second),
+        (520, "手机首次创建", first),
+    ):
+        page.set_viewport_size({"width": width, "height": 844})
+        library.get_by_role("button", name=target).click()
+        revealed()
+        expect(page.get_by_label("当前设计 ID", exact=True)).to_have_value(expected_id)
+    page.set_viewport_size({"width": 390, "height": 844})
+
+    # A failed preview must leave the recovery alert available; successful retry
+    # reveals the saved design without an additional creation or edit.
+    pattern = f"**/api/designs/{second}/revisions/1/preview.svg"
+    page.route(pattern, lambda route: route.abort("failed"))
+    library.get_by_role("button", name="手机再次创建").click()
+    expect(page.get_by_role("alert")).to_contain_text("预览加载失败")
+    expect(stage).not_to_be_focused()
+    expect(page.get_by_label("当前设计 ID", exact=True)).to_have_value(second)
+    page.unroute(pattern)
+    page.get_by_role("button", name="重试预览").click()
+    revealed()
+
+    # Ordinary edits must not scroll the user away from the inspector.
+    page.get_by_label("图层文案", exact=True).fill("编辑后不跳转")
+    page.get_by_role("button", name="保存修改", exact=True).click()
+    expect(page.locator(".canvas-save-status")).to_have_text("已保存 · 版本 2")
+    expect(stage).not_to_be_focused()
+    expect(page.get_by_label("图层文案", exact=True)).to_be_in_viewport()
+
+    # Failed open and cancelled dirty navigation do not reveal another design.
+    page.get_by_label("图层文案", exact=True).fill("保留未保存修改")
+    page.once("dialog", lambda dialog: dialog.dismiss())
+    library.get_by_role("button", name="手机首次创建").click()
+    expect(page.get_by_label("当前设计 ID", exact=True)).to_have_value(second)
+    expect(page.get_by_label("图层文案", exact=True)).to_have_value("保留未保存修改")
+    expect(stage).not_to_be_focused()
+    page.once("dialog", lambda dialog: dialog.accept())
+    pattern = f"**/api/designs/{first}"
+    page.route(pattern, lambda route: route.abort("failed"))
+    library.get_by_role("button", name="手机首次创建").click()
+    expect(page.get_by_role("alert")).to_contain_text("连接中断")
+    expect(page.get_by_label("图层文案", exact=True)).to_have_value("保留未保存修改")
+    expect(stage).not_to_be_focused()
+    page.unroute(pattern)
+
+    # Desktop already places the canvas alongside the form: no forced focus.
+    page.set_viewport_size({"width": 1440, "height": 1000})
+    page.once("dialog", lambda dialog: dialog.accept())
+    library.get_by_role("button", name="手机首次创建").click()
+    expect(page.get_by_label("当前设计 ID", exact=True)).to_have_value(first)
+    expect(page.locator(".canvas-surface > svg")).to_be_visible()
+    expect(stage).not_to_be_focused()
+    # Deep links and browser history loads retain normal browser focus/scroll behavior.
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(f"{origin}/canvas?document={second}", wait_until="networkidle")
+    expect(page.get_by_label("当前设计 ID", exact=True)).to_have_value(second)
+    expect(stage).not_to_be_focused()
+    page.evaluate(
+        "([target, active]) => { history.replaceState(null, '', '/canvas?document=' + target);"
+        " history.pushState(null, '', '/canvas?document=' + active); }",
+        [first, second],
+    )
+    page.go_back(wait_until="commit")
+    expect(page.get_by_label("当前设计 ID", exact=True)).to_have_value(first)
+    expect(stage).not_to_be_focused()
+    assert not errors, errors
+    print(
+        "PASS: mobile preview handoff/create/open/retry, no focus steal on edit/failure/cancel/desktop"
+    )
+
+
 def run(origin: str, screenshots: Path):
     screenshots.mkdir(parents=True, exist_ok=True)
     print(f"Canvas screenshots: {screenshots}", flush=True)
@@ -880,6 +1008,11 @@ def run(origin: str, screenshots: Path):
                 draft_navigation_guard(guard_page, origin, product)
             finally:
                 guard_page.close()
+            mobile_page = browser.new_page(viewport={"width": 390, "height": 844})
+            try:
+                mobile_preview_handoff(mobile_page, origin, product, screenshots)
+            finally:
+                mobile_page.close()
         finally:
             browser.close()
 

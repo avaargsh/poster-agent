@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import type { KeyboardEvent, PointerEvent } from 'react';
+import type { KeyboardEvent, PointerEvent, Ref } from 'react';
 import { Maximize2, Minus, Plus } from 'lucide-react';
 import { layerName } from './api';
 import type { Design, DesignNode, Operation } from './api';
@@ -17,6 +17,7 @@ interface Drag {
 }
 
 export function Stage({
+    stageRef,
     design,
     svg,
     selected,
@@ -25,6 +26,7 @@ export function Stage({
     onSelect,
     onEdit,
 }: {
+    stageRef: Ref<HTMLElement>;
     design: Design;
     svg: string | null;
     selected: string | null;
@@ -166,7 +168,7 @@ export function Stage({
     }
 
     return (
-        <section className="canvas-stage" aria-label="设计预览">
+        <section ref={stageRef} className="canvas-stage" aria-label="设计预览" tabIndex={-1}>
             <div className="canvas-stage-heading">
                 <span>
                     {design.page.width} × {design.page.height}
