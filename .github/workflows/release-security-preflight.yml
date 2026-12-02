@@ -662,6 +662,16 @@ jobs:
           uv python install 3.12
           uv lock --check
           uv sync --locked --extra mcp
+      - name: Match quick CI Chinese font environment
+        if: matrix.lane != 'checkpoint-green'
+        timeout-minutes: 4
+        run: |
+          if fc-list :lang=zh 2>/dev/null | grep -q .; then
+            echo "CJK fonts available"
+          else
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends fonts-wqy-microhei
+          fi
       - name: Validate optimized-mode checkpoint regression cases
         if: matrix.lane == 'checkpoint-green'
         run: uv run --no-sync python -m pytest tests/test_checkpoint_always_on_validation.py -q
@@ -692,6 +702,29 @@ jobs:
               raise SystemExit("Unexpected test collection")
           case = cases[0]
           failure = case.find("failure")
+          # Report only fixed categories, not raw tracebacks or exception strings.
+          if failure is not None:
+              body = failure.text or ""
+              categories = {
+                  "preflight_status": "assert response.status_code == 201",
+                  "apply_status": "assert client.post(",
+                  "recovery_status": "assert recovered.status_code == 200",
+                  "recovery_state": 'assert recovered.json()["status"] == "INTERRUPTED"',
+                  "missing_log": "assert any(",
+                  "traceback_leak": "assert all(r.exc_info",
+                  "marker_leak": "assert private_marker not in caplog.text",
+                  "path_leak": "assert str(tmp_path) not in caplog.text",
+              }
+              failed_line = next((line.strip()[1:].strip() for line in body.splitlines() if line.lstrip().startswith(">")), "")
+              matched = [key for key, needle in categories.items() if needle in failed_line]
+              print("Failure category:", ",".join(matched) or "unclassified")
+              print("pytest return code:", rc)
+              print("AssertionError:", "AssertionError" in body)
+              print("HTTPException:", "HTTPException" in body)
+              print("AttributeError:", "AttributeError" in body)
+              print("OSError:", "OSError" in body)
+              print("TypeError:", "TypeError" in body)
+              print("RuntimeError:", "RuntimeError" in body)
           if case.find("error") is not None or case.find("skipped") is not None:
               raise SystemExit("Unexpected error or skip")
           if os.environ["LANE"] == "batch-red":
