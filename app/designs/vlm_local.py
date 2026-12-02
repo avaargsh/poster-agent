@@ -366,9 +366,7 @@ def _inspect_vllm_png(png: bytes, profile: VLMModelProfile) -> VLMInspectionResu
     if not isinstance(usage, dict):
         raise VLMProviderUnavailable("local model execution metrics invalid")
     prompt_count = _provider_metric(usage, "prompt_tokens", maximum=_MAX_METRIC_TOKEN_COUNT)
-    completion_count = _provider_metric(
-        usage, "completion_tokens", maximum=_MAX_METRIC_TOKEN_COUNT
-    )
+    completion_count = _provider_metric(usage, "completion_tokens", maximum=_MAX_METRIC_TOKEN_COUNT)
     total_count = _provider_metric(usage, "total_tokens", maximum=2 * _MAX_METRIC_TOKEN_COUNT)
     if (
         total_count is not None
