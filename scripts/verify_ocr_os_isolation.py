@@ -295,7 +295,15 @@ def _interfaces(raw: str) -> list[str]:
 
 def _ipv4_routes(raw: str) -> list[str]:
     lines = raw.splitlines()
-    _require(bool(lines) and lines[0].startswith("Iface "), "missing IPv4 route table header")
+    # Linux /proc/net/route emits tab-separated columns and may pad them.
+    # Validate the actual header schema, not a whitespace-specific prefix.
+    expected_header = (
+        "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT".split()
+    )
+    _require(
+        bool(lines) and lines[0].split() == expected_header,
+        "missing or invalid IPv4 route table header",
+    )
     interfaces: list[str] = []
     for line in lines[1:]:
         if not line.strip():
