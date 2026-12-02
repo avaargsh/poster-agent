@@ -315,3 +315,65 @@ jobs:
           if errors or len(locations) != 2:
               raise SystemExit(1)
           PY
+
+  sql-candidate-static:
+    if: github.event.label.name == 'ci:sql-static-candidate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 97a0551c3ca4c9f594b7c6b765cf823c98c84ea0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Verify candidate static delta without exposing findings
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = 97a0551c3ca4c9f594b7c6b765cf823c98c84ea0
+          work="$(mktemp -d "$RUNNER_TEMP/sql-candidate.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          umask 077
+          set +e
+          uvx --python 3.12 --from bandit==1.8.6 bandit -r app scripts evals --ignore-nosec -f json -o "$work/static.json" > "$work/static.log" 2>&1
+          rc=$?
+          set -e
+          export STATIC_RC="$rc" PRIVATE_DIR="$work"
+          python3 - <<'PY'
+          import json, os, re, sys
+          from pathlib import Path
+          from collections import Counter
+          report = json.loads((Path(os.environ["PRIVATE_DIR"]) / "static.json").read_text())
+          rows, errors = report["results"], report["errors"]
+          rc = int(os.environ["STATIC_RC"])
+          assert isinstance(rows, list) and isinstance(errors, list)
+          assert rc in (0, 1) and (rc == 1) == bool(rows)
+          counts = Counter((row["issue_severity"], row["test_id"]) for row in rows)
+          assert all(re.fullmatch(r"B[0-9]{3}", rule) for _, rule in counts)
+          baseline = {
+              ("LOW", "B101"): 27, ("LOW", "B110"): 1,
+              ("LOW", "B404"): 8, ("LOW", "B405"): 2,
+              ("LOW", "B406"): 1, ("LOW", "B603"): 10,
+              ("LOW", "B607"): 2, ("MEDIUM", "B310"): 0,
+              ("MEDIUM", "B314"): 0, ("MEDIUM", "B608"): 2,
+          }
+          summary = {
+              "rule_counts": {f"{severity}:{rule}": count for (severity, rule), count in sorted(counts.items())},
+              "parse_errors": len(errors),
+              "b608_remaining": sum(count for (_, rule), count in counts.items() if rule == "B608"),
+              "medium_or_higher": sum(count for (severity, _), count in counts.items() if severity != "LOW"),
+              "b310_remaining": sum(count for (_, rule), count in counts.items() if rule == "B310"),
+              "b314_remaining": sum(count for (_, rule), count in counts.items() if rule == "B314"),
+              "new_or_increased": {f"{severity}:{rule}": count-baseline.get((severity, rule), 0)
+                                   for (severity, rule), count in sorted(counts.items())
+                                   if count > baseline.get((severity, rule), 0)},
+          }
+          print(json.dumps(summary, sort_keys=True))
+          # A targeted success is not a release security pass. Remaining findings stay HOLD.
+          if errors or summary["b608_remaining"] or summary["medium_or_higher"] or summary["b310_remaining"] or summary["b314_remaining"] or summary["new_or_increased"]:
+              sys.exit(1)
+          PY
