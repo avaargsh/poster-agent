@@ -1,0 +1,79 @@
+name: Validation only - pinned CPU OCR and formal Linux observer
+# One explicitly requested operator validation; never merge this workflow.
+on:
+  pull_request:
+    types: [labeled]
+    branches: [validation/ocr-joint-source-20261202]
+    paths:
+      - ".github/workflows/ocr-joint-validation-only.yml"
+      - ".github/validation/ocr-joint-*"
+permissions:
+  contents: read
+jobs:
+  real-joint-smoke:
+    if: ${{ github.event.label.name == 'ci:run' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout temporary validation harness
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: harness
+          persist-credentials: false
+      - name: Checkout exact clean product candidate (no harness files)
+        uses: actions/checkout@v4
+        with:
+          ref: 11152d6515096d43c31916d9ee5ea952799e26af
+          path: source
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: true
+          cache-dependency-glob: source/uv.lock
+      - name: Verify precise source, prepare locked CPU dependencies
+        working-directory: source
+        run: |
+          test "$(git rev-parse HEAD)" = 11152d6515096d43c31916d9ee5ea952799e26af
+          test "$(git rev-parse HEAD^{tree})" = 8d9983a00923746e37244d1c09ded862e07af007
+          test -z "$(git status --porcelain)"
+          uv python install 3.12
+          uv lock --check
+          uv sync --locked --extra mcp --extra raster --extra ocr
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgl1 libcairo2 libglib2.0-0 fonts-noto-cjk
+          uv pip install --python .venv/bin/python paddlepaddle==3.2.0 --index-url https://www.paddlepaddle.org.cn/packages/stable/cpu/
+          uv pip check --python .venv/bin/python
+      - name: Explicitly provision immutable official model files before isolation
+        shell: bash
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d "$RUNNER_TEMP/poster-ocr-joint.XXXXXXXX")
+          echo "POSTER_JOINT_WORK=$work" >> "$GITHUB_ENV"
+          bash harness/.github/validation/ocr-joint-stage.sh "$work"
+      - name: Formal OS observer plus pinned real OCR and drift on the same server
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Kernel: $(uname -r)"
+          sudo -n env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin unshare --mount --net --pid --fork --mount-proc \
+            bash "$PWD/harness/.github/validation/ocr-joint-isolated.sh" "$PWD/source" "$PWD/harness/.github/validation" "$POSTER_JOINT_WORK"
+      - name: Encrypt private synthetic evidence before artifact upload (even on refusal)
+        if: always() && env.POSTER_JOINT_WORK != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo -n tar -C "$POSTER_JOINT_WORK" -czf - out | openssl cms -encrypt -binary -aes256 -outform DER -out "$RUNNER_TEMP/ocr-joint-evidence.p7m" harness/.github/validation/ocr-joint-recipient-public.txt
+          sha256sum "$RUNNER_TEMP/ocr-joint-evidence.p7m"
+      - name: Upload ciphertext only
+        if: always() && env.POSTER_JOINT_WORK != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: private-ocr-joint-evidence-encrypted
+          path: ${{ runner.temp }}/ocr-joint-evidence.p7m
+          if-no-files-found: error
+          retention-days: 1
+      - name: Cleanup private temporary state
+        if: always() && env.POSTER_JOINT_WORK != ''
+        run: sudo -n rm -rf -- "$POSTER_JOINT_WORK"
