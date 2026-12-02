@@ -281,9 +281,7 @@ class RepairSessionStore:
                 updated = RepairProgressRequest(
                     runs=[*chain.runs, payload.run], max_rounds=chain.max_rounds
                 )
-                report = self._report(
-                    db, session_id, updated, reject_incompatible_background=True
-                )
+                report = self._report(db, session_id, updated, reject_incompatible_background=True)
                 db.execute(
                     "UPDATE design_repair_sessions SET runs_json = ? WHERE session_id = ?",
                     (json.dumps(report["runs"]), session_id),
