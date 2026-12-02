@@ -35,6 +35,17 @@ uv sync --locked
 
 上述 `uv add` 默认更新 `pyproject.toml` 和锁文件；一次提交这两个文件。不要再编辑已经废弃的 `requirements*.txt`。
 
+## Canvas 栅格化按需安装
+
+宿主机默认同步不安装 CairoSVG。需要批准版 PNG 导出或背景修复时，先准备系统 Cairo 动态库与 Fontconfig，再使用锁定的 `raster` extra：
+
+```bash
+uv sync --locked --extra raster
+uv run --locked --extra raster python -m app.run_local --port 8000
+```
+
+CairoSVG 2.9.1 及其 Python 传递依赖均进入 `uv.lock`；默认与 OCR 两种 CPU 镜像均显式选择该 extra。需要同时使用 OCR 时同步 `--extra ocr --extra raster`，再按下文安装平台引擎并以 `uv run --no-sync` 运行。系统 Cairo/Fontconfig 与平台引擎仍有独立的系统或供应商安装边界。
+
 ## OCR 重依赖按需安装
 
 **日常开发不下载 OCR 模型**。PaddleOCR 3.3.0 在锁文件的 `[project.optional-dependencies].ocr` 中；PaddlePaddle 3.2.0 CPU 推理引擎使用官方平台专属源。安装顺序：

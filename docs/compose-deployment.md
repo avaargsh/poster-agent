@@ -13,7 +13,7 @@ curl -fsS http://127.0.0.1:8000/health
 
 打开 http://127.0.0.1:8000，选择本地背景。无需 GPU 或云端 Key。远程服务器仅建议通过 SSH 本地端口转发访问（例如 ssh -L 8000:127.0.0.1:8000 user@server）。
 
-两个应用镜像（`default` / `ocr`）均内置 CairoSVG 2.9.1、系统 Cairo 动态库与 Fontconfig，并沿用 Noto CJK 字体，用于批准版 PNG 导出和画布背景修复的确定性栅格化。CairoSVG 在镜像构建中显式固定版本，其传递依赖及系统软件包尚未完全锁定；宿主机 `uv sync` 的可选栅格化依赖策略不变。默认镜像仍不包含 PaddleOCR/PaddlePaddle，不会启动或下载模型权重。容器冒烟测试会实际渲染 DesignDocument 并校验尺寸与栅格化版本。
+两个应用镜像（`default` / `ocr`）均内置 CairoSVG 2.9.1、系统 Cairo 动态库与 Fontconfig，并沿用 Noto CJK 字体，用于批准版 PNG 导出和画布背景修复的确定性栅格化。两个镜像均通过 `uv sync --locked --no-dev --extra raster` 安装 CairoSVG 及其锁定的传递依赖；OCR 镜像同时选择 `--extra ocr`。宿主机默认 `uv sync` 仍不安装栅格化 extra，可用 `uv sync --locked --extra raster` 显式启用（需系统 Cairo 动态库）。系统软件包、基础镜像摘要与平台专属 PaddlePaddle 引擎仍未完全锁定。默认镜像仍不包含 PaddleOCR/PaddlePaddle，不会启动或下载模型权重。容器冒烟测试会实际渲染 DesignDocument 并校验尺寸与栅格化版本。
 
 ## NVIDIA GPU 模型服务
 
@@ -180,7 +180,7 @@ uv run --locked python -m scripts.local_model_candidate recheck ./source.png \\
 
 ## 可选 PaddleOCR CPU 容器
 
-默认 `POSTER_BUILD_TARGET=default` 不安装 OCR 重依赖。Linux x86_64 主机可显式选择 `ocr` 镜像，沿用现有 PaddleOCR 3.3.0 锁定依赖和官方 CPU 索引的 PaddlePaddle 3.2.0。后者不在 uv.lock 中；构建先同步锁定依赖，再安装平台引擎，运行时直接使用镜像内 Python。构建会检查两个包的导入和版本，不加载模型。
+默认 `POSTER_BUILD_TARGET=default` 不安装 OCR 重依赖。Linux x86_64 主机可显式选择 `ocr` 镜像，沿用现有 PaddleOCR 3.3.0 锁定依赖和官方 CPU 索引的 PaddlePaddle 3.2.0。后者不在 uv.lock 中；构建先同步 `--extra ocr --extra raster` 锁定依赖，再安装平台引擎，并检查其未引起锁定依赖漂移；不一致时构建失败。运行时直接使用镜像内 Python。构建会检查两个包的导入和版本，不加载模型。
 
 ```bash
 POSTER_BUILD_TARGET=ocr python3 -m scripts.posterctl install
@@ -197,7 +197,7 @@ docker compose exec -T poster python -m scripts.ocr_probe --infer --image data/e
 
 ### 容器验证 CI
 
-新增 [Container smoke](../.github/workflows/container-smoke.yml)，仅显式 Ready for review、添加 `ci:container` 标签或手动运行触发。针对 default/ocr 两种 CPU 镜像分别验证构建、Compose 启动、HTTP 健康、工作台入口、非 root UID 和两个命名卷在容器重建后仍可读写。默认验证 OCR 包版本及 NOT_RUN 诊断，不运行真实模型。手动 workflow_dispatch 可选 real_ocr，使用合成图片执行真实 OCR 与证据检查。测试使用独立 GitHub-hosted runner 和临时项目卷，清理命令只用于该 CI 环境，用户部署仍不得随意删除数据卷。
+新增 [Container smoke](../.github/workflows/container-smoke.yml)，仅显式 Ready for review、添加 `ci:container` 标签或手动运行触发。针对 default/ocr 两种 CPU 镜像分别验证构建、Compose 启动、HTTP 健康、工作台入口、非 root UID 和两个命名卷在容器重建后仍可读写。同时离线检查镜像内选定的锁定依赖仍一致（OCR 镜像允许额外的 vendor 引擎包），并检查安装后的依赖兼容性；默认验证 OCR 包版本及 NOT_RUN 诊断，不运行真实模型。手动 workflow_dispatch 可选 real_ocr，使用合成图片执行真实 OCR 与证据检查。测试使用独立 GitHub-hosted runner 和临时项目卷，清理命令只用于该 CI 环境，用户部署仍不得随意删除数据卷。
 
 
 

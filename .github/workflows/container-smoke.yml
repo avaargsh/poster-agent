@@ -12,6 +12,8 @@ on:
     types: [ready_for_review, labeled]
     paths:
       - Dockerfile
+      - pyproject.toml
+      - uv.lock
       - .dockerignore
       - compose.yaml
       - .github/workflows/container-smoke.yml
@@ -57,6 +59,15 @@ jobs:
           docker compose up -d --wait --wait-timeout 180 poster
           curl --fail --silent --show-error http://127.0.0.1:8000/health
           curl --fail --silent --show-error http://127.0.0.1:8000/ > /dev/null
+      - name: Verify installed runtime retains the selected locked dependencies
+        run: |
+          if [ "${POSTER_BUILD_TARGET}" = ocr ]; then
+            # PaddlePaddle is installed separately from the vendor CPU index.
+            docker compose exec -T poster uv --offline --no-cache sync --locked --no-dev --extra ocr --extra raster --inexact --check
+          else
+            docker compose exec -T poster uv --offline --no-cache sync --locked --no-dev --extra raster --check
+          fi
+          docker compose exec -T poster uv --offline --no-cache pip check --python /app/.venv/bin/python
       - name: Check non-root process and persistent volume permissions
         run: |
           docker compose exec -T poster python -c "import os,pathlib; assert os.getuid() == 10001; pathlib.Path('/app/data/.container-smoke').write_text('ok'); pathlib.Path('/home/poster/.paddlex/.container-smoke').write_text('ok')"
