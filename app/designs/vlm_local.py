@@ -360,9 +360,28 @@ def _inspect_vllm_png(png: bytes, profile: VLMModelProfile) -> VLMInspectionResu
         or not isinstance(message.get("content"), str)
     ):
         raise VLMProviderUnavailable("incomplete vLLM response")
+    usage = response.get("usage")
+    if usage is None:
+        usage = {}
+    if not isinstance(usage, dict):
+        raise VLMProviderUnavailable("local model execution metrics invalid")
+    prompt_count = _provider_metric(usage, "prompt_tokens", maximum=_MAX_METRIC_TOKEN_COUNT)
+    completion_count = _provider_metric(
+        usage, "completion_tokens", maximum=_MAX_METRIC_TOKEN_COUNT
+    )
+    total_count = _provider_metric(usage, "total_tokens", maximum=2 * _MAX_METRIC_TOKEN_COUNT)
+    if (
+        total_count is not None
+        and prompt_count is not None
+        and completion_count is not None
+        and total_count != prompt_count + completion_count
+    ):
+        raise VLMProviderUnavailable("local model execution metrics invalid")
     return VLMInspectionResult(
         findings=parse_findings(message["content"]),
         metrics=VLMExecutionMetrics(
-            client_elapsed_ms=(time.perf_counter_ns() - started) // 1_000_000
+            client_elapsed_ms=(time.perf_counter_ns() - started) // 1_000_000,
+            provider_prompt_eval_count=prompt_count,
+            provider_eval_count=completion_count,
         ),
     )
