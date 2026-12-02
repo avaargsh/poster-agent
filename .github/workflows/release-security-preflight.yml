@@ -377,3 +377,61 @@ jobs:
           if errors or summary["b608_remaining"] or summary["medium_or_higher"] or summary["b310_remaining"] or summary["b314_remaining"] or summary["new_or_increased"]:
               sys.exit(1)
           PY
+
+  low-candidate-review-index:
+    if: github.event.label.name == 'ci:low-review-index'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 97a0551c3ca4c9f594b7c6b765cf823c98c84ea0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Index low severity public source sites without exposing excerpts
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = 97a0551c3ca4c9f594b7c6b765cf823c98c84ea0
+          work="$(mktemp -d "$RUNNER_TEMP/low-review.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          umask 077
+          set +e
+          uvx --python 3.12 --from bandit==1.8.6 bandit -r app scripts evals --ignore-nosec -f json -o "$work/low.json" > "$work/low.log" 2>&1
+          rc=$?
+          set -e
+          export STATIC_RC="$rc" PRIVATE_DIR="$work"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          from collections import Counter
+          report = json.loads((Path(os.environ["PRIVATE_DIR"]) / "low.json").read_text())
+          rows, errors = report["results"], report["errors"]
+          rc = int(os.environ["STATIC_RC"])
+          assert isinstance(rows, list) and isinstance(errors, list)
+          assert rc in (0, 1) and (rc == 1) == bool(rows)
+          expected = {"B101": 27, "B110": 1, "B404": 8, "B405": 2,
+                      "B406": 1, "B603": 10, "B607": 2}
+          groups = {}
+          counts = Counter()
+          for row in rows:
+              rule = row["test_id"]
+              assert row["issue_severity"] == "LOW" and rule in expected
+              path = Path(row["filename"])
+              assert not path.is_absolute() and ".." not in path.parts
+              assert path.parts[0] in ("app", "scripts", "evals") and path.suffix == ".py"
+              line = int(row["line_number"])
+              assert line > 0 and path.is_file()
+              groups.setdefault((rule, str(path)), []).append(line)
+              counts[rule] += 1
+          index = [{"rule": rule, "path": path, "lines": sorted(lines)}
+                   for (rule, path), lines in sorted(groups.items())]
+          print(json.dumps({"review_index": index, "counts": dict(counts),
+                            "parse_errors": len(errors)}, sort_keys=True))
+          if errors or dict(counts) != expected:
+              raise SystemExit(1)
+          PY
