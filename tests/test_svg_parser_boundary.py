@@ -13,10 +13,7 @@ def test_raster_rejects_document_type_before_conversion(monkeypatch):
         pytest.fail("unsupported XML declaration reached raster engine")
 
     monkeypatch.setattr(rasterization, "_convert_svg_to_png", unexpected_conversion)
-    svg = (
-        '<!DOCTYPE svg>'
-        '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"/>'
-    )
+    svg = '<!DOCTYPE svg><svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"/>'
     with pytest.raises(rasterization.RasterInvalid):
         rasterization.rasterize_svg(svg)
 
@@ -29,9 +26,9 @@ def test_background_layer_validation_rejects_document_type():
         if node.visible
     )
     svg = (
-        '<!DOCTYPE svg>'
+        "<!DOCTYPE svg>"
         '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024">'
-        '<rect data-page-background="true"/>' + groups + '</svg>'
+        '<rect data-page-background="true"/>' + groups + "</svg>"
     )
     with pytest.raises(background_mask.BackgroundMaskUnavailable):
         background_mask._validated_layers(document, svg)
