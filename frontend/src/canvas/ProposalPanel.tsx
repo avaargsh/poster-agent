@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { Ref } from 'react';
 import { CanvasError, layerName } from './api';
 import type { Design } from './api';
 import { latestProposalIds, proposalPreview, readProposal, validProposalId } from './proposals';
@@ -50,6 +51,7 @@ function differences(proposal: EditProposal): string[] {
 }
 
 export function ProposalPanel({
+    panelRef,
     design,
     busy,
     hasDraft,
@@ -57,10 +59,11 @@ export function ProposalPanel({
     onApply,
     onClose,
 }: {
+    panelRef: Ref<HTMLElement>;
     design: Design;
     busy: boolean;
     hasDraft: boolean;
-    onPreview: (value: ProposalView | null) => void;
+    onPreview: (value: ProposalView | null, reveal?: boolean) => void;
     onApply: (proposalId: string) => Promise<boolean>;
     onClose: () => void;
 }) {
@@ -123,7 +126,7 @@ export function ProposalPanel({
         try {
             const svg = await proposalPreview(proposal);
             if (current !== sequence.current) return;
-            onPreview({ proposal, svg });
+            onPreview({ proposal, svg }, true);
             setShowCandidate(true);
         } catch (problem) {
             if (current === sequence.current)
@@ -137,7 +140,7 @@ export function ProposalPanel({
         proposal?.status === 'STALE' ||
         (proposal?.status === 'PENDING' && proposal.base_revision !== design.revision);
     return (
-        <aside className="canvas-inspector canvas-proposals" aria-label="修改建议">
+        <aside ref={panelRef} tabIndex={-1} className="canvas-inspector canvas-proposals" aria-label="修改建议">
             <div className="canvas-panel-title">
                 <h2>修改建议</h2>
                 <button type="button" onClick={onClose}>
@@ -200,7 +203,7 @@ export function ProposalPanel({
                             type="button"
                             disabled={busy || loading}
                             onClick={() => {
-                                onPreview(null);
+                                onPreview(null, true);
                                 setShowCandidate(false);
                             }}
                         >

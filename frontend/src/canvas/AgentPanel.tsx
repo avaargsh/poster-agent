@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { Ref } from 'react';
 import type { Design } from './api';
 import { CanvasError } from './api';
 import {
@@ -26,12 +27,14 @@ const errorText: Record<string, string> = {
 };
 
 export function AgentPanel({
+    panelRef,
     design,
     busy,
     drafts,
     onProposal,
     onClose,
 }: {
+    panelRef: Ref<HTMLElement>;
     design: Design;
     busy: boolean;
     drafts: Map<string, string>;
@@ -167,7 +170,7 @@ export function AgentPanel({
     }
 
     return (
-        <aside className="canvas-inspector canvas-agent" aria-label="AI 修改">
+        <aside ref={panelRef} tabIndex={-1} className="canvas-inspector canvas-agent" aria-label="AI 修改">
             <div className="canvas-agent-heading">
                 <h2>AI 修改</h2>
                 <button type="button" onClick={onClose}>

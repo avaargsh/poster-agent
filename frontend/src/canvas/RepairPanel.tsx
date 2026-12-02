@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { Ref } from 'react';
 import { request } from './api';
 import type { Design } from './api';
 import { readRepairPlan, saveRepairDraft } from './repairRequests';
@@ -26,11 +27,13 @@ const reasonLabels = {
 } as const;
 
 export function RepairPanel({
+    panelRef,
     design,
     disabled,
     onProposal,
     onClose,
 }: {
+    panelRef: Ref<HTMLElement>;
     design: Design;
     disabled: boolean;
     onProposal: (id: string) => void;
@@ -284,7 +287,7 @@ export function RepairPanel({
         !session.runs.some(run => run.operation_id === operationId);
 
     return (
-        <aside className="canvas-inspector canvas-agent" aria-label="视觉修复" aria-busy={busy}>
+        <aside ref={panelRef} tabIndex={-1} className="canvas-inspector canvas-agent" aria-label="视觉修复" aria-busy={busy}>
             <div className="canvas-panel-title">
                 <h2>视觉修复</h2>
                 <button type="button" disabled={busy} onClick={onClose}>返回属性</button>

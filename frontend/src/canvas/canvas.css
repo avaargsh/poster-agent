@@ -53,6 +53,7 @@ input:focus-visible,
 textarea:focus-visible,
 summary:focus-visible,
 .canvas-stage:focus-visible,
+.canvas-inspector:focus-visible,
 .canvas-surface:focus-visible {
     outline: 3px solid #a5adf5;
     outline-offset: 3px;
@@ -316,6 +317,10 @@ textarea {
     gap: 15px;
     color: #8590a4;
     font-size: 11px;
+}
+.canvas-stage-return,
+.canvas-stage-preview-status {
+    display: none;
 }
 .canvas-scrollport {
     width: 100%;
@@ -618,6 +623,25 @@ textarea {
     }
     .canvas-stage {
         gap: 12px;
+    }
+    .canvas-stage-heading {
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+    .canvas-stage-return {
+        display: inline-flex;
+        white-space: nowrap;
+    }
+    .canvas-stage-preview-status {
+        display: block;
+        flex-basis: 100%;
+        color: #4f5060;
+        font-weight: 600;
+    }
+    .canvas-history-actions button[aria-pressed='true'] {
+        border-color: #7775ff;
+        background: #f0eeff;
     }
     .canvas-zoom {
         flex-wrap: wrap;
