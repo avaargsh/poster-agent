@@ -2138,3 +2138,37 @@ def test_cutout_review_ui_has_separate_sku_panel_and_frozen_evidence_controls():
     ):
         assert marker in html
     assert "/m6-cutout-review" in html
+
+
+def test_batch_failure_state_write_error_is_logged_without_sensitive_details(
+    monkeypatch, tmp_path, caplog
+):
+    response = _upload_batch(monkeypatch, tmp_path)
+    assert response.status_code == 201, response.text
+    batch_id = response.json()["batch_id"]
+    routes = import_module("app.batch_import_routes")
+    batch = import_module("scripts.real_sku_batch")
+    original_write = routes._write_json_atomic
+    private_marker = "synthetic-private-provider-value"
+
+    def fail_batch(*args, **kwargs):
+        raise RuntimeError(private_marker)
+
+    def fail_failed_status(path, value):
+        if value.get("status") == "FAILED":
+            raise OSError(f"{private_marker}: {path}")
+        return original_write(path, value)
+
+    monkeypatch.setattr(batch, "run_batch", fail_batch)
+    monkeypatch.setattr(routes, "_write_json_atomic", fail_failed_status)
+    with caplog.at_level("ERROR", logger="app.batch_import_routes"):
+        assert client.post(f"/api/batches/{batch_id}/apply").status_code == 202
+
+    recovered = client.get(f"/api/batches/{batch_id}")
+    assert recovered.status_code == 200
+    assert recovered.json()["status"] == "INTERRUPTED"
+    records = [r for r in caplog.records if r.name == "app.batch_import_routes"]
+    assert any(r.getMessage() == "batch_failure_state_persistence_failed" for r in records)
+    assert all(r.exc_info is None for r in records)
+    assert private_marker not in caplog.text
+    assert str(tmp_path) not in caplog.text
