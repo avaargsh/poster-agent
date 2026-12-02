@@ -1,0 +1,85 @@
+name: Release history and static preflight
+
+on:
+  pull_request:
+    types: [labeled]
+    paths:
+      - .github/workflows/release-security-preflight.yml
+
+permissions:
+  contents: read
+
+jobs:
+  scoped-security-preflight:
+    if: github.event.label.name == 'ci:release-security-preflight'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: d18c03d04e500593ac517d3ca57d01b97f65b06f
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Install pinned scanners
+        run: |
+          go version
+          GOBIN="$RUNNER_TEMP" go install github.com/zricethezav/gitleaks/v8@v8.28.0
+          "$RUNNER_TEMP/gitleaks" version
+          uvx --python 3.12 --from bandit==1.8.6 bandit --version
+      - name: Scan reachable baseline history and Python source
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = d18c03d04e500593ac517d3ca57d01b97f65b06f
+          test "$(git rev-parse --is-shallow-repository)" = false
+          work="$(mktemp -d "$RUNNER_TEMP/security-private.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          umask 077
+          git rev-parse HEAD
+          git rev-list --count HEAD
+          # Do not print or upload raw reports, matched secrets, paths or source excerpts.
+          # A distinct findings exit code separates findings from scanner errors.
+          set +e
+          "$RUNNER_TEMP/gitleaks" git --log-opts="HEAD" --redact=100 --no-banner --exit-code 42 --report-format json --report-path "$work/history.json" . > "$work/history.log" 2>&1
+          history_rc=$?
+          uvx --python 3.12 --from bandit==1.8.6 bandit -r app scripts evals --ignore-nosec -f json -o "$work/static.json" > "$work/static.log" 2>&1
+          static_rc=$?
+          set -e
+          export HISTORY_RC="$history_rc" STATIC_RC="$static_rc" PRIVATE_DIR="$work"
+          python3 - <<'PY'
+          import json, os, sys
+          from pathlib import Path
+          from collections import Counter
+          root = Path(os.environ["PRIVATE_DIR"])
+          h, s = int(os.environ["HISTORY_RC"]), int(os.environ["STATIC_RC"])
+          summary = {"history_exit": h, "static_exit": s}
+          try:
+              history = json.loads((root / "history.json").read_text())
+              if history is None:
+                  history = []
+              assert isinstance(history, list)
+              assert h in (0, 42) and (h == 42) == bool(history)
+              summary["history_candidate_matches"] = len(history)
+          except (OSError, ValueError, AssertionError):
+              summary["history_status"] = "INCOMPLETE"
+          try:
+              static = json.loads((root / "static.json").read_text())
+              results, errors = static["results"], static["errors"]
+              assert isinstance(results, list) and isinstance(errors, list)
+              assert s in (0, 1) and (s == 1) == bool(results)
+              counts = Counter(row["issue_severity"] for row in results)
+              assert set(counts) <= {"LOW", "MEDIUM", "HIGH", "UNDEFINED"}
+              summary["static_candidates"] = {key: counts[key] for key in ("LOW", "MEDIUM", "HIGH", "UNDEFINED")}
+              summary["static_parse_errors"] = len(errors)
+          except (OSError, ValueError, AssertionError, KeyError, TypeError):
+              summary["static_status"] = "INCOMPLETE"
+          print(json.dumps(summary, sort_keys=True))
+          complete = "history_status" not in summary and "static_status" not in summary and summary.get("static_parse_errors") == 0
+          if not complete or h != 0 or s != 0:
+              sys.exit(1)
+          PY
