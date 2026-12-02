@@ -17,6 +17,7 @@ import {
     previewUrl,
     readDesign,
     readPreview,
+    request,
     validId,
 } from './api';
 import type { Design, EditRequest, Operation } from './api';
@@ -32,6 +33,11 @@ import { HistoryPanel } from './HistoryPanel';
 import type { HistoryView } from './history';
 import { AgentPanel } from './AgentPanel';
 import { RepairPanel } from './RepairPanel';
+import { BackgroundRepairPanel } from './BackgroundRepairPanel';
+import { applyBackgroundCandidate, readBackgroundApplication } from './backgroundApply';
+import type { BackgroundApplicationIdentity } from './backgroundApply';
+import type { BackgroundReceipt } from './backgroundRepair';
+import { assertApplicationHead, clearPendingApplication, readPendingApplication, retainPendingApplication } from './backgroundApplicationState';
 
 interface Session {
     design: Design;
@@ -99,7 +105,7 @@ export function CanvasApp() {
     const [recent, setRecent] = useState(recentDesigns);
     const [openId, setOpenId] = useState('');
     const [storageNotice, setStorageNotice] = useState('');
-    const [panel, setPanel] = useState<'inspector' | 'proposals' | 'export' | 'history' | 'agent' | 'repair'>(
+    const [panel, setPanel] = useState<'inspector' | 'proposals' | 'export' | 'history' | 'agent' | 'repair' | 'backgroundRepair'>(
         () => (new URL(location.href).searchParams.has('proposal') ? 'proposals' : 'inspector'),
     );
     const [proposalView, setProposalView] = useState<ProposalView | null>(null);
@@ -342,6 +348,85 @@ export function CanvasApp() {
         }
     }
 
+    async function completeBackgroundApplication(
+        token: string,
+        candidate?: BackgroundReceipt,
+    ): Promise<boolean> {
+        const snapshot = active.current?.design;
+        if (!snapshot || writing.current || receipt.current || busy || hasDraft) return false;
+        writing.current = true;
+        ++loadSequence.current;
+        loadController.current?.abort();
+        setBusy('save');
+        setNotice(null);
+        try {
+            let identity: BackgroundApplicationIdentity;
+            let minimum: number;
+            if (candidate) {
+                if (
+                    candidate.document_id !== snapshot.document_id ||
+                    candidate.revision !== snapshot.revision ||
+                    candidate.status !== 'EXECUTED' ||
+                    typeof candidate.candidate_sha256 !== 'string'
+                ) throw new Error('候选与当前设计不一致。');
+                identity = {
+                    document_id: candidate.document_id, revision: candidate.revision,
+                    operation_id: candidate.operation_id, candidate_sha256: candidate.candidate_sha256,
+                };
+                // Persist before sending the mutation, including across a page reload.
+                retainPendingApplication(sessionStorage, identity);
+                try {
+                    const applied = await applyBackgroundCandidate(candidate, true, token, request);
+                    minimum = applied.design.revision;
+                } catch (error) {
+                    // These explicit server denials precede repository invocation.
+                    // Only clear the identity newly retained by this call. Never
+                    // clear a previous uncertain attempt or a failed GET recovery.
+                    if (error instanceof CanvasError && [
+                        'MASK_APPLY_DISABLED',
+                        'DESIGN_REVIEWER_FORBIDDEN',
+                        'DESIGN_REVIEWER_UNAUTHENTICATED',
+                        'VLM_REVIEWER_REQUIRED',
+                        'DESIGN_REVIEWER_CONFIG_INVALID',
+                    ].includes(error.code)) {
+                        clearPendingApplication(sessionStorage, identity);
+                        setNotice(describe(error));
+                        return false;
+                    }
+                    throw error;
+                }
+            } else {
+                const pending = readPendingApplication(sessionStorage, snapshot.document_id);
+                if (!pending) throw new Error('没有待核对的应用操作。');
+                identity = pending;
+                const recovered = await readBackgroundApplication(identity, token, request);
+                minimum = recovered.currentRevision;
+            }
+            // A replay or historical receipt must never overwrite a newer head.
+            const latest = await readDesign(identity.document_id);
+            assertApplicationHead(identity, latest, Math.max(minimum, snapshot.revision));
+            let svg: string | null = null;
+            try {
+                svg = await readPreview(latest);
+            } catch {
+                setNotice({ code: 'PREVIEW_FAILED', text: '应用已确认，最新版本预览加载失败。请重试预览。' });
+            }
+            clearPendingApplication(sessionStorage, identity);
+            resetDrafts();
+            adopt(latest, svg);
+            setPanel('inspector');
+            return true;
+        } catch {
+            // The application may have committed. Preserve its identity, do not retry POST.
+            setNotice({ code: 'BACKGROUND_APPLICATION_UNCONFIRMED',
+                text: '应用结果尚未核对。请在背景局部修复中查询原应用记录，不要重复提交。' });
+            return false;
+        } finally {
+            writing.current = false;
+            setBusy(null);
+        }
+    }
+
     async function retryPreview() {
         if (!active.current || writing.current) return;
         const snapshot = active.current;
@@ -415,6 +500,17 @@ export function CanvasApp() {
                         }}
                     >
                         视觉修复
+                    </button>
+                    <button
+                        type="button"
+                        disabled={!design || writeDisabled || hasDraft}
+                        onClick={() => {
+                            setPanel((current) => current === 'backgroundRepair' ? 'inspector' : 'backgroundRepair');
+                            setProposalView(null);
+                            setHistoryView(null);
+                        }}
+                    >
+                        背景局部修复
                     </button>
                     <button
                         type="button"
@@ -702,7 +798,16 @@ export function CanvasApp() {
                         <p>上传图片，填写标题和活动价，即可创建可编辑的海报。</p>
                     </section>
                 )}
-                {design && panel === 'repair' ? (
+                {design && panel === 'backgroundRepair' ? (
+                    <BackgroundRepairPanel
+                        key={`${design.document_id}:${design.revision}`}
+                        design={design}
+                        disabled={writeDisabled || hasDraft}
+                        onClose={() => setPanel('inspector')}
+                        onApply={(candidate, token) => completeBackgroundApplication(token, candidate)}
+                        onRecover={(token) => completeBackgroundApplication(token)}
+                    />
+                ) : design && panel === 'repair' ? (
                     <RepairPanel
                         key={`${design.document_id}:${design.revision}`}
                         design={design}

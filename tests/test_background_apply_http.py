@@ -32,12 +32,32 @@ def endpoint(monkeypatch):
             replayed=len(calls) > 1,
         )
 
-    repository = SimpleNamespace(apply_background_candidate=apply)
+    reads = []
+
+    def read_application(doc, revision, operation, digest, *, reviewer):
+        reads.append((doc, revision, operation, digest, reviewer.principal_id))
+        return {
+            "document_id": doc,
+            "source_revision": revision,
+            "operation_id": operation,
+            "candidate_sha256": digest,
+            "command_id": "apply_" + operation,
+            "applied_revision": revision + 1,
+            "current_revision": revision + 2,
+            "quality_verified": False,
+            "release_ready": False,
+        }
+
+    repository = SimpleNamespace(
+        apply_background_candidate=apply,
+        read_background_application=read_application,
+    )
     monkeypatch.setattr(
         routes, "_manager", lambda request: SimpleNamespace(repository=lambda: repository)
     )
     monkeypatch.setenv("POSTER_DESIGN_BACKGROUND_APPLY_ENABLED", "1")
     service = FastAPI()
+    service.state.application_reads = reads
     service.include_router(routes.router)
     service.state.design_reviewer_policy_raw = json.dumps(
         {
@@ -110,4 +130,32 @@ def test_apply_requires_named_policy_and_export_scope(endpoint):
         }
     )
     assert client.post(url, json=body, headers=_headers(TOKEN)).status_code == 403
+    assert calls == []
+
+
+def test_get_application_receipt_uses_both_scopes_and_no_write(endpoint, monkeypatch):
+    client, url, doc, calls = endpoint
+    params = {"candidate_sha256": DIGEST}
+    monkeypatch.delenv("POSTER_DESIGN_BACKGROUND_APPLY_ENABLED")
+    assert client.get(url, params=params).status_code == 401
+    assert client.get(url, params=params, headers=_headers(OTHER)).status_code == 403
+    assert client.get(url, headers=_headers(TOKEN)).status_code == 422
+    invalid = client.get(url, params={"candidate_sha256": "bad"}, headers=_headers(TOKEN))
+    assert invalid.status_code == 422
+    assert client.app.state.application_reads == []
+    response = client.get(url, params=params, headers=_headers(TOKEN))
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {
+        "document_id": doc,
+        "source_revision": 1,
+        "operation_id": OPERATION,
+        "candidate_sha256": DIGEST,
+        "command_id": "apply_" + OPERATION,
+        "applied_revision": 2,
+        "current_revision": 3,
+        "quality_verified": False,
+        "release_ready": False,
+    }
+    assert client.app.state.application_reads == [(doc, 1, OPERATION, DIGEST, "exporter")]
     assert calls == []
