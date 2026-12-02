@@ -628,3 +628,78 @@ jobs:
           if errors or dict(counts) != expected:
               raise SystemExit(1)
           PY
+
+  focused-regression-evidence:
+    if: github.event.label.name == 'ci:focused-regression-evidence'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: checkpoint-green
+            ref: 99286de55eec9a915a280ef9c685e14d22cc0576
+          - lane: batch-red
+            ref: 454ed1153525fd022777f66734f7e05245097c0d
+          - lane: batch-green
+            ref: 0dd2fec7686faf6d4b96525a1bda598eddcba372
+    name: focused-${{ matrix.lane }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Install locked test environment
+        env:
+          EXPECTED: ${{ matrix.ref }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          uv python install 3.12
+          uv lock --check
+          uv sync --locked --extra mcp
+      - name: Validate optimized-mode checkpoint regression cases
+        if: matrix.lane == 'checkpoint-green'
+        run: uv run --no-sync python -m pytest tests/test_checkpoint_always_on_validation.py -q
+      - name: Run exact batch integration regression
+        if: matrix.lane != 'checkpoint-green'
+        env:
+          LANE: ${{ matrix.lane }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d "$RUNNER_TEMP/batch-focused.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          umask 077
+          set +e
+          uv run --no-sync python -m pytest tests/test_web_batch_import.py::test_batch_failure_state_write_error_is_logged_without_sensitive_details -q --junitxml="$work/result.xml" > "$work/pytest.log" 2>&1
+          rc=$?
+          set -e
+          export TEST_RC="$rc" PRIVATE_DIR="$work"
+          python3 - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          root = ET.parse(Path(os.environ["PRIVATE_DIR"]) / "result.xml").getroot()
+          cases = list(root.iter("testcase"))
+          rc = int(os.environ["TEST_RC"])
+          if len(cases) != 1 or cases[0].get("name") != "test_batch_failure_state_write_error_is_logged_without_sensitive_details":
+              raise SystemExit("Unexpected test collection")
+          case = cases[0]
+          failure = case.find("failure")
+          if case.find("error") is not None or case.find("skipped") is not None:
+              raise SystemExit("Unexpected error or skip")
+          if os.environ["LANE"] == "batch-red":
+              if rc != 1 or failure is None or "batch_failure_state_persistence_failed" not in (failure.text or "") or "assert any(" not in (failure.text or ""):
+                  raise SystemExit("RED did not fail at the intended missing log assertion")
+              print("RED reproduced: missing sanitized error event after state recovery")
+          else:
+              if rc != 0 or failure is not None:
+                  raise SystemExit("GREEN regression failed")
+              print("GREEN passed: batch status recovery and sanitized error event")
+          PY
