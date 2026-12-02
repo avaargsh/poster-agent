@@ -1,5 +1,5 @@
 FROM ghcr.io/astral-sh/uv:0.13.10 AS uv
-FROM python:3.12-slim-bookworm AS base
+FROM python:3.12.16-slim-trixie AS base
 COPY --from=uv /uv /uvx /usr/local/bin/
 RUN apt-get update \
     && apt-get install -y --only-upgrade --no-install-recommends libpam-modules libpam-modules-bin libpam-runtime libpam0g libzstd1 zlib1g \
