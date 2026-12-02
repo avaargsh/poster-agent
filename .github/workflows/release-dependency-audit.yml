@@ -121,7 +121,9 @@ jobs:
         if: ${{ !cancelled() && steps.resolve.outcome == 'success' }}
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libcairo2 fonts-wqy-microhei
+          sudo apt-get install -y --no-install-recommends libcairo2 fontconfig fonts-noto-cjk fonts-wqy-microhei
+          fc-match 'Noto Sans CJK SC:style=Regular'
+          fc-match 'Noto Sans CJK SC:style=Bold'
           uv sync --locked --extra mcp --extra raster --extra ocr
           uv run --no-sync python -c 'import PIL,cairosvg; assert PIL.__version__ == "13.0.0"; print(PIL.__version__,cairosvg.__version__)'
       - name: Run full CPU regression with actual raster (no model calls)
