@@ -66,12 +66,13 @@ A successful `EXECUTED` result now retains a bounded `runtime.execution_metrics`
 record alongside the explicitly unattested local runtime identity:
 
 - `client_elapsed_ms`: monotonic client-side round-trip duration for the
-  non-streaming `/api/chat` request and response body.
+  non-streaming `/api/chat` or `/v1/chat/completions` request and response body.
 - `provider_total_duration_ns`, `provider_load_duration_ns`,
   `provider_prompt_eval_duration_ns`, and `provider_eval_duration_ns`:
   optional Ollama-reported nanosecond counters.
 - `provider_prompt_eval_count` and `provider_eval_count`: optional
-  Ollama-reported token counters.
+  Ollama-reported token counters or vLLM-reported `usage.prompt_tokens`
+  and `usage.completion_tokens`.
 - `output_token_limit`: the configured 512-token response cap.
 
 Missing provider counters remain `null`, never synthetic zeroes. Provider
@@ -126,6 +127,10 @@ vLLM runtime records source=local_vllm and operator_deployment_digest;
 Ollama retains source=local_ollama and local_model_digest_claim.
 Both remain explicitly unattested. Provider/profile changes alter the
 fingerprint and prevent comparison as identical model context. Timing is
-client elapsed time only for vLLM; unavailable provider counters remain null.
+client elapsed time plus optional provider-reported token usage for vLLM.
+When present, usage counters must be bounded nonnegative integers; a reported
+total must agree with the sum if both component counts are present. Missing
+counters and vLLM provider durations remain null. These are request-level
+usage claims, not token throughput, GPU execution timing or billing.
 The deployment digest cannot detect model changes under an unchanged served
 name. Real GPU execution and calibration still require operator validation.

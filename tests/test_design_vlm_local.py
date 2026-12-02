@@ -369,3 +369,84 @@ def test_vllm_truncated_response_does_not_become_empty_findings(monkeypatch):
     )
     with pytest.raises(local.VLMProviderUnavailable):
         local.inspect_approved_png(b"synthetic-png", profile)
+
+
+@pytest.mark.parametrize(
+    ("usage", "prompt_count", "completion_count"),
+    [
+        ({"prompt_tokens": 120, "completion_tokens": 18, "total_tokens": 138}, 120, 18),
+        ({"prompt_tokens": 120}, 120, None),
+        ({"completion_tokens": 0}, None, 0),
+        (None, None, None),
+    ],
+)
+def test_vllm_retains_optional_usage_counters(monkeypatch, usage, prompt_count, completion_count):
+    profile = local.load_vlm_profile(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "provider": "vllm",
+                "model": "fixture/vision",
+                "deployment_digest": DIGEST,
+            }
+        )
+    )
+    payload = {
+        "model": profile.model,
+        "choices": [
+            {
+                "finish_reason": "stop",
+                "message": {"role": "assistant", "content": '{"findings":[]}'},
+            }
+        ],
+        "usage": usage,
+    }
+    _install_httpx_transport(monkeypatch, lambda request: httpx.Response(200, json=payload))
+
+    result = local.inspect_approved_png(b"synthetic-png", profile)
+
+    assert result.findings == []
+    assert result.metrics.provider_prompt_eval_count == prompt_count
+    assert result.metrics.provider_eval_count == completion_count
+    assert result.metrics.provider_total_duration_ns is None
+    assert result.metrics.provider_eval_duration_ns is None
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [
+        [],
+        {"prompt_tokens": True},
+        {"completion_tokens": -1},
+        {"prompt_tokens": 1.5},
+        {"completion_tokens": "18"},
+        {"prompt_tokens": 1_000_001},
+        {"prompt_tokens": 120, "completion_tokens": 18, "total_tokens": 139},
+        {"total_tokens": -1},
+    ],
+)
+def test_vllm_rejects_invalid_usage_counters(monkeypatch, usage):
+    profile = local.load_vlm_profile(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "provider": "vllm",
+                "model": "fixture/vision",
+                "deployment_digest": DIGEST,
+            }
+        )
+    )
+    payload = {
+        "model": profile.model,
+        "choices": [
+            {
+                "finish_reason": "stop",
+                "message": {"role": "assistant", "content": '{"findings":[]}'},
+            }
+        ],
+        "usage": usage,
+    }
+    _install_httpx_transport(monkeypatch, lambda request: httpx.Response(200, json=payload))
+
+    with pytest.raises(local.VLMProviderUnavailable):
+        local.inspect_approved_png(b"synthetic-png", profile)
