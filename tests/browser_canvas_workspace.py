@@ -427,6 +427,149 @@ def repair_session_evidence(page, origin, document_id, revision, screenshots):
         page.unroute(pattern, respond)
 
 
+def draft_navigation_guard(page, origin: str, product: bytes):
+    """Cancelling navigation must preserve unsaved properties and avoid a request."""
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+
+    def create(title):
+        response = page.request.post(
+            origin + "/api/designs",
+            multipart={
+                "title": title,
+                "price": "99.90",
+                "product": {
+                    "name": "synthetic.png",
+                    "mimeType": "image/png",
+                    "buffer": product,
+                },
+            },
+        )
+        assert response.ok, response.text()
+        return response.json()["document"]["document_id"]
+
+    first = create("草稿守护原设计")
+    second = create("草稿守护目标设计")
+    page.goto(f"{origin}/canvas?document={second}", wait_until="networkidle")
+    expect(page.get_by_label("当前设计 ID", exact=True)).to_have_value(second)
+    page.goto(f"{origin}/canvas?document={first}", wait_until="networkidle")
+    expect(page.get_by_label("当前设计 ID", exact=True)).to_have_value(first)
+    title = page.get_by_label("图层文案", exact=True)
+    title.fill("不要丢失的未保存文案")
+    expect(page.locator(".canvas-save-status")).to_contain_text("有未保存的属性修改")
+    dialogs = []
+    requests = []
+    accept = False
+
+    def decide(dialog):
+        dialogs.append(dialog.message)
+        assert dialog.type == "confirm"
+        if accept:
+            dialog.accept()
+        else:
+            dialog.dismiss()
+
+    def track(request):
+        path = urlparse(request.url).path
+        if (request.method == "GET" and path == f"/api/designs/{second}") or (
+            request.method == "POST" and path == "/api/designs"
+        ):
+            requests.append((request.method, path))
+
+    page.on("dialog", decide)
+    page.on("request", track)
+
+    def cancel(action):
+        before = len(dialogs)
+        with page.expect_event("dialog", timeout=5000):
+            action()
+        assert len(dialogs) == before + 1, "navigation skipped the discard confirmation"
+        assert "未保存" in dialogs[-1]
+        expect(page.get_by_label("当前设计 ID", exact=True)).to_have_value(first)
+        expect(title).to_have_value("不要丢失的未保存文案")
+        expect(page.locator(".canvas-save-status")).to_contain_text("有未保存的属性修改")
+        assert parse_qs(urlparse(page.url).query)["document"] == [first]
+        assert not requests, requests
+
+    page.locator(".canvas-open summary").click()
+    page.get_by_label("打开设计 ID", exact=True).fill(second)
+    cancel(lambda: page.get_by_role("button", name="打开设计", exact=True).click())
+    cancel(
+        lambda: (
+            page.locator(".canvas-recent").get_by_role("button", name="草稿守护目标设计").click()
+        )
+    )
+    cancel(
+        lambda: (
+            page.get_by_role("region", name="设计库")
+            .get_by_role("button", name="草稿守护目标设计")
+            .click()
+        )
+    )
+
+    page.locator(".canvas-create summary").click()
+    page.get_by_label("商品图片", exact=True).set_input_files(
+        {"name": "synthetic.png", "mimeType": "image/png", "buffer": product}
+    )
+    page.get_by_label("新设计主标题", exact=True).fill("取消的创建")
+    page.get_by_label("新设计活动价", exact=True).fill("99.90")
+    cancel(lambda: page.get_by_role("button", name="创建画布", exact=True).click())
+    expect(page.get_by_label("新设计主标题", exact=True)).to_have_value("取消的创建")
+
+    # A real same-document Back traversal must keep the active URL when cancelled.
+    page.evaluate(
+        "([target, active]) => { history.replaceState(null, '', '/canvas?document=' + target);"
+        " history.pushState(null, '', '/canvas?document=' + active); }",
+        [second, first],
+    )
+    cancel(lambda: page.go_back(wait_until="commit"))
+
+    accept = True
+    # Confirmation is not destructive until the target is loaded successfully.
+    pattern = f"**/api/designs/{second}"
+    page.route(pattern, lambda route: route.abort("failed"))
+    page.get_by_role("button", name="打开设计", exact=True).click()
+    expect(page.get_by_role("alert")).to_contain_text("连接中断")
+    expect(page.get_by_label("当前设计 ID", exact=True)).to_have_value(first)
+    expect(title).to_have_value("不要丢失的未保存文案")
+    expect(page.locator(".canvas-save-status")).to_contain_text("有未保存的属性修改")
+    assert parse_qs(urlparse(page.url).query)["document"] == [first]
+    page.unroute(pattern)
+    page.get_by_role("button", name="打开设计", exact=True).click()
+    expect(page.get_by_label("当前设计 ID", exact=True)).to_have_value(second)
+    expect(page.locator(".canvas-save-status")).to_have_text("已保存 · 版本 1")
+    expect(title).to_have_value("草稿守护目标设计")
+    assert requests == [("GET", f"/api/designs/{second}")] * 2, requests
+    response = page.request.get(f"{origin}/api/designs/{first}")
+    assert response.ok
+    assert response.json()["document"]["revision"] == 1
+    before = len(dialogs)
+    page.locator(".canvas-recent").get_by_role("button", name="草稿守护原设计").click()
+    expect(page.get_by_label("当前设计 ID", exact=True)).to_have_value(first)
+    expect(title).to_have_value("草稿守护原设计")
+    assert len(dialogs) == before, "clean navigation should not prompt"
+
+    title.fill("创建前的未保存文案")
+    expect(page.locator(".canvas-save-status")).to_contain_text("有未保存的属性修改")
+    if not page.locator(".canvas-create").evaluate("element => element.open"):
+        page.locator(".canvas-create summary").click()
+    page.get_by_label("商品图片", exact=True).set_input_files(
+        {"name": "synthetic.png", "mimeType": "image/png", "buffer": product}
+    )
+    page.get_by_label("新设计主标题", exact=True).fill("确认新建的设计")
+    page.get_by_label("新设计活动价", exact=True).fill("99.90")
+    page.get_by_role("button", name="创建画布", exact=True).click()
+    expect(page.locator(".canvas-save-status")).to_have_text("已保存 · 版本 1")
+    expect(title).to_have_value("确认新建的设计")
+    assert parse_qs(urlparse(page.url).query)["document"][0] not in {first, second}
+    assert len(dialogs) == before + 1
+    assert requests[-1] == ("POST", "/api/designs")
+    assert not errors, errors
+    print(
+        "PASS: draft navigation confirmation, cancel preserves draft and URL, confirm opens target"
+    )
+
+
 def run(origin: str, screenshots: Path):
     screenshots.mkdir(parents=True, exist_ok=True)
     print(f"Canvas screenshots: {screenshots}", flush=True)
@@ -573,6 +716,25 @@ def run(origin: str, screenshots: Path):
             expect(page.get_by_role("alert")).to_contain_text("保存结果待确认")
             assert len(requests) == 1
             assert current()["revision"] == 11
+            # A pending save receipt must not be discarded by a history traversal.
+            target_id = "design_" + uuid4().hex
+            navigation_requests = []
+            pattern = f"**/api/designs/{target_id}"
+
+            def unexpected_open(route):
+                navigation_requests.append(route.request.url)
+                route.abort("failed")
+
+            page.route(pattern, unexpected_open)
+            page.evaluate(
+                "id => { history.pushState(null, '', '/canvas?document=' + id);"
+                " dispatchEvent(new PopStateEvent('popstate')); }",
+                target_id,
+            )
+            assert parse_qs(urlparse(page.url).query)["document"] == [document_id]
+            expect(page.locator(".canvas-save-status")).to_have_text("保存待核对")
+            assert not navigation_requests
+            page.unroute(pattern, unexpected_open)
             page.get_by_role("button", name="重试原保存请求", exact=True).click()
             saved(11)
             assert len(requests) == 2
@@ -713,6 +875,11 @@ def run(origin: str, screenshots: Path):
             print(
                 "PASS: canvas create/edit/drag/cancel/lock/order/undo/redo/reload/conflict/ACK-loss/stale-read/offline/mobile"
             )
+            guard_page = browser.new_page(viewport={"width": 1440, "height": 1000})
+            try:
+                draft_navigation_guard(guard_page, origin, product)
+            finally:
+                guard_page.close()
         finally:
             browser.close()
 

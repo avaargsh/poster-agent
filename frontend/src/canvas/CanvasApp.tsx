@@ -123,6 +123,12 @@ export function CanvasApp() {
         setDirtyNodes((current) => (current[id] === dirty ? current : { ...current, [id]: dirty }));
     }, []);
     const hasDraft = Object.values(dirtyNodes).some(Boolean);
+    const hasDraftRef = useRef(hasDraft);
+    hasDraftRef.current = hasDraft;
+    const confirmDiscardDraft = useCallback(
+        () => !hasDraftRef.current || window.confirm('此操作将放弃当前未保存的属性修改，是否继续？'),
+        [],
+    );
 
     function resetDrafts() {
         drafts.current = new Map();
@@ -186,8 +192,13 @@ export function CanvasApp() {
             );
     }
 
-    const open = useCallback(async (id: string) => {
-        if (writing.current) return;
+    const open = useCallback(async (id: string, discardConfirmed = false) => {
+        // All navigation paths (including popstate) share the same guard. Only
+        // controls explicitly labelled as discarding the draft may bypass the prompt.
+        if (writing.current || (!discardConfirmed && (receipt.current || !confirmDiscardDraft()))) {
+            if (active.current) setDocumentUrl(active.current.design.document_id);
+            return;
+        }
         loadController.current?.abort();
         const controller = new AbortController();
         loadController.current = controller;
@@ -214,12 +225,14 @@ export function CanvasApp() {
             setFailedEdit(null);
             setNotice(previewError);
         } catch (error) {
-            if (sequence === loadSequence.current && !controller.signal.aborted)
+            if (sequence === loadSequence.current && !controller.signal.aborted) {
+                if (active.current) setDocumentUrl(active.current.design.document_id);
                 setNotice(describe(error));
+            }
         } finally {
             if (sequence === loadSequence.current) setBusy(null);
         }
-    }, []);
+    }, [confirmDiscardDraft]);
 
     useEffect(() => {
         const initial = new URL(location.href).searchParams.get('document');
@@ -249,6 +262,7 @@ export function CanvasApp() {
             setNotice({ code: 'INVALID_IMAGE', text: '请选择大小不超过8 MB的商品图片。' });
             return;
         }
+        if (!confirmDiscardDraft()) return;
         if (!String(data.get('cta') ?? '').trim()) data.delete('cta');
         writing.current = true;
         ++loadSequence.current;
@@ -604,7 +618,7 @@ export function CanvasApp() {
                         <button
                             type="button"
                             disabled={Boolean(busy)}
-                            onClick={() => void open(design.document_id)}
+                            onClick={() => void open(design.document_id, true)}
                         >
                             放弃草稿并载入最新版本
                         </button>
@@ -723,14 +737,7 @@ export function CanvasApp() {
                         currentId={design?.document_id ?? null}
                         revision={design?.revision ?? null}
                         disabled={writeDisabled}
-                        onOpen={(id) => {
-                            if (
-                                hasDraft &&
-                                !window.confirm('打开设计将放弃当前未保存的属性修改，是否继续？')
-                            )
-                                return;
-                            void open(id);
-                        }}
+                        onOpen={(id) => void open(id)}
                     />
                     {design && (
                         <section className="canvas-layer-list" aria-label="图层列表">
@@ -845,7 +852,7 @@ export function CanvasApp() {
                         view={historyView}
                         onPreview={setHistoryView}
                         onRestore={(revision) => submit([{ op: 'restore_revision', revision }])}
-                        onReload={() => void open(design.document_id)}
+                        onReload={() => void open(design.document_id, true)}
                         onClose={() => {
                             setHistoryView(null);
                             setPanel('inspector');
