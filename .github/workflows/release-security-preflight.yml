@@ -265,3 +265,53 @@ jobs:
           if not all(row["pass"] for row in results.values()):
               raise SystemExit(1)
           PY
+
+  sql-candidate-review-index:
+    if: github.event.label.name == 'ci:sql-review-index'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: a03ef43101fa1fa4280f974ebdd8360341127685
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Index B608 source locations for review
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = a03ef43101fa1fa4280f974ebdd8360341127685
+          work="$(mktemp -d "$RUNNER_TEMP/sql-review.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          umask 077
+          set +e
+          uvx --python 3.12 --from bandit==1.8.6 bandit -r app scripts evals --ignore-nosec -t B608 -f json -o "$work/sql.json" > "$work/sql.log" 2>&1
+          rc=$?
+          set -e
+          export STATIC_RC="$rc" PRIVATE_DIR="$work"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          report = json.loads((Path(os.environ["PRIVATE_DIR"]) / "sql.json").read_text())
+          rows, errors = report["results"], report["errors"]
+          rc = int(os.environ["STATIC_RC"])
+          assert isinstance(rows, list) and isinstance(errors, list)
+          assert rc in (0, 1) and (rc == 1) == bool(rows)
+          # Only emit public source locations, never snippets or runtime values.
+          locations = []
+          for row in rows:
+              assert row["test_id"] == "B608"
+              path = Path(row["filename"])
+              assert not path.is_absolute() and ".." not in path.parts
+              assert path.parts[0] in ("app", "scripts", "evals") and path.suffix == ".py"
+              line = int(row["line_number"])
+              assert line > 0 and path.is_file()
+              locations.append({"path": str(path), "line": line})
+          print(json.dumps({"review_locations": locations, "parse_errors": len(errors)}, sort_keys=True))
+          if errors or len(locations) != 2:
+              raise SystemExit(1)
+          PY
