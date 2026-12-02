@@ -1651,6 +1651,111 @@ class DesignRepository:
         }
         return result, row, committed
 
+    def verify_background_application_transition(
+        self,
+        document_id: str,
+        expected_revision: int,
+        operation_id: str,
+        candidate_sha256: str,
+        *,
+        reviewer: ReviewerContext,
+    ) -> dict:
+        """Prove a historical background-only transition for advisory revalidation."""
+        if (
+            not _valid_document_id(document_id)
+            or type(expected_revision) is not int
+            or expected_revision < 1
+            or not re.fullmatch(r"mask_[0-9a-f]{32}", operation_id)
+            or not re.fullmatch(r"[0-9a-f]{64}", candidate_sha256)
+        ):
+            raise InvalidCommandError()
+        try:
+            with self._connect() as connection:
+                connection.execute("BEGIN")
+                return self._verify_background_application_transition(
+                    connection,
+                    document_id,
+                    expected_revision,
+                    operation_id,
+                    candidate_sha256,
+                    reviewer=reviewer,
+                )
+        except sqlite3.Error:
+            raise StorageError() from None
+
+    def _verify_background_application_transition(
+        self,
+        connection: sqlite3.Connection,
+        document_id: str,
+        expected_revision: int,
+        operation_id: str,
+        candidate_sha256: str,
+        *,
+        reviewer: ReviewerContext,
+    ) -> dict:
+        from app.mask_composite import MaskError
+
+        from .background_candidates import _result
+        from .background_preview import verify_committed_background_preview
+
+        result, row, committed = self._read_background_application(
+            connection,
+            document_id,
+            expected_revision,
+            operation_id,
+            candidate_sha256,
+            reviewer=reviewer,
+        )
+        source = self._load_revision(connection, document_id, expected_revision)
+        if source.document_id != document_id or source.revision != expected_revision:
+            raise StorageError()
+
+        approvals = []
+        for document in (source, committed):
+            record = self._approval_record(connection, document_id, document.revision)
+            spec, manifest = snapshot_digests(document)
+            if record is None or not self._approval_matches(record, spec, manifest):
+                raise ApprovalRequiredError()
+            attribution = connection.execute(
+                """
+                SELECT policy_digest FROM design_approval_attributions
+                WHERE document_id = ? AND approval_id = ?
+                """,
+                (document_id, record["approval_id"]),
+            ).fetchone()
+            if attribution is None or not hmac.compare_digest(
+                attribution["policy_digest"], reviewer.policy_digest
+            ):
+                raise ApprovalRequiredError()
+            self._assert_bound_assets(document)
+            self._assert_assets_indexed(connection, document)
+            approvals.append(record["approval_id"])
+        if approvals[0] != row["approval_id"] or approvals[0] == approvals[1]:
+            raise ApprovalRequiredError()
+
+        try:
+            preview = verify_committed_background_preview(
+                source,
+                self.read_assets(source),
+                committed,
+                self.read_assets(committed),
+                _result(row),
+                row["candidate_png"],
+            )
+        except (MaskError, ValidationError):
+            raise StorageError() from None
+
+        return {
+            **result,
+            "source_approval_id": approvals[0],
+            "result_approval_id": approvals[1],
+            "source_png_sha256": row["png_sha256"],
+            "result_png_sha256": preview.raster.png_sha256,
+            "source_svg_sha256": row["svg_sha256"],
+            "result_svg_sha256": preview.raster.svg_sha256,
+            "rasterizer": preview.raster.rasterizer,
+        }
+
     def apply_background_candidate(
         self,
         document_id: str,

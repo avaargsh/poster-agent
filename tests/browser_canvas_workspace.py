@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import sys
 import tempfile
 from contextlib import contextmanager
@@ -299,6 +300,133 @@ def background_recovery(page, origin, document_id, revision, screenshots):
             page.unroute(pattern, respond)
 
 
+def repair_session_evidence(page, origin, document_id, revision, screenshots):
+    """Check the compiled repair panel with synthetic advisory session responses."""
+    session_id = "repair_" + "a" * 32
+    before = {"revision": revision - 1, "operation_id": "vlm_" + "b" * 32}
+    after = {"revision": revision, "operation_id": "vlm_" + "c" * 32}
+    token = "synthetic-reviewer-token-" + "B" * 48
+    flags = {
+        "requires_human_review": True,
+        "model_execution_attested": False,
+        "quality_verified": False,
+        "repair_authorized": False,
+        "release_ready": False,
+    }
+    proof = {
+        "document_id": document_id,
+        "source_revision": revision - 1,
+        "applied_revision": revision,
+        "operation_id": "mask_" + "d" * 32,
+        "source_approval_id": "approval-source",
+        "result_approval_id": "approval-result",
+        "source_png_sha256": "a" * 64,
+        "result_png_sha256": "b" * 64,
+        "rasterizer": "cairosvg/2.9.1",
+    }
+    comparison = {
+        "schema_version": 1,
+        "before_operation_id": before["operation_id"],
+        "after_operation_id": after["operation_id"],
+        "before_revision": revision - 1,
+        "after_revision": revision,
+        "trend": "IMPROVED",
+        "reason": None,
+        "next_action": "REVIEW_NEXT_PROPOSAL",
+        "background_transition": proof,
+        **flags,
+    }
+    report = {
+        "schema_version": 1,
+        "document_id": document_id,
+        "session_id": session_id,
+        "baseline_revision": revision - 1,
+        "current_revision": revision,
+        "version": 2,
+        "max_rounds": 2,
+        "remaining_rounds": 1,
+        "current_head": True,
+        "state": "OPEN",
+        "next_action": "REVIEW_NEXT_PROPOSAL",
+        "reason": None,
+        "runs": [before, after],
+        "comparisons": [comparison],
+        **flags,
+    }
+    invalid = {
+        **report,
+        "comparisons": [
+            {**comparison, "background_transition": {**proof, "applied_revision": revision + 1}}
+        ],
+    }
+    stopped = {
+        **report,
+        "state": "REVIEW_REQUIRED",
+        "next_action": "MANUAL_REVIEW",
+        "reason": "SOURCE_CONTEXT_CHANGED",
+        "comparisons": [
+            {
+                key: value
+                for key, value in {
+                    **comparison,
+                    "trend": "INCOMPARABLE",
+                    "reason": "SOURCE_CONTEXT_CHANGED",
+                    "next_action": "MANUAL_REVIEW",
+                }.items()
+                if key != "background_transition"
+            }
+        ],
+    }
+    responses = [report, invalid, stopped]
+    calls = []
+    pattern = f"{origin}/api/designs/{document_id}/repair-sessions/{session_id}"
+
+    def respond(route):
+        assert route.request.method == "GET"
+        assert route.request.all_headers().get("authorization") == f"Bearer {token}"
+        calls.append(route.request.method)
+        route.fulfill(json=responses.pop(0))
+
+    page.route(pattern, respond)
+    try:
+        page.get_by_role("button", name="视觉修复", exact=True).click()
+        panel = page.get_by_role("complementary", name="视觉修复")
+        panel.get_by_label("视觉修复审核凭据").fill(token)
+        panel.get_by_label("修复会话 ID").fill(session_id)
+        read = panel.get_by_role("button", name="读取会话", exact=True)
+        read.click()
+        expect(panel.get_by_role("heading", name="复验观察趋势")).to_be_visible()
+        expect(panel.get_by_text("观察结果改善", exact=False)).to_be_visible()
+        expect(
+            panel.get_by_text("仅比较模型报告的发现数量，不代表质量通过或允许发布。")
+        ).to_be_visible()
+        evidence = panel.get_by_text("已记录的背景变更证据", exact=True)
+        evidence.click()
+        expect(panel.get_by_text(proof["operation_id"], exact=False)).to_be_visible()
+        expect(panel.get_by_text(proof["result_png_sha256"], exact=False)).to_be_visible()
+        page.screenshot(path=str(screenshots / "repair-session-evidence.png"), full_page=True)
+        read.click()
+        expect(panel.get_by_role("alert")).to_contain_text("修复会话或检测记录不一致")
+        expect(evidence).to_have_count(0)
+        expect(panel.get_by_role("heading", name="复验观察趋势")).to_have_count(0)
+        read.click()
+        expect(panel.get_by_text("复核原因：模型或渲染环境已变化", exact=True)).to_be_visible()
+        expect(panel.get_by_text("不可比较", exact=False)).to_be_visible()
+        expect(panel.get_by_role("button", name="追加当前版本复验")).to_be_disabled()
+        expect(evidence).to_have_count(0)
+        assert calls == ["GET", "GET", "GET"] and not responses
+        page.set_viewport_size({"width": 390, "height": 844})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (
+            "repair session panel overflows on mobile"
+        )
+        page.screenshot(path=str(screenshots / "repair-session-stopped.png"), full_page=True)
+        panel.get_by_role("button", name="返回属性").click()
+        page.set_viewport_size({"width": 1440, "height": 1000})
+        print("PASS: repair session trend/evidence/malformed response/manual stop/GET-only/mobile")
+    finally:
+        page.unroute(pattern, respond)
+
+
 def run(origin: str, screenshots: Path):
     screenshots.mkdir(parents=True, exist_ok=True)
     print(f"Canvas screenshots: {screenshots}", flush=True)
@@ -573,6 +701,7 @@ def run(origin: str, screenshots: Path):
             saved(16)
 
             background_recovery(page, origin, document_id, 16, screenshots)
+            repair_session_evidence(page, origin, document_id, 18, screenshots)
 
             page.set_viewport_size({"width": 390, "height": 844})
             expect(page.get_by_role("link", name="返回工作台", exact=True)).to_be_visible()
@@ -589,11 +718,12 @@ def run(origin: str, screenshots: Path):
 
 
 if __name__ == "__main__":
-    output = (
-        Path(sys.argv[2])
-        if len(sys.argv) > 2
-        else Path(tempfile.mkdtemp(prefix="poster-canvas-shots-"))
-    )
+    if len(sys.argv) > 2:
+        output = Path(sys.argv[2])
+    elif screenshot_dir := os.environ.get("POSTER_CANVAS_SCREENSHOT_DIR"):
+        output = Path(screenshot_dir)
+    else:
+        output = Path(tempfile.mkdtemp(prefix="poster-canvas-shots-"))
     if len(sys.argv) > 1:
         run(sys.argv[1].rstrip("/"), output)
     else:

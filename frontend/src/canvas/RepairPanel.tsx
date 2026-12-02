@@ -13,6 +13,17 @@ import type { PreparedInspection } from './inspectionExecution';
 import { executeJointInspection } from './jointInspection';
 
 type Plan = Awaited<ReturnType<typeof readRepairPlan>>;
+const trendLabels = {
+    INCOMPARABLE: '不可比较', NO_FINDINGS: '未报告发现', MIXED: '有改善也有退化',
+    IMPROVED: '观察结果改善', REGRESSED: '观察结果退化', UNCHANGED: '观察结果未变',
+} as const;
+const reasonLabels = {
+    RUN_NOT_EXECUTED: '检测未确认执行', INVALID_REVISION_ORDER: '版本顺序不正确',
+    SOURCE_CONTEXT_CHANGED: '模型或渲染环境已变化', BACKGROUND_TRANSITION_MISMATCH: '背景变更证据不匹配',
+    ASSETS_CHANGED: '资产变化未经证明', SAME_RASTER: '栅格没有变化',
+    PRIOR_REVIEW_REQUIRED: '先前轮次需要人工复核', ROUND_LIMIT_EXCEEDED: '已超过轮次预算',
+    ROUND_LIMIT_REACHED: '已达到轮次上限',
+} as const;
 
 export function RepairPanel({
     design,
@@ -426,6 +437,34 @@ export function RepairPanel({
                             {session.state === 'OPEN' ? '可继续记录' : '需要人工复核'}
                         </p>
                         {!session.current_head && <p className="canvas-hint">该记录不是服务端当前版本。</p>}
+                        {session.reason && <p className="canvas-hint">复核原因：{reasonLabels[session.reason]}</p>}
+                        {session.comparisons.length > 0 && (
+                            <>
+                                <h3>复验观察趋势</h3>
+                                <p className="canvas-hint">仅比较模型报告的发现数量，不代表质量通过或允许发布。</p>
+                                <ul className="canvas-proposal-changes">
+                                    {session.comparisons.map(item => (
+                                        <li key={item.after_operation_id}>
+                                            <p>版本 {item.before_revision} → {item.after_revision} · {trendLabels[item.trend]}</p>
+                                            {item.reason && <p className="canvas-hint">{reasonLabels[item.reason]}</p>}
+                                            {item.background_transition && (
+                                                <details>
+                                                    <summary>已记录的背景变更证据</summary>
+                                                    <p className="canvas-hint" style={{ overflowWrap: 'anywhere' }}>
+                                                        操作：{item.background_transition.operation_id}<br />
+                                                        原审批：{item.background_transition.source_approval_id}<br />
+                                                        新审批：{item.background_transition.result_approval_id}<br />
+                                                        原图 SHA-256：{item.background_transition.source_png_sha256}<br />
+                                                        新图 SHA-256：{item.background_transition.result_png_sha256}<br />
+                                                        渲染器：{item.background_transition.rasterizer}
+                                                    </p>
+                                                </details>
+                                            )}
+                                        </li>
+                                    ))}
+                                </ul>
+                            </>
+                        )}
                         <ul className="canvas-proposal-changes">
                             {session.runs.map(run => <li key={run.operation_id}>版本 {run.revision} · {run.operation_id}</li>)}
                         </ul>

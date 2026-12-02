@@ -11,6 +11,7 @@ from app.designs import background_preview
 from app.designs.approvals import ApprovalRequest
 from app.designs.commands import CommandBatch, Undo
 from app.designs.errors import (
+    ApprovalRequiredError,
     IdempotencyConflictError,
     InvalidCommandError,
     NotFoundError,
@@ -18,8 +19,11 @@ from app.designs.errors import (
     StorageError,
 )
 from app.designs.models import AssetRef, DesignDocument, ImageNode
+from app.designs.rasterization import RasterArtifact
+from app.designs.repair_sessions import RepairSessionStore
 from app.designs.repository import DesignRepository
 from app.designs.reviewer_auth import ReviewerContext
+from app.designs.visual_critic import VisualSourceMismatch
 
 
 def _png(color):
@@ -100,8 +104,9 @@ def scene(tmp_path, monkeypatch):
         payload = source.model_dump()
         payload["nodes"] = [node.model_dump()] + [n.model_dump() for n in source.nodes]
         payload["asset_refs"] = [r.model_dump() for r in source.asset_refs] + [ref.model_dump()]
+        raster = RasterArtifact(candidate, "f" * 64, digest, "fixture/1", 1024, 1024)
         return background_preview.BackgroundPreview(
-            DesignDocument.model_validate(payload), ref, candidate, None
+            DesignDocument.model_validate(payload), ref, candidate, raster
         )
 
     monkeypatch.setattr(background_preview, "prepare_background_preview", verified)
@@ -287,6 +292,111 @@ def test_read_application_receipt_rejects_wrong_identity_and_corrupt_journal(sce
         repo.read_background_application(*args, reviewer=reviewer)
     assert repo.get(doc.document_id).revision == 2
     assert calls == [operation]
+
+
+def _approve_applied(repo, document_id, reviewer):
+    target = repo.approval_target(document_id)
+    repo.approve(
+        document_id,
+        ApprovalRequest(
+            approval_id="approval-background-revalidation",
+            expected_revision=target["revision"],
+            spec_digest=target["spec_digest"],
+            asset_manifest_digest=target["asset_manifest_digest"],
+        ),
+        reviewer=reviewer,
+    )
+
+
+def test_verify_transition_requires_new_approval_and_same_owner(scene):
+    repo, doc, reviewer, operation, digest, calls = scene
+    args = (doc.document_id, doc.revision, operation, digest)
+    _apply(repo, doc, reviewer, operation, digest)
+    with pytest.raises(ApprovalRequiredError):
+        repo.verify_background_application_transition(*args, reviewer=reviewer)
+    _approve_applied(repo, doc.document_id, reviewer)
+    with pytest.raises(NotFoundError):
+        repo.verify_background_application_transition(
+            *args, reviewer=ReviewerContext("another", reviewer.policy_digest)
+        )
+    proof = repo.verify_background_application_transition(*args, reviewer=reviewer)
+    assert proof["operation_id"] == operation
+    assert proof["source_revision"] == 1
+    assert proof["applied_revision"] == 2
+    assert proof["source_approval_id"] == "approval-background-fixture"
+    assert proof["result_approval_id"] == "approval-background-revalidation"
+    assert proof["source_png_sha256"] == "d" * 64
+    assert proof["result_png_sha256"] == digest
+    assert proof["rasterizer"] == "fixture/1"
+    assert proof["quality_verified"] is False
+    assert proof["release_ready"] is False
+    assert repo.get(doc.document_id).revision == 2
+    assert calls == [operation, operation]
+
+
+@pytest.mark.parametrize("revision", [1, 2])
+def test_verify_transition_rejects_rotated_historical_approval(scene, revision):
+    repo, doc, reviewer, operation, digest, _ = scene
+    _apply(repo, doc, reviewer, operation, digest)
+    _approve_applied(repo, doc.document_id, reviewer)
+    with repo._write_transaction() as db:
+        db.execute(
+            """
+            UPDATE design_approval_attributions SET policy_digest = ?
+            WHERE document_id = ? AND approval_id IN (
+                SELECT approval_id FROM design_approvals
+                WHERE document_id = ? AND revision = ?
+            )
+            """,
+            ("f" * 64, doc.document_id, doc.document_id, revision),
+        )
+    with pytest.raises(ApprovalRequiredError):
+        repo.verify_background_application_transition(
+            doc.document_id, doc.revision, operation, digest, reviewer=reviewer
+        )
+    assert repo.get(doc.document_id).revision == 2
+
+
+def test_session_resolves_only_exact_committed_background_raster(scene):
+    repo, doc, reviewer, operation, digest, _ = scene
+    _apply(repo, doc, reviewer, operation, digest)
+    _approve_applied(repo, doc.document_id, reviewer)
+    session = RepairSessionStore(
+        repo, doc.document_id, reviewer.principal_id, reviewer.policy_digest
+    )
+    before = {
+        "document_id": doc.document_id,
+        "revision": 1,
+        "approval_id": "approval-background-fixture",
+        "svg_sha256": "c" * 64,
+        "png_sha256": "d" * 64,
+        "rasterizer": "fixture/1",
+    }
+    after = {
+        **before,
+        "revision": 2,
+        "approval_id": "approval-background-revalidation",
+        "svg_sha256": "f" * 64,
+        "png_sha256": digest,
+    }
+    with repo._write_transaction() as db:
+        evidence = session._background_transition(db, before, after)
+        assert evidence.operation_id == operation
+        assert evidence.matches(before, after)
+        with pytest.raises(VisualSourceMismatch):
+            session._background_transition(db, before, {**after, "svg_sha256": "0" * 64})
+
+    repo.execute(
+        doc.document_id,
+        CommandBatch(
+            command_id="undo-verified-background",
+            expected_revision=2,
+            actor="user",
+            operations=[Undo()],
+        ),
+    )
+    with repo._write_transaction() as db:
+        assert session._background_transition(db, after, {**after, "revision": 3}) is None
 
 
 @pytest.mark.parametrize(

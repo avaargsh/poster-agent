@@ -47,3 +47,34 @@ test('invalid local journal and stale or unrelated head fail closed', () => {
     assert.throws(() => assertApplicationHead(identity, { document_id: 'doc_demo', revision: 4.5 }, 4));
     assert.doesNotThrow(() => assertApplicationHead(identity, { document_id: 'doc_demo', revision: 5 }, 4));
 });
+
+
+test('an empty tab journal is not proof of the outcome of a previous application', () => {
+    const originalTab = storage();
+    retainPendingApplication(originalTab, identity);
+    const newTab = storage();
+    assert.equal(readPendingApplication(newTab, 'doc_demo'), null);
+    assert.throws(() => clearPendingApplication(newTab, identity));
+    assert.deepEqual(readPendingApplication(originalTab, 'doc_demo'), identity);
+});
+
+test('malformed or oversized journal data is preserved and refuses mutation', () => {
+    const store = storage();
+    const key = applicationTrackingKey('doc_demo');
+    const malformed = [
+        '{',
+        JSON.stringify({ ...identity, token: 'never-store' }),
+        'x'.repeat(513),
+        JSON.stringify({ ...identity, revision: 0 }),
+        JSON.stringify({ ...identity, operation_id: 'wrong' }),
+        JSON.stringify({ ...identity, candidate_sha256: 'c' }),
+        JSON.stringify({ ...identity, document_id: 'other' }),
+    ];
+    for (const raw of malformed) {
+        store.setItem(key, raw);
+        assert.throws(() => readPendingApplication(store, 'doc_demo'));
+        assert.throws(() => retainPendingApplication(store, identity));
+        assert.throws(() => clearPendingApplication(store, identity));
+        assert.equal(store.getItem(key), raw);
+    }
+});

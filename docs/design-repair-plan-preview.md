@@ -260,3 +260,72 @@ with each completed PNG capped at 4 MiB; there is no deletion or reset API.
 The model name is a local configuration declaration, not a weight attestation.
 The source design and its assets remain unchanged; the candidate is not a
 layered editable design, a quality decision, or publication approval.
+
+## Explicit application and subsequent review (stacked Canvas candidate)
+
+The Canvas background repair panel uses the existing approval and candidate
+journals. With a named reviewer holding both export and repair.apply scopes
+and POSTER_DESIGN_BACKGROUND_APPLY_ENABLED=1, explicit confirmation sends
+POST .../background-candidates/{operation_id}/apply with candidate_sha256
+and confirm=true. The result is a new unapproved revision; foreground
+nodes and unrelated asset references are preserved.
+
+If an application response is lost, retain the original source revision,
+operation ID and digest. GET the same /apply path with candidate_sha256
+as a query parameter under the same reviewer identity. This is read-only
+and works without enabling the apply switch; a missing receipt is not proof
+of failure. Never issue a new model call or automatic POST on this basis.
+Load the current design after recovery rather than replacing a newer head.
+
+### Recover when the browser journal is unavailable
+
+The Canvas stores only document ID, source revision, operation ID and
+candidate SHA-256 in tab-scoped sessionStorage, not the reviewer credential.
+Reloading the same tab can recover the pending operation; closing the tab,
+clearing browser storage or opening another browser is not guaranteed to
+preserve that identity. Keep the original operation ID, source revision and
+digest in the authorized local operator record when investigating a lost
+acknowledgement. Do not store bearer tokens with these identifiers.
+
+If the journal is unavailable but the original identity is known, an
+authorized operator can query the existing receipt directly through the
+loopback API. Use the original source revision (not the latest revision)
+and the same named reviewer under the captured policy. The following is a
+request shape, not an instruction to disclose credentials:
+
+```http
+GET /api/designs/{document_id}/revisions/{source_revision}/background-candidates/{operation_id}/apply?candidate_sha256={candidate_sha256}
+Authorization: Bearer <locally supplied reviewer credential>
+```
+
+A successful response identifies both applied_revision and current_revision;
+the latter may be newer. Verify document, source revision, operation,
+candidate digest and command identity before loading the current design.
+An HTTP 404 does not establish that the original mutation failed or cannot
+still commit. A denied or malformed response is not a verified receipt.
+If any identity component is missing, stop and reconcile with the authorized
+operator; do not fabricate a replacement ID, resubmit generation or retry
+application automatically. This is a manual recovery procedure, not a
+cross-tab synchronization feature, global application lock or quality gate.
+
+For revalidation, explicitly approve the applied revision, run a separate
+visual inspection using the same model profile and rasterizer, and append
+the next consecutive observation to the existing repair session. The
+repository verifies the historical application command and both approvals,
+reproduces the original mask and candidate, derives the exact background,
+and checks the committed document and all indexed assets. Only a proven
+background-only transition may be compared despite a changed asset manifest;
+ordinary asset changes retain the ASSETS_CHANGED rule. Invalid evidence
+must not consume a round. The comparison reports background_transition
+provenance, not authorization, quality attestation or release readiness.
+
+This remains an opt-in local candidate workflow. No automatic approval,
+execution, reapplication or publication is permitted. The SQLite writer
+and local renderer/model configuration remain trusted operator boundaries.
+
+Focused real-raster acceptance (requires CairoSVG and system fonts):
+```sh
+uv run --no-sync --with 'CairoSVG>=2.7,<3' python -m pytest -q -rs tests/test_background_repair_session_integration.py
+```
+The fixture uses deterministic synthetic edit and VLM results; it proves
+repository/renderer/session integration, not model quality or GPU inference.

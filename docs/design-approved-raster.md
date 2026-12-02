@@ -26,18 +26,26 @@ allowlisted server-side renderer, not a caller-provided URL or arbitrary SVG.
 ## Optional local execution
 
 CairoSVG must be intentionally installed in the **local running environment**.
-It is not a default dependency and CI does not download raster or OCR models.
-Install and pin CairoSVG explicitly in your operator-controlled environment
-using your approved package source and lock procedure; ensure the required
-native libraries and Chinese fonts are present. Missing package/runtime returns
-`503 DESIGN_RASTER_UNAVAILABLE`, not a fabricated image.
+It is not a default host dependency. Select the repository's locked raster
+extra, which includes CairoSVG 2.9.1 and its Python dependencies, and ensure
+the required native libraries and Chinese fonts are present:
+
+```bash
+uv run --locked --extra raster python -m app.run_local --port 8000
+```
+
+Both CPU Compose images select this extra. If using the separately installed
+OCR engine, follow [combined extra installation](uv-workflow.md#canvas-栅格化按需安装)
+and use `uv run --no-sync` after the engine installation. Missing raster
+package/runtime returns `503 DESIGN_RASTER_UNAVAILABLE`, not a fabricated image.
 
 The code-based CI tests inject a deterministic local raster converter and
-validate the API's provenance binding, authorization, stale-revision rejection
-and malformed image guardrails. These are **not** proof that a real CairoSVG
-runtime successfully rendered a Chinese-character poster. Before real usage,
-perform a manual pinned-engine/OS/font smoke on the actual approved SVG/PNG and
-record hashes and human visual inspection.
+validate API provenance, authorization, stale-revision rejection and malformed
+image guardrails. Separate [container smoke](../.github/workflows/container-smoke.yml)
+and [browser export](canvas-export.md) checks require real CairoSVG rendering
+on synthetic posters. Neither establishes customer artwork quality or cross-host
+reproducibility. Before real usage, verify the approved SVG/PNG on the operator's
+engine, OS and fonts, record hashes and perform human visual inspection.
 
 PNG byte hashes can vary with rasterizer, OS, font files, font fallback,
 Cairo/Pango and encoder versions. The header is local diagnostic metadata, not

@@ -2,10 +2,10 @@
 
 打开设计并保存属性草稿后，点击画布顶部“审核与导出”。此时画布为只读，面板显示当前保存版本。核对文案、价格及商品图片，勾选确认项，再点击“确认当前版本”。随后可下载 SVG 或 PNG。
 
-SVG 为服务端渲染的自包含矢量文件，文件名包含设计 ID 和版本。PNG 使用现有可选 CairoSVG 渲染器。需要 PNG 时可在启动服务的环境显式安装渲染依赖，系统还需有 Cairo 动态库。
+SVG 为服务端渲染的自包含矢量文件，文件名包含设计 ID 和版本。PNG 使用可选的 `raster` extra，CairoSVG 2.9.1 与 Python 传递依赖由 `uv.lock` 固定。需要 PNG 时在启动服务的环境显式选择它，系统还需有 Cairo 动态库。
 
 ```bash
-uv run --locked --extra mcp --with 'CairoSVG>=2.7,<3' python -m app.run_local --port 8000
+uv run --locked --extra mcp --extra raster python -m app.run_local --port 8000
 ```
 
 PNG 还需要 Fontconfig 的 `fc-match` 工具，以及文档使用的 Noto Sans CJK SC 字体和字重。Linux 可安装 `fonts-noto-cjk`、`fontconfig` 和 `libcairo2`。服务在渲染前检查字体匹配，字体被替换时返回明确错误。画布尺寸沿用当前文档，PNG 使用后端的完整性及尺寸检查。[Noto CJK 官方字体](https://github.com/notofonts/noto-cjk)
@@ -13,7 +13,7 @@ PNG 还需要 Fontconfig 的 `fc-match` 工具，以及文档使用的 Noto Sans
 Apple Silicon macOS 若已通过 Homebrew 安装 Cairo，但启动链清除了动态库环境变量，可在 Python 进程内设置已安装库的路径后启动服务。
 
 ```bash
-uv run --locked --extra mcp --with 'CairoSVG>=2.7,<3' python -c \
+uv run --locked --extra mcp --extra raster python -c \
   'import os; os.environ["DYLD_FALLBACK_LIBRARY_PATH"]="/opt/homebrew/lib"; from app.run_local import main; main()' --port 8000
 ```
 
@@ -30,7 +30,7 @@ uv run --locked --extra mcp --with 'CairoSVG>=2.7,<3' python -c \
 
 macOS 渲染时还会通过 CoreText 将匹配到的字体注册到当前进程，使 Cairo 的原生字体后端可以使用这些字体。[Apple 进程字体注册](https://developer.apple.com/documentation/coretext/ctfontmanagerregisterfontsforurl(_:_:_:))
 
-依赖不可用时，面板提示原因，SVG 下载继续可用。
+依赖不可用时，面板提示原因，SVG 下载继续可用。若已按 [OCR 安装说明](uv-workflow.md#ocr-重依赖按需安装) 单独安装平台推理引擎，请先同步所需 extras（`--extra ocr --extra raster`，需要 MCP 时同时加 `--extra mcp`），再安装平台引擎；后续用 `uv run --no-sync` 启动，避免精确同步删除引擎。
 
 服务配置 `POSTER_DESIGN_REVIEWERS_JSON` 时，在面板输入相应审核凭据。确认需要 `approve` 权限，下载需要 `export` 权限。凭据仅保留在此面板的内存中，关闭、切换设计或刷新后重新输入。
 
@@ -39,6 +39,7 @@ macOS 渲染时还会通过 CoreText 将匹配到的字体注册到当前进程�
 自动浏览器验证使用程序素材，覆盖逐字节 SVG 下载、确认响应丢失、版本冲突、刷新恢复、审核凭据和手机布局。以下命令还要求 PNG 渲染和真实下载成功。
 
 ```bash
-uv run --locked --extra mcp --with 'playwright>=1.55,<2' --with 'CairoSVG>=2.7,<3' \
+uv sync --locked --extra mcp --extra raster
+uv run --no-sync --with 'playwright>=1.55,<2' \
   python tests/browser_canvas_export.py --require-png
 ```

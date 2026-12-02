@@ -333,7 +333,20 @@ jobs:
         run: uv run --no-sync --with 'playwright>=1.55,<2' python tests/browser_square_layout_editor.py
       - name: Exercise editable canvas and recovery in real Chromium
         timeout-minutes: 5
-        run: uv run --no-sync --with 'playwright>=1.55,<2' python tests/browser_canvas_workspace.py
+        env:
+          POSTER_CANVAS_SCREENSHOT_DIR: ${{ runner.temp }}/poster-canvas-screenshots
+        run: |
+          uv run --no-sync --with 'playwright>=1.55,<2' python tests/browser_canvas_workspace.py
+          test -s "$POSTER_CANVAS_SCREENSHOT_DIR/repair-session-evidence.png"
+          test -s "$POSTER_CANVAS_SCREENSHOT_DIR/repair-session-stopped.png"
+      - name: Archive Canvas browser evidence (synthetic data only)
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: canvas-repair-browser-evidence
+          path: ${{ runner.temp }}/poster-canvas-screenshots/*.png
+          if-no-files-found: warn
+          retention-days: 7
       - name: Exercise MCP suggestion and explicit canvas application
         if: ${{ hashFiles('tests/browser_edit_proposals.py') != '' }}
         timeout-minutes: 5
@@ -341,12 +354,43 @@ jobs:
       - name: Exercise persistent design discovery and pagination
         if: ${{ hashFiles('tests/browser_design_library.py') != '' }}
         run: uv run --no-sync --with 'playwright>=1.55,<2' python tests/browser_design_library.py
-      - name: Exercise exact-version canvas confirmation and export
-        if: ${{ hashFiles('tests/browser_canvas_export.py') != '' }}
+      - name: Install locked raster runtime for actual export and repair acceptance
+        if: ${{ hashFiles('tests/browser_canvas_export.py', 'tests/test_background_repair_session_integration.py') != '' }}
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends fonts-noto-cjk fontconfig libcairo2
-          uv run --no-sync --with 'playwright>=1.55,<2' --with 'CairoSVG>=2.7,<3' python tests/browser_canvas_export.py --require-png
+          uv sync --locked --extra mcp --extra raster
+          uv --offline --no-cache sync --locked --extra mcp --extra raster --check
+          uv run --no-sync python -c 'import cairosvg; assert cairosvg.__version__ == "2.9.1"; print("Locked Canvas rasterizer:", cairosvg.__version__)'
+      - name: Exercise exact-version canvas confirmation and export
+        if: ${{ hashFiles('tests/browser_canvas_export.py') != '' }}
+        run: |
+          uv run --no-sync --with 'playwright>=1.55,<2' python -c 'import cairosvg; assert cairosvg.__version__ == "2.9.1"'
+          uv run --no-sync --with 'playwright>=1.55,<2' python tests/browser_canvas_export.py --require-png
+      - name: Require real background repair raster acceptance
+        if: ${{ hashFiles('tests/test_background_repair_session_integration.py') != '' }}
+        timeout-minutes: 5
+        run: |
+          REPORT="$(mktemp)"
+          trap 'rm -f "$REPORT"' EXIT
+          uv run --no-sync python -m pytest -q -rs \
+            tests/test_background_preview.py::test_real_cairosvg_preview_preserves_rendered_foreground \
+            tests/test_background_preview.py::test_real_cairosvg_repeated_background_preview \
+            tests/test_background_repair_session_integration.py::test_verified_background_application_revalidates_existing_session \
+            --junitxml="$REPORT"
+          python3 - "$REPORT" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = list(ElementTree.parse(sys.argv[1]).iter("testcase"))
+          if len(cases) != 3 or any(
+              case.find(tag) is not None
+              for case in cases
+              for tag in ("skipped", "failure", "error")
+          ):
+              raise SystemExit("Expected three executed and passing real-raster acceptance tests")
+          print("Real-raster acceptance: 3 passed, 0 skipped")
+          PY
       - name: Exercise historical preview and version restore
         if: ${{ hashFiles('tests/browser_canvas_history.py') != '' }}
         run: uv run --no-sync --with 'playwright>=1.55,<2' python tests/browser_canvas_history.py
