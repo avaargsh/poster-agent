@@ -66,3 +66,72 @@ jobs:
           path: ${{ runner.temp }}/poster-dependency-audit
           if-no-files-found: error
           retention-days: 7
+
+  dependency-candidate:
+    if: github.event.label.name == 'ci:dependency-candidate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Resolve candidate in disposable checkout
+        id: resolve
+        run: |
+          out="$RUNNER_TEMP/poster-dependency-candidate"
+          mkdir -p "$out"
+          printf 'CANDIDATE_DIR=%s\n' "$out" >> "$GITHUB_ENV"
+          git rev-parse HEAD > "$out/source.sha"
+          sha256sum pyproject.toml uv.lock frontend/package-lock.json Dockerfile > "$out/original-inputs.sha256"
+          uv python install 3.12
+          uv lock --check
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("pyproject.toml")
+          s = p.read_text()
+          old = '"pillow>=11,<13"'
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, '"pillow>=13,<14"'))
+          PY
+          uv lock --upgrade-package pillow==13.0.0 --upgrade-package opentelemetry-api==1.45.2
+          uv lock --check
+          python3 - <<'PY'
+          import tomllib
+          from pathlib import Path
+          packages = tomllib.loads(Path("uv.lock").read_text())["package"]
+          for name, expected in {"pillow": "13.0.0", "opentelemetry-api": "1.45.2"}.items():
+              versions = {p["version"] for p in packages if p["name"] == name}
+              assert versions == {expected}, (name, versions)
+          PY
+          cp pyproject.toml uv.lock "$out/"
+          git diff -- pyproject.toml uv.lock > "$out/candidate.patch"
+          sha256sum pyproject.toml uv.lock > "$out/candidate-inputs.sha256"
+          uv export --locked --all-extras --all-groups --no-emit-project --no-hashes --format requirements-txt --output-file "$out/python-requirements.txt"
+          grep -q 'paddlepaddle==3.2.0' Dockerfile
+          printf '\npaddlepaddle==3.2.0\n' >> "$out/python-requirements.txt"
+      - name: Re-audit resolved Python candidate
+        run: uvx --python 3.12 --from pip-audit==2.10.1 pip-audit --no-deps --disable-pip --strict --format json --output "$CANDIDATE_DIR/python-audit.json" -r "$CANDIDATE_DIR/python-requirements.txt"
+      - name: Install locked candidate and native raster dependencies
+        if: ${{ !cancelled() && steps.resolve.outcome == 'success' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libcairo2 fonts-wqy-microhei
+          uv sync --locked --extra mcp --extra raster --extra ocr
+          uv run --no-sync python -c 'import PIL,cairosvg; assert PIL.__version__ == "13.0.0"; print(PIL.__version__,cairosvg.__version__)'
+      - name: Run full CPU regression with actual raster (no model calls)
+        if: ${{ !cancelled() && steps.resolve.outcome == 'success' }}
+        run: |
+          uv run --no-sync python -m pytest -q -rs | tee "$CANDIDATE_DIR/pytest.txt"
+      - name: Upload candidate lock and evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-dependency-candidate
+          path: ${{ runner.temp }}/poster-dependency-candidate
+          if-no-files-found: error
+          retention-days: 7
