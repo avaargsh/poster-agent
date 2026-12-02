@@ -477,9 +477,10 @@ a {
     color: #4f46e5;
 }
 .preview-stage {
+    --preview-fit-height: 70vh;
     overflow: auto;
     text-align: center;
-    max-height: 70vh;
+    max-height: var(--preview-fit-height);
     background-color: #f2f4f8;
     border-radius: 8px;
 }
@@ -489,10 +490,10 @@ a {
 .preview-stage > .preview {
     display: block;
     max-width: none;
-    width: calc(100% * var(--preview-zoom, 1));
+    width: calc(min(100%, var(--preview-fit-height)) * var(--preview-zoom, 1));
     border: none;
     border-radius: 0;
-    margin: 0;
+    margin: 0 auto;
     object-fit: contain;
 }
 .preview-empty {
@@ -678,7 +679,7 @@ pre {
         min-height: 340px;
     }
     .preview-stage {
-        max-height: 65vh;
+        --preview-fit-height: 65vh;
     }
     .batch-grid {
         grid-template-columns: 1fr;

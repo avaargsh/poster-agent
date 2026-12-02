@@ -15,6 +15,21 @@ from PIL import Image, ImageDraw
 from playwright.sync_api import expect, sync_playwright
 
 
+def assert_preview_fits(page):
+    expect(page.locator("#preview")).to_have_js_property("naturalWidth", 1024)
+    assert page.locator("#previewStage").evaluate(
+        """stage => {
+            const image = stage.querySelector('img').getBoundingClientRect();
+            const bounds = stage.getBoundingClientRect();
+            return image.width > 0 && image.height > 0
+                && image.left >= bounds.left - 1 && image.right <= bounds.right + 1
+                && image.top >= bounds.top - 1 && image.bottom <= bounds.bottom + 1
+                && stage.scrollWidth <= stage.clientWidth + 1
+                && stage.scrollHeight <= stage.clientHeight + 1;
+        }"""
+    ), "100% must fit the entire poster in both dimensions"
+
+
 def run(origin: str, output: Path):
     output.mkdir(parents=True, exist_ok=True)
     image = Image.new("RGBA", (360, 480), (0, 0, 0, 0))
@@ -64,8 +79,8 @@ def run(origin: str, output: Path):
             preview_heading = page.get_by_role("heading", name="海报预览", exact=True)
             expect(preview_heading).to_be_focused()
             expect(preview_heading).to_be_in_viewport()
+            assert_preview_fits(page)
             page.screenshot(path=str(output / "tablet-preview.png"))
-            page.set_viewport_size({"width": 1440, "height": 1000})
             expect(page.locator("#editTitle")).to_have_value("春日新品特惠")
             expect(page.locator("#source")).to_have_text("本地背景")
             page.get_by_role("button", name="放大预览", exact=True).click()
@@ -76,7 +91,15 @@ def run(origin: str, output: Path):
                 )
                 == "1.25"
             )
+            assert page.locator("#previewStage").evaluate(
+                "stage => stage.scrollHeight > stage.clientHeight"
+            ), "zoom must retain access to the enlarged image"
+            page.locator("#previewStage").evaluate("stage => stage.scrollTop = stage.scrollHeight")
             page.get_by_role("button", name="适应画布", exact=True).click()
+            expect(page.locator(".preview-toolbar output")).to_have_text("100%")
+            assert_preview_fits(page)
+            page.set_viewport_size({"width": 1440, "height": 1000})
+            assert_preview_fits(page)
             page.screenshot(path=str(output / "desktop-generated.png"), full_page=True)
 
             # Existing form values must survive React state changes and workspace navigation.
@@ -104,6 +127,7 @@ def run(origin: str, output: Path):
                 expect(canvas_link).to_have_attribute("href", "/canvas")
                 expect(canvas_link).to_be_in_viewport()
                 assert not page.evaluate("document.documentElement.scrollWidth > innerWidth"), width
+                assert_preview_fits(page)
             for workspace in ("create", "batch", "review", "history"):
                 page.locator(f"#nav-{workspace}").click()
                 expect(page.locator(f"#view-{workspace}")).to_be_visible()
@@ -140,7 +164,7 @@ def run(origin: str, output: Path):
             broken.close()
             print(
                 "PASS: hydration, draft restore, local generation, zoom, navigation, exports, "
-                "tablet preview focus, responsive canvas entry, four mobile workspaces, "
+                "tablet preview focus, full-image fit/zoom, responsive canvas entry, four mobile workspaces, "
                 "startup recovery; no browser errors"
             )
         finally:
