@@ -17,6 +17,8 @@ import argparse
 import json
 from pathlib import Path
 
+from app.designs.ocr_model_policy import OCRModelProfileError, load_model_profile
+from app.ocr_provider import OCRExecutionError, invalidate_local_engine_cache, recognize
 from evals.ocr_runtime import probe, save_report
 
 
@@ -34,10 +36,41 @@ def main() -> int:
         help="persist sensitive recognized strings and coordinates",
     )
     parser.add_argument("--output", type=Path, default=Path("data/eval_runs/ocr_probe.json"))
+    parser.add_argument("--model-profile", type=Path, help="verified local OCR profile JSON")
     args = parser.parse_args()
     if args.infer and args.image is None:
         parser.error("--infer requires --image")
-    result = probe(args.image, infer=args.infer, include_text=args.include_text)
+    if args.model_profile is None:
+        result = probe(args.image, infer=args.infer, include_text=args.include_text)
+    else:
+        if not args.infer:
+            parser.error("--model-profile requires --infer")
+
+        def read_profile():
+            with args.model_profile.open("rb") as stream:
+                return load_model_profile(stream.read(4097).decode("utf-8"))
+
+        try:
+            profile = read_profile()
+        except (OSError, UnicodeError, OCRModelProfileError):
+            parser.error("invalid or unverifiable local OCR profile")
+
+        def pinned_runner(image):
+            try:
+                if read_profile() != profile:
+                    raise OCRModelProfileError("local OCR profile changed")
+                try:
+                    return recognize(image, model_dirs=profile.engine_args)
+                finally:
+                    if read_profile() != profile:
+                        raise OCRModelProfileError("local OCR profile changed")
+            except (OSError, UnicodeError, OCRModelProfileError):
+                invalidate_local_engine_cache()
+                raise OCRExecutionError("local OCR profile changed or cannot be verified") from None
+
+        result = probe(args.image, infer=True, include_text=args.include_text, runner=pinned_runner)
+        if result["model_invocation_completed"]:
+            result.update(model_profile_sha256=profile.fingerprint, model_variant=profile.model_variant)
     save_report(result, args.output)
     print(
         json.dumps(

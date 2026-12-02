@@ -254,7 +254,15 @@ def verify_probe(probe_file: Path, image_file: Path, expected_platform: str | No
     duration = probe.get("elapsed_ms")
     if not _valid_duration(duration):
         raise EvidenceInvalid("缺少合法推理耗时")
+    model = {}
+    if "model_profile_sha256" in probe or "model_variant" in probe:
+        fingerprint = probe.get("model_profile_sha256")
+        variant = probe.get("model_variant")
+        if not _is_sha256(fingerprint) or variant not in ("default", "mobile"):
+            raise EvidenceInvalid("invalid pinned OCR profile evidence")
+        model = {"model_profile_sha256": fingerprint, "model_variant": variant}
     return {
+        **model,
         "probe_sha256": _sha256(probe_raw),
         "input_image_sha256": actual,
         "platform": environment["platform"],

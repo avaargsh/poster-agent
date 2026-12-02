@@ -12,7 +12,11 @@ from app.designs.ocr_model_policy import (
 )
 
 
-def build_profile(detector: str | Path, recognizer: str | Path) -> dict:
+def build_profile(
+    detector: str | Path, recognizer: str | Path, *, model_variant: str = "default",
+) -> dict:
+    if model_variant not in ("default", "mobile"):
+        raise OCRModelProfileError("unsupported local OCR model variant")
     det, rec = Path(detector), Path(recognizer)
     if not det.is_absolute() or not rec.is_absolute():
         raise OCRModelProfileError("model directories must be canonical and absolute")
@@ -25,6 +29,8 @@ def build_profile(detector: str | Path, recognizer: str | Path) -> dict:
         "text_detection_sha256": model_directory_sha256(det),
         "text_recognition_sha256": model_directory_sha256(rec),
     }
+    if model_variant == "mobile":
+        config.update(schema_version=2, model_variant="mobile")
     # Reuse the actual runtime admission contract before emitting any JSON.
     load_model_profile(json.dumps(config))
     return config
@@ -34,9 +40,10 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--detector", required=True)
     parser.add_argument("--recognizer", required=True)
+    parser.add_argument("--model-variant", choices=("default", "mobile"), default="default")
     args = parser.parse_args(argv)
     try:
-        config = build_profile(args.detector, args.recognizer)
+        config = build_profile(args.detector, args.recognizer, model_variant=args.model_variant)
     except OCRModelProfileError as exc:
         print(f"BLOCKED: {exc}", file=sys.stderr)
         return 1

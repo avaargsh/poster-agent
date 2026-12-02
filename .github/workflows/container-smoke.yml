@@ -8,6 +8,13 @@ on:
         description: "Run genuine OCR on a synthetic poster (downloads model weights)"
         type: boolean
         default: false
+      ocr_model_variant:
+        description: "OCR models for the explicitly requested real smoke"
+        type: choice
+        default: default
+        options:
+          - default
+          - mobile
   pull_request:
     types: [ready_for_review, labeled]
     paths:
@@ -208,10 +215,66 @@ jobs:
       - name: Explicit real OCR inference on synthetic input only
         if: ${{ matrix.target == 'ocr' && github.event_name == 'workflow_dispatch' && inputs.real_ocr }}
         timeout-minutes: 15
+        env:
+          OCR_MODEL_VARIANT: ${{ inputs.ocr_model_variant || 'default' }}
         run: |
+          set -euo pipefail
+          source_commit="$(git rev-parse HEAD)"
+          container_id="$(docker compose ps -q poster)"
+          image_id="$(docker inspect --format '{{.Image}}' "$container_id")"
+          [[ "$source_commit" == "$GITHUB_SHA" && "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+
+          container_root="$(docker compose exec -T poster mktemp -d /tmp/poster-ocr.XXXXXX)"
+          [[ "$container_root" =~ ^/tmp/poster-ocr\.[A-Za-z0-9]+$ ]]
+          trap 'docker compose exec -T poster rm -rf -- "$container_root"' EXIT
+          model_args=()
+          case "$OCR_MODEL_VARIANT" in
+            default) ;;
+            mobile)
+              local_root="$(mktemp -d "$RUNNER_TEMP/poster-ocr.XXXXXX")"
+              bash scripts/provision_mobile_ocr_smoke.sh "$local_root/models"
+              tar -C "$local_root/models" -cf - detector recognizer |
+                docker compose exec -T poster tar -xf - -C "$container_root"
+              docker compose exec -T -e OCR_SMOKE_DIR="$container_root" poster sh -eu -c '
+                python -m scripts.ocr_profile --model-variant mobile \
+                  --detector "$OCR_SMOKE_DIR/detector" --recognizer "$OCR_SMOKE_DIR/recognizer" \
+                  > "$OCR_SMOKE_DIR/profile.json"
+              '
+              model_args=(--model-profile "$container_root/profile.json")
+              ;;
+            *) exit 2 ;;
+          esac
           docker compose exec -T poster python -m scripts.generate_demo
-          docker compose exec -T poster python -m scripts.ocr_probe --infer --include-text --image data/examples/sample_preview.png --output /tmp/ocr-infer.json
-          docker compose exec -T poster python -m scripts.verify_real_ocr_evidence --probe /tmp/ocr-infer.json --image data/examples/sample_preview.png --expected-platform Linux --output /tmp/ocr-verified.json
+          docker compose exec -T poster python -m scripts.ocr_probe --infer --include-text \
+            --image data/examples/sample_preview.png --output "$container_root/probe.json" "${model_args[@]}"
+          docker compose exec -T poster python -m scripts.verify_real_ocr_evidence \
+            --probe "$container_root/probe.json" --image data/examples/sample_preview.png \
+            --expected-platform Linux --output "$container_root/verified.json"
+          # The verifier summary contains no recognized text or image bytes.
+          docker compose exec -T poster cat "$container_root/verified.json" | python3 -c '
+          import json, os, sys
+          checked = json.load(sys.stdin)
+          variant = sys.argv[3]
+          if checked["probe"].get("model_variant", "default") != variant:
+              raise SystemExit("OCR model profile mismatch")
+          json.dump({
+              "source_commit": sys.argv[1],
+              "image_id": sys.argv[2],
+              "model_variant": variant,
+              "run_id": os.environ["GITHUB_RUN_ID"],
+              "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+              "verification": checked,
+          }, sys.stdout, indent=2)
+          print()
+          ' "$source_commit" "$image_id" "$OCR_MODEL_VARIANT" > "$RUNNER_TEMP/container-ocr-verified.json"
+      - name: Upload verified container OCR receipt
+        if: ${{ success() && matrix.target == 'ocr' && github.event_name == 'workflow_dispatch' && inputs.real_ocr }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: container-ocr-verified-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/container-ocr-verified.json
+          if-no-files-found: error
+          retention-days: 7
       - name: Container logs on failure
         if: failure()
         run: docker compose logs --tail=100 poster

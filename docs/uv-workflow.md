@@ -80,3 +80,27 @@ uv run --no-sync python -m scripts.ocr_probe --infer \
 - https://docs.astral.sh/uv/concepts/dependencies/
 - https://docs.astral.sh/uv/concepts/projects/sync/
 - https://docs.astral.sh/uv/guides/integration/github/
+
+### 可选移动版 PaddleOCR 模型
+
+默认行为不变：`ocr_profile` 不传模型选项时仍输出 schema v1，旧配置及其摘要不变。
+要改用离线移动版，先准备并核对本地的 **PP-OCRv5_mobile_det** 与
+**PP-OCRv5_mobile_rec** 模型目录，再显式生成 schema v2：
+
+```bash
+python -m scripts.ocr_profile --model-variant mobile \
+  --detector /absolute/mobile-det --recognizer /absolute/mobile-rec > mobile-ocr.json
+python -m scripts.ocr_probe --infer --include-text --model-profile mobile-ocr.json \
+  --image data/examples/sample_preview.png --output ocr-private.json
+python -m scripts.verify_real_ocr_evidence --probe ocr-private.json \
+  --image data/examples/sample_preview.png --output ocr-verified.json
+```
+
+DesignDocument 仍使用现有 `POSTER_DESIGN_OCR_MODEL_CONFIG_JSON` 与启用开关。
+两版配置都验证模型目录内容；移动版配置绑定固定供应商模型名，不接受任意模型名或 URL。
+`ocr-private.json` 含识别原文，不应分享。验证摘要只记录哈希、行框数量与运行环境。
+
+容器 CI 中，手动运行 **Container smoke** 并设置 `real_ocr=true`、
+`ocr_model_variant=mobile` 才会下载固定移动模型文件。六份文件通过 SHA-256
+校验后才复制进容器；成功时上传不含原文的验证摘要，绑定提交、镜像 ID 与 CI 批次。
+默认配置不会引入移动模型下载或自动推理。一次合成海报冒烟不代表识别准确率或生产发布。

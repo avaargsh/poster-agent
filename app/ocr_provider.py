@@ -58,7 +58,10 @@ def _engine():
 
 
 @lru_cache(maxsize=4)
-def _local_engine(detector_dir: str, recognizer_dir: str, profile_fingerprint: str):
+def _local_engine(
+    detector_dir: str, recognizer_dir: str, profile_fingerprint: str,
+    model_variant: str = "default",
+):
     """No implicit model selection: DesignDocument uses two explicit local roots.
 
     The profile fingerprint is a cache-key component so different verified
@@ -68,9 +71,19 @@ def _local_engine(detector_dir: str, recognizer_dir: str, profile_fingerprint: s
         from paddleocr import PaddleOCR
     except (ImportError, OSError) as exc:
         raise OCRUnavailable("local PaddleOCR package/runtime is unavailable") from exc
+    if model_variant == "default":
+        names = {}
+    elif model_variant == "mobile":
+        names = {
+            "text_detection_model_name": "PP-OCRv5_mobile_det",
+            "text_recognition_model_name": "PP-OCRv5_mobile_rec",
+        }
+    else:
+        raise OCRUnavailable("unsupported local PaddleOCR model variant")
     try:
         return PaddleOCR(
             lang="ch",
+            **names,
             text_detection_model_dir=detector_dir,
             text_recognition_model_dir=recognizer_dir,
             use_doc_orientation_classify=False,
@@ -100,7 +113,10 @@ def _json_dict(result):
     return data
 
 
-def recognize(image_path: Path, *, model_dirs: tuple[str, str, str] | None = None) -> list[dict]:
+def recognize(
+    image_path: Path, *,
+    model_dirs: tuple[str, str, str] | tuple[str, str, str, str] | None = None,
+) -> list[dict]:
     """Return per-line text, score and optional pixel bbox (PaddleOCR 3.x)."""
     try:
         engine = _engine() if model_dirs is None else _local_engine(*model_dirs)
