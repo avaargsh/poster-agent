@@ -19,9 +19,12 @@ jobs:
     if: github.event.label.name == 'ci:dependency-audit'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env:
-      AUDIT_DIR: ${{ runner.temp }}/poster-dependency-audit
     steps:
+      - name: Initialize audit directory on runner
+        run: |
+          audit_dir="$RUNNER_TEMP/poster-dependency-audit"
+          mkdir -p "$audit_dir"
+          printf 'AUDIT_DIR=%s\n' "$audit_dir" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
@@ -60,6 +63,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: release-dependency-audit
-          path: ${{ env.AUDIT_DIR }}
+          path: ${{ runner.temp }}/poster-dependency-audit
           if-no-files-found: error
           retention-days: 7
