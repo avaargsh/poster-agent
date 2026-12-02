@@ -41,7 +41,9 @@ def test_catalog_redirect_is_not_followed(monkeypatch, status):
             assert len(attempts) == 1
             headers = Message()
             headers["Location"] = "https://example.invalid/image.jpg"
-            response = urllib.response.addinfourl(io.BytesIO(b""), headers, request.full_url, status)
+            response = urllib.response.addinfourl(
+                io.BytesIO(b""), headers, request.full_url, status
+            )
             response.msg = "Redirect"
             return response
 
