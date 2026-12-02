@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from io import BytesIO
 from xml.etree import ElementTree
 
+from defusedxml.common import DefusedXmlException
+from defusedxml.ElementTree import fromstring
 from PIL import Image, ImageFilter, ImageOps
 
 from .errors import DesignError
@@ -33,8 +35,8 @@ class BackgroundMask:
 def _validated_layers(document: DesignDocument, approved_svg: str):
     """Validate the renderer-shaped SVG against the visible document nodes."""
     try:
-        root = ElementTree.fromstring(approved_svg)
-    except ElementTree.ParseError:
+        root = fromstring(approved_svg, forbid_dtd=True, forbid_entities=True, forbid_external=True)
+    except (ElementTree.ParseError, DefusedXmlException):
         raise BackgroundMaskUnavailable() from None
     if root.tag != _NS:
         raise BackgroundMaskUnavailable()

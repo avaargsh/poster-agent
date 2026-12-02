@@ -13,6 +13,7 @@ import re
 import sys
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -27,8 +28,19 @@ PRICES = (19.90, 29.90, 39.90, 49.90, 59.90, 79.90, 99.90, 129.90, 159.90, 199.9
 STYLES = ("蓝色科技风", "简约清新", "暖色促销", "极简高级")
 
 
+class _NoCatalogRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # The regional catalog origin is fixed. Never follow a redirect.
+        return None
+
+
 def _open(url: str):
-    return urllib.request.urlopen(
+    origin = urllib.parse.urlsplit(BASE)
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme != origin.scheme or parsed.netloc != origin.netloc:
+        raise ValueError("ABO download requires the configured HTTPS catalog origin")
+    opener = urllib.request.build_opener(_NoCatalogRedirects())
+    return opener.open(
         urllib.request.Request(url, headers={"User-Agent": "poster-agent-abo-smoke-test/1.0"}),
         timeout=45,
     )
