@@ -1,0 +1,65 @@
+name: Release dependency audit
+
+# Explicit review-time evidence only. No push, schedule, or model execution.
+on:
+  pull_request:
+    types: [labeled]
+    paths:
+      - .github/workflows/release-dependency-audit.yml
+      - uv.lock
+      - pyproject.toml
+      - frontend/package-lock.json
+      - Dockerfile
+
+permissions:
+  contents: read
+
+jobs:
+  dependency-audit:
+    if: github.event.label.name == 'ci:dependency-audit'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      AUDIT_DIR: ${{ runner.temp }}/poster-dependency-audit
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Record exact dependency inputs and tools
+        run: |
+          mkdir -p "$AUDIT_DIR"
+          git rev-parse HEAD | tee "$AUDIT_DIR/source.sha"
+          sha256sum pyproject.toml uv.lock frontend/package-lock.json Dockerfile | tee "$AUDIT_DIR/inputs.sha256"
+          uv --version
+          node --version
+          npm --version
+          uv python install 3.12
+          uv lock --check
+          uv export --locked --all-extras --all-groups --no-emit-project --no-hashes --format requirements-txt --output-file "$AUDIT_DIR/python-requirements.txt"
+          # Vendor CPU runtime is installed separately in Dockerfile; audit its declared version.
+          grep -q 'paddlepaddle==3.2.0' Dockerfile
+          printf '\npaddlepaddle==3.2.0\n' >> "$AUDIT_DIR/python-requirements.txt"
+      - name: Audit pinned Python dependencies (Linux Python 3.12 markers)
+        run: |
+          uvx --python 3.12 --from pip-audit==2.10.1 pip-audit --version
+          uvx --python 3.12 --from pip-audit==2.10.1 pip-audit --no-deps --disable-pip --strict --format json --output "$AUDIT_DIR/python-audit.json" -r "$AUDIT_DIR/python-requirements.txt"
+      - name: Audit npm lockfile without installation or scripts
+        if: ${{ !cancelled() }}
+        working-directory: frontend
+        run: npm audit --package-lock-only --ignore-scripts --audit-level=low --json > "$AUDIT_DIR/npm-audit.json"
+      - name: Upload audit evidence even on findings or scanner failure
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-dependency-audit
+          path: ${{ env.AUDIT_DIR }}
+          if-no-files-found: error
+          retention-days: 7
