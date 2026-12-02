@@ -773,7 +773,12 @@ def test_vllm_profile_v2_calibration_preserves_denominators_and_authority(tmp_pa
     assert metrics["by_field"]["provider_eval_count"]["missing_count"] == 20
     assert not any(
         report[key]
-        for key in ("model_execution_attested", "quality_verified", "repair_authorized", "release_ready")
+        for key in (
+            "model_execution_attested",
+            "quality_verified",
+            "repair_authorized",
+            "release_ready",
+        )
     )
 
 
