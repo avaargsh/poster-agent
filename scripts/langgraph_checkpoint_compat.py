@@ -45,6 +45,12 @@ def assert_versions(expected: dict[str, str]) -> None:
     print(f"Resolved LangGraph versions: {current}", flush=True)
 
 
+def _require(condition: bool, invariant: str) -> None:
+    """Keep acceptance invariants active even under python -O."""
+    if not condition:
+        raise AssertionError(f"Checkpoint migration invariant failed: {invariant}")
+
+
 def seed(database: Path, manifest: Path) -> None:
     assert_versions(BASELINE)
     from app.brief_compiler import BriefRequest
@@ -56,20 +62,20 @@ def seed(database: Path, manifest: Path) -> None:
 
     stable_request = BriefRequest(brief=BRIEF, compiler="demo")
     pending = create_run(stable_request, idempotency_key=KEY)
-    assert pending["pending_approval"] is True
-    assert pending["status"] == "WAITING_CONFIRMATION"
+    _require(pending["pending_approval"] is True, "seed pending approval")
+    _require(pending["status"] == "WAITING_CONFIRMATION", "seed pending status")
 
     rejected = create_run(stable_request)
     rejected = decide_run(rejected["run_id"], False, None)
-    assert rejected["status"] == "REJECTED"
+    _require(rejected["status"] == "REJECTED", "seed rejection status")
 
     approved = create_run(stable_request)
     approved = decide_run(approved["run_id"], True, PosterSpec.model_validate(SPEC))
-    assert approved["status"] == "APPROVED"
+    _require(approved["status"] == "APPROVED", "seed approval status")
 
     incomplete = create_run(BriefRequest(brief=INCOMPLETE, compiler="demo"))
-    assert incomplete["status"] == "WAITING_INPUT"
-    assert incomplete["pending_approval"] is True
+    _require(incomplete["status"] == "WAITING_INPUT", "seed incomplete status")
+    _require(incomplete["pending_approval"] is True, "seed incomplete approval")
 
     records = {
         "pending": pending["run_id"],
@@ -80,9 +86,9 @@ def seed(database: Path, manifest: Path) -> None:
         "request": stable_request.model_dump(mode="json"),
         "confirmed_spec": approved["confirmed_spec"],
     }
+    _require(database.exists(), "seed database missing")
     manifest.parent.mkdir(parents=True, exist_ok=True)
     manifest.write_text(json.dumps(records, ensure_ascii=False, indent=2), encoding="utf-8")
-    assert database.exists()
     print("Baseline persisted: pending/rejected/approved/missing-field checkpoints", flush=True)
 
 
@@ -107,20 +113,23 @@ def verify(database: Path, manifest: Path) -> None:
     review_graph.compile_brief = no_second_extraction
 
     pending = get_run(saved["pending"])
-    assert pending["status"] == "WAITING_CONFIRMATION"
-    assert pending["pending_approval"] is True
-    assert pending["background_generation_started"] is False
-    assert pending["draft"]["fields"]["price"] == "199"
+    _require(pending["status"] == "WAITING_CONFIRMATION", "verify pending status")
+    _require(pending["pending_approval"] is True, "verify pending approval")
+    _require(pending["background_generation_started"] is False, "verify background generation")
+    _require(pending["draft"]["fields"]["price"] == "199", "verify pending price")
 
     replayed = create_run(stable_request, idempotency_key=KEY)
-    assert replayed["run_id"] == saved["pending"]
-    assert replayed["draft"] == pending["draft"]
+    _require(replayed["run_id"] == saved["pending"], "verify replay identity")
+    _require(replayed["draft"] == pending["draft"], "verify replay draft")
 
     approved = get_run(saved["approved"])
-    assert approved["status"] == "APPROVED"
-    assert approved["pending_approval"] is False
-    assert approved["confirmed_spec"] == saved["confirmed_spec"]
-    assert decide_run(saved["approved"], True, PosterSpec.model_validate(SPEC)) == approved
+    _require(approved["status"] == "APPROVED", "verify approved status")
+    _require(approved["pending_approval"] is False, "verify approved pending flag")
+    _require(approved["confirmed_spec"] == saved["confirmed_spec"], "verify approved spec")
+    _require(
+        decide_run(saved["approved"], True, PosterSpec.model_validate(SPEC)) == approved,
+        "verify approved replay",
+    )
     try:
         decide_run(
             saved["approved"],
@@ -133,20 +142,23 @@ def verify(database: Path, manifest: Path) -> None:
         raise AssertionError("Modified approval unexpectedly accepted on an old checkpoint")
 
     rejected = get_run(saved["rejected"])
-    assert rejected["status"] == "REJECTED"
-    assert rejected["pending_approval"] is False
-    assert decide_run(saved["rejected"], False, None) == rejected
+    _require(rejected["status"] == "REJECTED", "verify rejected status")
+    _require(rejected["pending_approval"] is False, "verify rejected pending flag")
+    _require(decide_run(saved["rejected"], False, None) == rejected, "verify rejected replay")
 
     incomplete = get_run(saved["incomplete"])
-    assert incomplete["status"] == "WAITING_INPUT"
-    assert incomplete["pending_approval"] is True
+    _require(incomplete["status"] == "WAITING_INPUT", "verify incomplete status")
+    _require(incomplete["pending_approval"] is True, "verify incomplete approval")
 
     resumed = decide_run(saved["pending"], True, PosterSpec.model_validate(SPEC))
-    assert resumed["status"] == "APPROVED"
-    assert resumed["pending_approval"] is False
-    assert resumed["confirmed_spec"]["price"] == "199"
-    assert decide_run(saved["pending"], True, PosterSpec.model_validate(SPEC)) == resumed
-    assert get_run(saved["pending"])["status"] == "APPROVED"
+    _require(resumed["status"] == "APPROVED", "verify resumed status")
+    _require(resumed["pending_approval"] is False, "verify resumed pending flag")
+    _require(resumed["confirmed_spec"]["price"] == "199", "verify resumed price")
+    _require(
+        decide_run(saved["pending"], True, PosterSpec.model_validate(SPEC)) == resumed,
+        "verify resumed replay",
+    )
+    _require(get_run(saved["pending"])["status"] == "APPROVED", "verify persisted resumed status")
     print("Upgraded version read/replayed/resumed original SQLite checkpoints", flush=True)
 
 
