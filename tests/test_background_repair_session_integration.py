@@ -19,6 +19,7 @@ from app.designs.repair_progress import RepairRunRef
 from app.designs.repair_sessions import AppendRepairRun, CreateRepairSession, RepairSessionStore
 from app.designs.repository import DesignRepository
 from app.designs.reviewer_auth import ReviewerContext
+from app.designs.visual_critic import VisualSourceMismatch
 from app.designs.visual_runs import VisualRunJournal, VisualRunRequest, _fingerprint
 from app.designs.vlm_local import load_vlm_profile
 from app.mask_composite import compose_masked_candidate, read_binary_mask
@@ -43,7 +44,7 @@ def _approve(repo, doc, reviewer, approval_id):
     )
 
 
-def _visual_run(repo, doc, reviewer, operation, severity):
+def _visual_run(repo, doc, reviewer, operation, severity, *, deployment_digest=None):
     raster = rasterize_svg(
         repo.approved_svg(
             doc.document_id, doc.revision, required_policy_digest=reviewer.policy_digest
@@ -55,7 +56,7 @@ def _visual_run(repo, doc, reviewer, operation, severity):
                 "schema_version": 2,
                 "provider": "vllm",
                 "model": "fixture/vision",
-                "deployment_digest": "sha256:" + "a" * 64,
+                "deployment_digest": deployment_digest or ("sha256:" + "a" * 64),
             }
         )
     )
@@ -241,6 +242,23 @@ def test_verified_background_application_revalidates_existing_session(tmp_path, 
             assert store.get(session_id)["remaining_rounds"] == 2
         finally:
             asset_path.write_bytes(asset_bytes)
+
+    # A valid but differently configured critic cannot consume a background repair round.
+    incompatible = _visual_run(
+        repo,
+        applied.document,
+        reviewer,
+        "vlm_" + "3" * 32,
+        "minor",
+        deployment_digest="sha256:" + "b" * 64,
+    )
+    with pytest.raises(VisualSourceMismatch):
+        store.append(session_id, AppendRepairRun(expected_version=1, run=incompatible))
+    unchanged = store.get(session_id)
+    assert unchanged["version"] == 1
+    assert unchanged["remaining_rounds"] == 2
+    assert unchanged["state"] == "OPEN"
+    assert unchanged["runs"] == initial["runs"]
 
     report = store.append(session_id, payload)
     comparison = report["comparisons"][0]
