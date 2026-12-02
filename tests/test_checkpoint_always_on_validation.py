@@ -54,3 +54,73 @@ else:
         timeout=30,
     )
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("flags", [[], ["-O"]])
+@pytest.mark.parametrize("fault", ["status", "pending_approval", "background", "price"])
+def test_verify_rejects_invalid_pending_checkpoint_before_replay(tmp_path, flags, fault):
+    code = """
+import json
+import sys
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from scripts import langgraph_checkpoint_compat as compat
+
+compat.assert_versions = lambda expected: None
+brief = ModuleType("app.brief_compiler")
+brief.BriefRequest = SimpleNamespace(model_validate=lambda value: value)
+review = ModuleType("app.review_service")
+review.ReviewConflict = type("ReviewConflict", (Exception,), {})
+schemas = ModuleType("app.schemas")
+schemas.PosterSpec = object
+workflows = ModuleType("app.workflows")
+workflows.review_graph = SimpleNamespace()
+calls = []
+root, fault = Path(sys.argv[1]), sys.argv[2]
+state = {
+    "status": "WAITING_CONFIRMATION", "pending_approval": True,
+    "background_generation_started": False, "draft": {"fields": {"price": "199"}},
+}
+if fault == "status":
+    state["status"] = "APPROVED"
+elif fault == "pending_approval":
+    state["pending_approval"] = False
+elif fault == "background":
+    state["background_generation_started"] = True
+else:
+    state["draft"]["fields"]["price"] = "188"
+
+def get_run(run_id):
+    calls.append(run_id)
+    return state
+
+def unexpected(*args, **kwargs):
+    raise RuntimeError("invalid checkpoint reached replay or decision")
+
+review.get_run = get_run
+review.create_run = unexpected
+review.decide_run = unexpected
+sys.modules["app.brief_compiler"] = brief
+sys.modules["app.review_service"] = review
+sys.modules["app.schemas"] = schemas
+sys.modules["app.workflows"] = workflows
+fixture = root / "fixture.sqlite"
+fixture.touch()
+manifest = root / "manifest.json"
+manifest.write_text(json.dumps({"pending": "pending-1", "request": {}}))
+try:
+    compat.verify(fixture, manifest)
+except AssertionError as exc:
+    if calls != ["pending-1"] or "Checkpoint migration invariant failed: verify" not in str(exc):
+        raise RuntimeError("invalid checkpoint was not rejected by the expected invariant")
+else:
+    raise RuntimeError("invalid migrated checkpoint accepted")
+"""
+    result = subprocess.run(
+        [sys.executable, *flags, "-c", code, str(tmp_path), fault],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
