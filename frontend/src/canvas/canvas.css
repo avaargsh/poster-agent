@@ -52,6 +52,7 @@ a:focus-visible,
 input:focus-visible,
 textarea:focus-visible,
 summary:focus-visible,
+.canvas-stage:focus-visible,
 .canvas-surface:focus-visible {
     outline: 3px solid #a5adf5;
     outline-offset: 3px;
@@ -600,6 +601,11 @@ textarea {
     }
     .canvas-history-actions {
         margin-left: auto;
+        flex-wrap: wrap;
+        min-width: 0;
+    }
+    .canvas-history-actions button {
+        white-space: nowrap;
     }
     .canvas-save-status {
         order: 4;
