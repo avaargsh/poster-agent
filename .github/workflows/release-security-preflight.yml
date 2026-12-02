@@ -1371,3 +1371,125 @@ jobs:
           if counts["CRITICAL"] or counts["HIGH"]:
               raise SystemExit("HIGH/CRITICAL findings require adjudication")
           PY
+
+  ocr-protobuf-security-candidate:
+    if: github.event.label.name == 'ci:ocr-protobuf-security-candidate'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [ocr]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 7206c9bc745b9462638cc2c04352258f04b3e4e6
+          persist-credentials: false
+      - name: Install checksum-pinned scanner
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 7206c9bc745b9462638cc2c04352258f04b3e4e6
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/trivy-install.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          curl --fail --silent --show-error --location --proto '=https' --max-time 180 \
+            https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz \
+            -o "$work/trivy.tar.gz"
+          echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  $work/trivy.tar.gz" | sha256sum --check
+          tar -xzf "$work/trivy.tar.gz" -C "$work" trivy
+          install -m 0755 "$work/trivy" "$RUNNER_TEMP/trivy"
+          "$RUNNER_TEMP/trivy" --version
+      - name: Build isolated OCR protobuf patch candidate
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          candidate="$(mktemp "$RUNNER_TEMP/Dockerfile.protobuf.XXXXXXXX")"
+          trap 'rm -f "$candidate"' EXIT
+          python3 - "$candidate" <<'PY'
+          import sys
+          from pathlib import Path
+          source = Path("Dockerfile").read_text()
+          anchor = "ENV HOME=/home/poster OMP_NUM_THREADS=2"
+          if source.count(anchor) != 1:
+              raise SystemExit("Unexpected Dockerfile baseline")
+          replacement = (
+              "RUN uv pip install --python .venv/bin/python --index-url https://pypi.org/simple protobuf==6.33.6 "
+              "&& uv --offline --no-cache pip check --python .venv/bin/python "
+              "&& uv --offline --no-cache sync --locked --no-dev --extra ocr --extra raster --inexact --check\n"
+              + anchor
+          )
+          Path(sys.argv[1]).write_text(source.replace(anchor, replacement))
+          PY
+          docker build --pull --file "$candidate" --target "$TARGET" --tag "poster-security:$TARGET" .
+          docker run --rm --entrypoint python "poster-security:$TARGET" -c "from importlib.metadata import version,requires; import paddle,paddleocr; from google.protobuf import json_format,struct_pb2; assert version('protobuf')=='6.33.6'; assert paddle.__version__=='3.2.0' and paddleocr.__version__=='3.3.0'; print('Paddle protobuf requirements:', [r for r in requires('paddlepaddle') or [] if r.lower().startswith('protobuf')]); x=json_format.ParseDict({'value':42},struct_pb2.Struct()); assert json_format.MessageToDict(x)=={'value':42}; print('PASS: pinned protobuf, Paddle imports and benign JSON roundtrip')"
+
+          docker run --rm --entrypoint dpkg-query "poster-security:$TARGET" -W libpam-modules libpam-modules-bin libpam-runtime libpam0g libzstd1 zlib1g
+          docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}} {{.Config.User}}' "poster-security:$TARGET"
+      - name: Scan local image OS and application dependencies
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/image-security.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          "$RUNNER_TEMP/trivy" image --image-src docker --scanners vuln --pkg-types os,library \
+            --cache-dir "$work/cache" --timeout 15m --format json --exit-code 0 \
+            --output "$work/image.json" "poster-security:$TARGET" > "$work/scan.log" 2>&1
+          "$RUNNER_TEMP/trivy" --cache-dir "$work/cache" --version
+          export PRIVATE_DIR="$work"
+          python3 - <<'PY'
+          import json, os
+          from collections import Counter
+          from pathlib import Path
+          report = json.loads((Path(os.environ["PRIVATE_DIR"]) / "image.json").read_text())
+          results = report.get("Results")
+          if not isinstance(results, list) or not results:
+              raise SystemExit("Incomplete image report")
+          classes = Counter(row.get("Class") for row in results)
+          if not classes["os-pkgs"] or not classes["lang-pkgs"]:
+              raise SystemExit("Missing OS or language package scan results")
+          counts = Counter()
+          fixable = Counter()
+          for row in results:
+              for finding in row.get("Vulnerabilities") or []:
+                  severity = finding.get("Severity", "UNKNOWN").upper()
+                  counts[severity] += 1
+                  if finding.get("FixedVersion"):
+                      fixable[severity] += 1
+          import re
+          # Public advisory identifiers and package coordinates only; no image paths,
+          # vulnerability descriptions, URLs, environment, or raw report.
+          def safe(value):
+              value = str(value or "")
+              return value if re.fullmatch(r"[A-Za-z0-9_+.:~@/-]{1,160}", value) else "UNAVAILABLE"
+          critical_high = set()
+          by_class = Counter()
+          for row in results:
+              for finding in row.get("Vulnerabilities") or []:
+                  severity = finding.get("Severity", "UNKNOWN").upper()
+                  by_class[(safe(row.get("Class")), severity)] += 1
+                  if severity in ("HIGH", "CRITICAL"):
+                      critical_high.add((safe(row.get("Class")), severity,
+                                         safe(finding.get("VulnerabilityID")),
+                                         safe(finding.get("PkgName")),
+                                         safe(finding.get("InstalledVersion")),
+                                         safe(finding.get("FixedVersion"))))
+          print(json.dumps({"severity_by_class": {"%s:%s" % k: v for k,v in sorted(by_class.items())},
+                            "unique_high_critical_coordinates": len(critical_high)}, sort_keys=True))
+          for kind, severity, advisory, package, installed, fixed in sorted(critical_high):
+              print(json.dumps({"class": kind, "severity": severity, "advisory": advisory,
+                                "package": package, "installed": installed, "fixed": fixed}, sort_keys=True))
+          print(json.dumps({"target": os.environ["TARGET"], "result_classes": dict(classes),
+                            "severity_counts": dict(counts), "fixable_counts": dict(fixable)}, sort_keys=True))
+          remaining = sum(1 for row in results for finding in row.get("Vulnerabilities") or []
+                          if finding.get("VulnerabilityID") == "CVE-2026-0994" and finding.get("PkgName") == "protobuf")
+          print("protobuf CVE-2026-0994 remaining matches:", remaining)
+          if remaining:
+              raise SystemExit("Targeted protobuf remediation not verified")
+          # This is a scoped vulnerability gate, not independent release clearance.
+          if counts["CRITICAL"] or counts["HIGH"]:
+              raise SystemExit("HIGH/CRITICAL findings require adjudication")
+          PY
