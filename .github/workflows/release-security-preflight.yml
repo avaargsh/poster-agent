@@ -744,7 +744,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 05f18bfc8785a244ef6f9a2de9088350e9ef7ad0
+          ref: 30cdb95c2edee26bdcd56a87a4288a3de8e9c4d0
           fetch-depth: 0
           persist-credentials: false
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
@@ -761,7 +761,7 @@ jobs:
         shell: bash
         run: |
           set -eu
-          test "$(git rev-parse HEAD)" = 05f18bfc8785a244ef6f9a2de9088350e9ef7ad0
+          test "$(git rev-parse HEAD)" = 30cdb95c2edee26bdcd56a87a4288a3de8e9c4d0
           test "$(git rev-parse --is-shallow-repository)" = false
           work="$(mktemp -d "$RUNNER_TEMP/security-private.XXXXXXXX")"
           trap 'rm -rf "$work"' EXIT
@@ -2149,12 +2149,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: fa0df553798adc7e02005a38611c5a62ec1cdcfe
+          ref: 30cdb95c2edee26bdcd56a87a4288a3de8e9c4d0
           persist-credentials: false
       - name: Install checksum-pinned scanner
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = fa0df553798adc7e02005a38611c5a62ec1cdcfe
+          test "$(git rev-parse HEAD)" = 30cdb95c2edee26bdcd56a87a4288a3de8e9c4d0
           umask 077
           work="$(mktemp -d "$RUNNER_TEMP/trivy-install.XXXXXXXX")"
           trap 'rm -rf "$work"' EXIT
