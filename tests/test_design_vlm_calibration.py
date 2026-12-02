@@ -728,6 +728,7 @@ def test_calibration_rejects_runtime_not_bound_to_model_profile(tmp_path, mutati
     with pytest.raises(CalibrationError, match="model profile fingerprint"):
         _eval(db, labels)
 
+
 def _vllm_fixture(tmp_path):
     db, labels, rows = _fixture(tmp_path)
     model = "Qwen/Qwen2.5-VL-7B-Instruct"
@@ -788,9 +789,6 @@ def test_vllm_calibration_rejects_unbound_runtime(tmp_path, mutation):
     else:
         runtime["attested"] = True
     with sqlite3.connect(db) as connection:
-        connection.execute(
-            "UPDATE design_vlm_runs SET runtime_json=?", (json.dumps(runtime),)
-        )
+        connection.execute("UPDATE design_vlm_runs SET runtime_json=?", (json.dumps(runtime),))
     with pytest.raises(CalibrationError):
         _eval(db, labels)
-
