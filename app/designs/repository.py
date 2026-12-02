@@ -649,25 +649,30 @@ class DesignRepository:
         try:
             with self._connect() as connection:
                 connection.execute("BEGIN")
-                parameters: list[object] = []
-                boundary = ""
                 if cursor is not None:
                     anchor = connection.execute(
                         "SELECT created_at FROM designs WHERE document_id=?", (cursor,)
                     ).fetchone()
                     if anchor is None:
                         raise InvalidCommandError("unknown design cursor")
-                    boundary = "WHERE (d.created_at, d.document_id) < (?, ?)"
-                    parameters.extend([anchor["created_at"], cursor])
-                rows = connection.execute(
-                    f"""SELECT d.document_id, d.created_at, r.created_at AS updated_at,
-                               r.document_json
-                        FROM designs d JOIN heads h ON h.document_id=d.document_id
-                        JOIN revisions r ON r.document_id=h.document_id AND r.revision=h.revision
-                        {boundary}
-                        ORDER BY d.created_at DESC, d.document_id DESC LIMIT ?""",
-                    [*parameters, limit + 1],
-                ).fetchall()
+                    rows = connection.execute(
+                        """SELECT d.document_id, d.created_at, r.created_at AS updated_at,
+                                  r.document_json
+                           FROM designs d JOIN heads h ON h.document_id=d.document_id
+                           JOIN revisions r ON r.document_id=h.document_id AND r.revision=h.revision
+                           WHERE (d.created_at, d.document_id) < (?, ?)
+                           ORDER BY d.created_at DESC, d.document_id DESC LIMIT ?""",
+                        (anchor["created_at"], cursor, limit + 1),
+                    ).fetchall()
+                else:
+                    rows = connection.execute(
+                        """SELECT d.document_id, d.created_at, r.created_at AS updated_at,
+                                  r.document_json
+                           FROM designs d JOIN heads h ON h.document_id=d.document_id
+                           JOIN revisions r ON r.document_id=h.document_id AND r.revision=h.revision
+                           ORDER BY d.created_at DESC, d.document_id DESC LIMIT ?""",
+                        (limit + 1,),
+                    ).fetchall()
                 items = []
                 for row in rows[:limit]:
                     document = DesignDocument.model_validate_json(row["document_json"])

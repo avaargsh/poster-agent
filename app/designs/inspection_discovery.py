@@ -32,19 +32,31 @@ def list_inspection_runs(
             ).fetchone()
             if exists is None:
                 raise NotFoundError()
-            # The only table choices are fixed literals, never supplied SQL.
-            table = "design_ocr_runs" if kind == "ocr" else "design_vlm_runs"
-            rows = db.execute(
-                f"""
-                SELECT operation_id, status, approval_id, svg_sha256, png_sha256,
-                       rasterizer, model_profile_sha256, started_at, finished_at
-                FROM {table}
-                WHERE document_id = ? AND revision = ? AND principal_id = ?
-                  AND policy_digest = ? AND operation_id > ?
-                ORDER BY operation_id LIMIT ?
-                """,
-                (document_id, revision, principal, policy, after or "", limit + 1),
-            ).fetchall()
+            parameters = (document_id, revision, principal, policy, after or "", limit + 1)
+            if kind == "ocr":
+                rows = db.execute(
+                    """
+                    SELECT operation_id, status, approval_id, svg_sha256, png_sha256,
+                           rasterizer, model_profile_sha256, started_at, finished_at
+                    FROM design_ocr_runs
+                    WHERE document_id = ? AND revision = ? AND principal_id = ?
+                      AND policy_digest = ? AND operation_id > ?
+                    ORDER BY operation_id LIMIT ?
+                    """,
+                    parameters,
+                ).fetchall()
+            else:
+                rows = db.execute(
+                    """
+                    SELECT operation_id, status, approval_id, svg_sha256, png_sha256,
+                           rasterizer, model_profile_sha256, started_at, finished_at
+                    FROM design_vlm_runs
+                    WHERE document_id = ? AND revision = ? AND principal_id = ?
+                      AND policy_digest = ? AND operation_id > ?
+                    ORDER BY operation_id LIMIT ?
+                    """,
+                    parameters,
+                ).fetchall()
             runs = [dict(row) for row in rows[:limit]]
             return {
                 "schema_version": 1,
