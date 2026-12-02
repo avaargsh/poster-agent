@@ -19,6 +19,8 @@ from importlib.metadata import PackageNotFoundError, version
 from io import BytesIO
 from xml.etree import ElementTree
 
+from defusedxml.common import DefusedXmlException
+from defusedxml.ElementTree import fromstring
 from PIL import Image, UnidentifiedImageError
 
 from .models import MAX_ASSET_PIXELS, PAGE_MAX_SIZE
@@ -79,7 +81,10 @@ def _register_process_fonts(paths: list[str]) -> None:
 
 
 def _require_fixed_fonts(svg_bytes: bytes) -> None:
-    root = ElementTree.fromstring(svg_bytes)
+    try:
+        root = fromstring(svg_bytes, forbid_dtd=True, forbid_entities=True, forbid_external=True)
+    except (ElementTree.ParseError, DefusedXmlException):
+        raise RasterInvalid("invalid approved SVG font markup") from None
     fonts = {
         (
             node.attrib["font-family"],
@@ -137,7 +142,7 @@ _SVG_NS = "{http://www.w3.org/2000/svg}svg"
 def _canvas(svg: str) -> tuple[int, int]:
     """Only accepts integer page sizes emitted by the constrained renderer."""
     try:
-        root = ElementTree.fromstring(svg)
+        root = fromstring(svg, forbid_dtd=True, forbid_entities=True, forbid_external=True)
         if root.tag != _SVG_NS:
             raise RasterInvalid("unexpected SVG root")
         raw_width, raw_height = root.attrib["width"], root.attrib["height"]
@@ -146,7 +151,7 @@ def _canvas(svg: str) -> tuple[int, int]:
         if re.fullmatch(r"[0-9]+", raw_height) is None:
             raise RasterInvalid("invalid SVG height")
         width, height = int(raw_width), int(raw_height)
-    except (ElementTree.ParseError, KeyError, ValueError, TypeError):
+    except (ElementTree.ParseError, DefusedXmlException, KeyError, ValueError, TypeError):
         raise RasterInvalid("invalid approved SVG canvas") from None
     if (
         width < 64
