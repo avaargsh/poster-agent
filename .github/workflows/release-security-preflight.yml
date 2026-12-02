@@ -219,3 +219,49 @@ jobs:
           if errors or summary["b310_remaining"] or summary["b314_remaining"] or summary["new_or_increased"]:
               sys.exit(1)
           PY
+
+  abo-catalog-compatibility:
+    if: github.event.label.name == 'ci:abo-catalog-compatibility'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: a03ef43101fa1fa4280f974ebdd8360341127685
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Check public catalog GET compatibility without storing data
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = a03ef43101fa1fa4280f974ebdd8360341127685
+          uv run --locked --no-dev python - <<'PY'
+          import json
+          import urllib.error
+          from scripts.import_abo_sample import BASE, _open
+
+          results = {}
+          for name, suffix in (
+              ("listings_metadata", "listings/metadata/listings_0.json.gz"),
+              ("images_metadata", "images/metadata/images.csv.gz"),
+          ):
+              url = BASE + suffix
+              try:
+                  with _open(url) as response:
+                      status = response.status
+                      exact_url = response.geturl() == url
+                      gzip_magic = response.read(2) == bytes((31, 139))
+                  results[name] = {"status": status, "exact_url": exact_url, "gzip_magic": gzip_magic,
+                                   "pass": status == 200 and exact_url and gzip_magic}
+              except urllib.error.HTTPError as exc:
+                  results[name] = {"status": exc.code, "pass": False}
+                  exc.close()
+              except (OSError, ValueError) as exc:
+                  results[name] = {"error_type": type(exc).__name__, "pass": False}
+          print(json.dumps(results, sort_keys=True))
+          if not all(row["pass"] for row in results.values()):
+              raise SystemExit(1)
+          PY
