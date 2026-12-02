@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -24,6 +25,7 @@ from .batch_artifact_integrity import (
 from .layout_templates import embed_template, read_template
 
 router = APIRouter(prefix="/api/batches", tags=["batch-import"])
+logger = logging.getLogger(__name__)
 
 MAX_MANIFEST_BYTES = 1 * 1024 * 1024
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
@@ -425,7 +427,7 @@ def _execute_batch(batch_id: str) -> None:
                 )
                 _write_json_atomic(batch_dir / "batch_status.json", state)
             except Exception:
-                pass
+                logger.error("batch_failure_state_persistence_failed")
     finally:
         with _ACTIVE_LOCK:
             _ACTIVE_BATCHES.discard(batch_id)
