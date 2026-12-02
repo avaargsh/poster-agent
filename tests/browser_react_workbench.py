@@ -15,6 +15,21 @@ from PIL import Image, ImageDraw
 from playwright.sync_api import expect, sync_playwright
 
 
+def assert_preview_fits(page):
+    expect(page.locator("#preview")).to_have_js_property("naturalWidth", 1024)
+    assert page.locator("#previewStage").evaluate(
+        """stage => {
+            const image = stage.querySelector('img').getBoundingClientRect();
+            const bounds = stage.getBoundingClientRect();
+            return image.width > 0 && image.height > 0
+                && image.left >= bounds.left - 1 && image.right <= bounds.right + 1
+                && image.top >= bounds.top - 1 && image.bottom <= bounds.bottom + 1
+                && stage.scrollWidth <= stage.clientWidth + 1
+                && stage.scrollHeight <= stage.clientHeight + 1;
+        }"""
+    ), "100% must fit the entire poster in both dimensions"
+
+
 def run(origin: str, output: Path):
     output.mkdir(parents=True, exist_ok=True)
     image = Image.new("RGBA", (360, 480), (0, 0, 0, 0))
@@ -57,8 +72,15 @@ def run(origin: str, output: Path):
                 }
             )
             expect(page.locator("#productSelection")).to_be_visible()
+            # At this width the form and preview stack vertically, not side by side.
+            page.set_viewport_size({"width": 900, "height": 844})
             page.locator("#generate").click()
             expect(page.locator("#preview")).to_be_visible(timeout=20000)
+            preview_heading = page.get_by_role("heading", name="海报预览", exact=True)
+            expect(preview_heading).to_be_focused()
+            expect(preview_heading).to_be_in_viewport()
+            assert_preview_fits(page)
+            page.screenshot(path=str(output / "tablet-preview.png"))
             expect(page.locator("#editTitle")).to_have_value("春日新品特惠")
             expect(page.locator("#source")).to_have_text("本地背景")
             page.get_by_role("button", name="放大预览", exact=True).click()
@@ -69,7 +91,15 @@ def run(origin: str, output: Path):
                 )
                 == "1.25"
             )
+            assert page.locator("#previewStage").evaluate(
+                "stage => stage.scrollHeight > stage.clientHeight"
+            ), "zoom must retain access to the enlarged image"
+            page.locator("#previewStage").evaluate("stage => stage.scrollTop = stage.scrollHeight")
             page.get_by_role("button", name="适应画布", exact=True).click()
+            expect(page.locator(".preview-toolbar output")).to_have_text("100%")
+            assert_preview_fits(page)
+            page.set_viewport_size({"width": 1440, "height": 1000})
+            assert_preview_fits(page)
             page.screenshot(path=str(output / "desktop-generated.png"), full_page=True)
 
             # Existing form values must survive React state changes and workspace navigation.
@@ -90,7 +120,14 @@ def run(origin: str, output: Path):
             expect(page.locator("#nativeCompareSplit")).to_have_js_property("naturalWidth", 1080)
             expect(page.locator("#nativeCompareFocus")).to_have_js_property("naturalWidth", 1080)
 
-            page.set_viewport_size({"width": 390, "height": 844})
+            canvas_link = page.get_by_role("link", name="图层画布", exact=True)
+            for width in (1440, 1024, 768, 320, 390):
+                page.set_viewport_size({"width": width, "height": 844})
+                page.locator("#nav-create").click()
+                expect(canvas_link).to_have_attribute("href", "/canvas")
+                expect(canvas_link).to_be_in_viewport()
+                assert not page.evaluate("document.documentElement.scrollWidth > innerWidth"), width
+                assert_preview_fits(page)
             for workspace in ("create", "batch", "review", "history"):
                 page.locator(f"#nav-{workspace}").click()
                 expect(page.locator(f"#view-{workspace}")).to_be_visible()
@@ -98,6 +135,13 @@ def run(origin: str, output: Path):
                     workspace
                 )
                 page.screenshot(path=str(output / f"mobile-{workspace}.png"), full_page=True)
+            page.locator("#nav-create").click()
+            canvas_link.focus()
+            expect(canvas_link).to_be_focused()
+            page.screenshot(path=str(output / "mobile-canvas-entry.png"))
+            canvas_link.press("Enter")
+            page.wait_for_url("**/canvas")
+            expect(page.get_by_role("heading", name="图层画布", exact=True)).to_be_visible()
             assert not errors, errors
 
             # Failure to load the application must leave a visible recovery message and
@@ -120,7 +164,8 @@ def run(origin: str, output: Path):
             broken.close()
             print(
                 "PASS: hydration, draft restore, local generation, zoom, navigation, exports, "
-                "four mobile workspaces, startup recovery; no browser errors"
+                "tablet preview focus, full-image fit/zoom, responsive canvas entry, four mobile workspaces, "
+                "startup recovery; no browser errors"
             )
         finally:
             browser.close()

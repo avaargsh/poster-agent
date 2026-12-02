@@ -90,8 +90,11 @@ window.addEventListener('hashchange',()=>{
   if(workspaceNames.includes(name))showWorkspace(name);
 });
 function revealPosterPreview(){
-  if(window.matchMedia('(max-width:840px)').matches)
-    $('preview').scrollIntoView({block:'start'});
+  if(window.matchMedia('(max-width:1000px)').matches&&!$('view-create').hidden){
+    const heading=$('posterPreviewHeading');
+    heading.focus({preventScroll:true});
+    heading.scrollIntoView({block:'start'});
+  }
 }
 $('chooseProduct').addEventListener('click',()=>$('create-product').click());
 function setBatchStage(stage){

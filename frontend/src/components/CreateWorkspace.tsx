@@ -14,7 +14,7 @@ export function CreateWorkspace() {
             <div className="workspace-heading">
                 <div>
                     <h2>创作海报</h2>
-                    <p className="tip">上传商品图、填写内容，在右侧预览和调整。</p>
+                    <p className="tip">上传商品图、填写内容，生成后即可预览和调整。</p>
                 </div>
                 <span className="quiet-label">默认使用免费本地背景</span>
             </div>
@@ -22,7 +22,9 @@ export function CreateWorkspace() {
                 <CreationForm />
                 <section className="panel canvas-panel" aria-label="预览与编辑">
                     <div className="canvas-heading">
-                        <h3>海报预览</h3>
+                        <h3 id="posterPreviewHeading" tabIndex={-1}>
+                            海报预览
+                        </h3>
                         <span className="tag" id="source">
                             尚未生成
                         </span>
