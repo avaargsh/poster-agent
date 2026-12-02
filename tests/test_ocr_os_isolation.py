@@ -128,6 +128,32 @@ def test_reports_loopback_only_and_read_only_model_mounts_without_authority(tmp_
     assert report["release_ready"] is False
 
 
+@pytest.mark.parametrize("with_loopback_route", [False, True])
+def test_accepts_real_linux_tab_separated_ipv4_route_header(tmp_path, with_loopback_route):
+    # /proc/net/route uses tabs, including padding between Mask and MTU.
+    header = (
+        "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT"
+        "                                                       \n"
+    )
+    routes = header
+    if with_loopback_route:
+        routes += "lo\t0000007F\t00000000\t0003\t0\t0\t0\t000000FF\t0\t0\t0\n"
+    proc_root = _proc_fixture(tmp_path, ipv4_routes=routes)
+
+    report = _inspect(proc_root)
+
+    assert report["ipv4_route_interfaces"] == (["lo"] if with_loopback_route else [])
+    assert report["egress_denied_verified"] is False
+    assert report["release_ready"] is False
+
+
+def test_rejects_incomplete_ipv4_route_header(tmp_path):
+    proc_root = _proc_fixture(tmp_path, ipv4_routes="Iface Destination\n")
+
+    with pytest.raises(IsolationError, match="IPv4 route table header"):
+        _inspect(proc_root)
+
+
 def test_rejects_non_loopback_network_interface(tmp_path):
     net_dev = _NET_DEV + "eth0: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n"
     proc_root = _proc_fixture(tmp_path, net_dev=net_dev)
