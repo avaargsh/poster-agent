@@ -117,6 +117,7 @@ jobs:
       - name: Re-audit resolved Python candidate
         run: uvx --python 3.12 --from pip-audit==2.10.1 pip-audit --no-deps --disable-pip --strict --format json --output "$CANDIDATE_DIR/python-audit.json" -r "$CANDIDATE_DIR/python-requirements.txt"
       - name: Install locked candidate and native raster dependencies
+        id: install
         if: ${{ !cancelled() && steps.resolve.outcome == 'success' }}
         run: |
           sudo apt-get update
@@ -124,7 +125,8 @@ jobs:
           uv sync --locked --extra mcp --extra raster --extra ocr
           uv run --no-sync python -c 'import PIL,cairosvg; assert PIL.__version__ == "13.0.0"; print(PIL.__version__,cairosvg.__version__)'
       - name: Run full CPU regression with actual raster (no model calls)
-        if: ${{ !cancelled() && steps.resolve.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        shell: bash
         run: |
           uv run --no-sync python -m pytest -q -rs | tee "$CANDIDATE_DIR/pytest.txt"
       - name: Upload candidate lock and evidence
