@@ -1,0 +1,42 @@
+name: Validation only - real Linux OCR OS observer
+# Temporary isolated validation branch; never merge. No model download or OCR.
+on:
+  pull_request:
+    types: [labeled]
+    branches: [fix/ocr-ipv4-route-header-20261202]
+    paths:
+      - ".github/workflows/ocr-os-validation-only.yml"
+      - ".github/validation/ocr-os-probe.sh"
+permissions:
+  contents: read
+jobs:
+  live-procfs:
+    if: ${{ github.event.label.name == 'ci:run' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Verify exact observer source and install locked base dependencies
+        run: |
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          test "$(git rev-parse HEAD:scripts/verify_ocr_os_isolation.py)" = "0cabe8b1a35125ae32723d2570002c56172e7903"
+          uv python install 3.12
+          uv lock --check
+          uv sync --locked --extra mcp
+      - name: Real isolated Uvicorn, procfs and fail-closed route/mount probes (NO OCR)
+        shell: bash
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d "$RUNNER_TEMP/ocr-os-validation.XXXXXXXX")
+          trap 'sudo -n rm -rf -- "$work"' EXIT
+          echo "Kernel: $(uname -r)"
+          sudo -n env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin unshare --mount --net --pid --fork --mount-proc \
+            bash "$PWD/.github/validation/ocr-os-probe.sh" "$PWD" "$work"
