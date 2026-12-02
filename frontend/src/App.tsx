@@ -59,10 +59,6 @@ export function App() {
                     </div>
                 </nav>
                 <div className="sidebar-bottom">
-                    <a href="/canvas" className="docs-link">
-                        <Layers3 size={16} /> 图层画布
-                        <ArrowUpRight size={14} />
-                    </a>
                     <div className="local-indicator">
                         <HardDrive size={16} />
                         <div>
@@ -79,12 +75,20 @@ export function App() {
             </aside>
             <div className="workspace-body">
                 <div className="topbar">
-                    <span>
-                        工作台 <span className="mx-3 text-slate-300">/</span> 电商营销创作
+                    <span className="topbar-breadcrumb">
+                        工作台
+                        <span className="topbar-context">
+                            <span className="mx-3 text-slate-300">/</span> 电商营销创作
+                        </span>
                     </span>
-                    <span className="topbar-status">
-                        <span className="status-dot" /> 本地运行
-                    </span>
+                    <div className="topbar-actions">
+                        <a href="/canvas" className="topbar-canvas-link">
+                            <Layers3 size={16} aria-hidden="true" /> 图层画布
+                        </a>
+                        <span className="topbar-status">
+                            <span className="status-dot" /> 本地运行
+                        </span>
+                    </div>
                 </div>
                 <main className="shell" id="workspaceMain" tabIndex={-1}>
                     <CreateWorkspace />
