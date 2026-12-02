@@ -1825,3 +1825,208 @@ jobs:
           if counts["CRITICAL"] or counts["HIGH"]:
               raise SystemExit("HIGH/CRITICAL findings require adjudication")
           PY
+
+  cpu-image-trixie-runtime-comparison:
+    if: github.event.label.name == 'ci:cpu-image-trixie-runtime-comparison'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [default, ocr]
+    env:
+      COMPOSE_PROJECT_NAME: poster-ci-${{ github.run_id }}-${{ github.run_attempt }}
+      POSTER_BUILD_TARGET: ${{ matrix.target }}
+      POSTER_IMAGE_PROVIDER: dashscope
+    steps:
+      - name: Checkout exact PR head or dispatched commit
+        uses: actions/checkout@v4
+        with:
+          ref: de6ed00b6e347b976950a01c78decefbba4de55f
+          persist-credentials: false
+      - name: Set isolated Debian 13 runtime comparison
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = de6ed00b6e347b976950a01c78decefbba4de55f
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("Dockerfile")
+          source = path.read_text()
+          anchor = "FROM python:3.12-slim-bookworm AS base"
+          if source.count(anchor) != 1 or "protobuf==6.33.6" not in source:
+              raise SystemExit("Unexpected integrated candidate")
+          path.write_text(source.replace(anchor, "FROM python:3.12.16-slim-trixie AS base"))
+          PY
+          git diff --stat
+      - name: Record source and validate Compose
+        run: |
+          git rev-parse HEAD
+          docker compose version
+          docker compose config --quiet
+      - name: Verify explicit background apply Compose gate (no execution)
+        run: |
+          env -u POSTER_DESIGN_BACKGROUND_APPLY_ENABLED docker compose config --format json | python3 -c "import json,sys; assert json.load(sys.stdin)['services']['poster']['environment']['POSTER_DESIGN_BACKGROUND_APPLY_ENABLED'] == '0'"
+          POSTER_DESIGN_BACKGROUND_APPLY_ENABLED=1 docker compose config --format json | python3 -c "import json,sys; assert json.load(sys.stdin)['services']['poster']['environment']['POSTER_DESIGN_BACKGROUND_APPLY_ENABLED'] == '1'"
+      - name: Build selected CPU image
+        run: docker compose build poster
+      - name: Start actual Compose application
+        run: |
+          docker compose up -d --wait --wait-timeout 180 poster
+          curl --fail --silent --show-error http://127.0.0.1:8000/health
+          curl --fail --silent --show-error http://127.0.0.1:8000/ > /dev/null
+      - name: Verify installed runtime retains the selected locked dependencies
+        run: |
+          if [ "${POSTER_BUILD_TARGET}" = ocr ]; then
+            # PaddlePaddle is installed separately from the vendor CPU index.
+            docker compose exec -T poster uv --offline --no-cache sync --locked --no-dev --extra ocr --extra raster --inexact --check
+          else
+            docker compose exec -T poster uv --offline --no-cache sync --locked --no-dev --extra raster --check
+          fi
+          docker compose exec -T poster uv --offline --no-cache pip check --python /app/.venv/bin/python
+      - name: Check non-root process and persistent volume permissions
+        run: |
+          docker compose exec -T poster python -c "import os,pathlib; assert os.getuid() == 10001; pathlib.Path('/app/data/.container-smoke').write_text('ok'); pathlib.Path('/home/poster/.paddlex/.container-smoke').write_text('ok')"
+      - name: Recreate container and verify volume persistence
+        run: |
+          docker compose up -d --force-recreate --wait --wait-timeout 180 poster
+          docker compose exec -T poster python -c "from pathlib import Path; assert Path('/app/data/.container-smoke').read_text() == 'ok'; assert Path('/home/poster/.paddlex/.container-smoke').read_text() == 'ok'"
+      - name: Verify real approved-raster runtime inside the selected image
+        run: |
+          docker compose exec -T poster python - <<'PY'
+          from decimal import Decimal
+          from io import BytesIO
+
+          import cairosvg
+          from PIL import Image
+          from app.designs.models import DesignDocument
+          from app.designs.rasterization import rasterize_svg
+          from app.designs.rendering import render_svg
+          from app.designs.templates import create_template
+
+          assert cairosvg.__version__ == "2.9.1"
+          product = BytesIO()
+          Image.new("RGB", (16, 16), "red").save(product, format="PNG")
+          document = create_template(title="Demo", price=Decimal("12"), product_asset_id="product")
+          assert isinstance(document, DesignDocument)
+          raster = rasterize_svg(render_svg(document, assets={"product": product.getvalue()}))
+          assert raster.rasterizer == "cairosvg/2.9.1"
+          assert (raster.width, raster.height) == (1024, 1024)
+          print("Container raster acceptance:", raster.rasterizer, raster.png_sha256)
+          PY
+      - name: Verify lightweight runtime does not contain OCR
+        if: ${{ matrix.target == 'default' }}
+        run: docker compose exec -T poster python -c "import importlib.util; assert importlib.util.find_spec('paddle') is None; assert importlib.util.find_spec('paddleocr') is None"
+      - name: Check OCR runtime imports and diagnostic report
+        if: ${{ matrix.target == 'ocr' }}
+        run: |
+          docker compose exec -T poster python -c "import paddle,paddleocr; assert paddle.__version__ == '3.2.0'; assert paddleocr.__version__ == '3.3.0'"
+          docker compose exec -T poster python -m scripts.ocr_probe --output /tmp/ocr-diagnosis.json
+          docker compose exec -T poster python -c "import json; from pathlib import Path; report=json.loads(Path('/tmp/ocr-diagnosis.json').read_text()); assert report['status']=='NOT_RUN'; assert report['model_invocation_completed'] is False"
+      - name: Verify opt-in OCR profile reaches the running container (synthetic files only)
+        if: ${{ matrix.target == 'ocr' }}
+        run: |
+          docker compose exec -T poster python -c "import os; assert os.environ.get('POSTER_DESIGN_OCR_RUNS_ENABLED') == '0'"
+          docker compose exec -T poster python -c "from pathlib import Path; root=Path('/home/poster/.paddlex/ci-pins'); [(root/name).mkdir(parents=True) for name in ('detector','recognizer')]; [(root/name/'weights.bin').write_bytes(b'synthetic-not-model') for name in ('detector','recognizer')]"
+          profile="$(docker compose exec -T poster python -m scripts.ocr_profile --detector /home/poster/.paddlex/ci-pins/detector --recognizer /home/poster/.paddlex/ci-pins/recognizer)"
+          export POSTER_DESIGN_OCR_MODEL_CONFIG_JSON="$profile"
+          export POSTER_DESIGN_OCR_RUNS_ENABLED=1
+          docker compose up -d --force-recreate --wait --wait-timeout 180 poster
+          docker compose exec -T poster python -c "import os; from app.designs.ocr_model_policy import load_model_profile; assert os.environ['POSTER_DESIGN_OCR_RUNS_ENABLED']=='1'; profile=load_model_profile(os.environ['POSTER_DESIGN_OCR_MODEL_CONFIG_JSON']); assert profile.detector_dir=='/home/poster/.paddlex/ci-pins/detector'"
+          curl --fail --silent --show-error http://127.0.0.1:8000/health
+          unset POSTER_DESIGN_OCR_MODEL_CONFIG_JSON POSTER_DESIGN_OCR_RUNS_ENABLED
+          docker compose up -d --force-recreate --wait --wait-timeout 180 poster
+      - name: Verify named approval and protected PNG/mask HTTP contract in Compose
+        timeout-minutes: 5
+        run: |
+          export SMOKE_APPROVER="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+          export SMOKE_EXPORTER="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+          export POSTER_DESIGN_REVIEWERS_JSON="$(python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+
+          print(json.dumps({
+              "smoke-approver": {
+                  "token_sha256": hashlib.sha256(os.environ["SMOKE_APPROVER"].encode()).hexdigest(),
+                  "scopes": ["approve"],
+              },
+              "smoke-exporter": {
+                  "token_sha256": hashlib.sha256(os.environ["SMOKE_EXPORTER"].encode()).hexdigest(),
+                  "scopes": ["export"],
+              },
+          }))
+          PY
+          )"
+          docker compose up -d --force-recreate --wait --wait-timeout 180 poster
+          docker compose exec -T -e SMOKE_APPROVER -e SMOKE_EXPORTER poster python - <<'PY'
+          import hashlib
+          import os
+          from io import BytesIO
+          from uuid import uuid4
+
+          import httpx
+          from PIL import Image
+
+          def sha(blob):
+              return hashlib.sha256(blob).hexdigest()
+
+          approve = {"Authorization": "Bearer " + os.environ["SMOKE_APPROVER"]}
+          export = {"Authorization": "Bearer " + os.environ["SMOKE_EXPORTER"]}
+          product = BytesIO()
+          Image.new("RGB", (16, 16), "red").save(product, format="PNG")
+          with httpx.Client(base_url="http://127.0.0.1:8000", trust_env=False, timeout=20) as client:
+              created = client.post(
+                  "/api/designs",
+                  data={"title": "容器验收", "price": "12.00", "cta": "立即购买"},
+                  files={"product": ("product.png", product.getvalue(), "image/png")},
+              )
+              assert created.status_code == 201, created.status_code
+              doc = created.json()["document"]
+              api = "/api/designs/" + doc["document_id"]
+              revision = doc["revision"]
+              path = api + f"/revisions/{revision}"
+              assert client.get(path + "/approved.png", headers=export).status_code == 409
+              target = client.get(api + "/approval-target").raise_for_status().json()
+              decision = {
+                  "approval_id": uuid4().hex,
+                  "expected_revision": revision,
+                  "spec_digest": target["spec_digest"],
+                  "asset_manifest_digest": target["asset_manifest_digest"],
+              }
+              assert client.post(api + "/approvals", json=decision, headers=export).status_code == 403
+              assert client.post(api + "/approvals", json=decision, headers=approve).status_code == 201
+              assert client.get(path + "/approved.png").status_code == 401
+              assert client.get(path + "/approved.png", headers=approve).status_code == 403
+              png = client.get(path + "/approved.png", headers=export).raise_for_status()
+              svg = client.get(path + "/approved.svg", headers=export).raise_for_status()
+              assert png.headers["X-Design-Rasterizer"] == "cairosvg/2.9.1"
+              assert png.headers["X-Raster-PNG-SHA256"] == sha(png.content)
+              assert png.headers["X-Approved-SVG-SHA256"] == sha(svg.content)
+              assert png.headers["X-Design-OCR-Status"] == "NOT_RUN"
+              assert png.headers["X-Design-Release-Ready"] == "false"
+              with Image.open(BytesIO(png.content)) as image:
+                  assert image.format == "PNG" and image.size == (1024, 1024)
+              mask = client.get(
+                  path + "/background-mask.png",
+                  params={"svg_sha256": sha(svg.content), "png_sha256": sha(png.content)},
+                  headers=export,
+              ).raise_for_status()
+              assert mask.headers["X-Mask-SHA256"] == sha(mask.content)
+              assert mask.headers["X-Design-Release-Ready"] == "false"
+              with Image.open(BytesIO(mask.content)) as image:
+                  assert image.mode == "L" and image.size == (1024, 1024)
+                  assert image.getextrema() == (0, 255)
+              print("PASS: Compose named approval, exact PNG/SVG and protected background mask")
+          PY
+          unset SMOKE_APPROVER SMOKE_EXPORTER POSTER_DESIGN_REVIEWERS_JSON
+          docker compose up -d --force-recreate --wait --wait-timeout 180 poster
+      - name: Verify actual Debian 13 runtime and OCR patch
+        run: |
+          docker compose exec -T poster cat /etc/os-release
+          docker compose exec -T poster python -c "from pathlib import Path; import sqlite3,cairosvg; assert 'VERSION_CODENAME=trixie' in Path('/etc/os-release').read_text(); print('SQLite', sqlite3.sqlite_version, 'CairoSVG', cairosvg.__version__)"
+          if [ "$POSTER_BUILD_TARGET" = ocr ]; then
+            docker compose exec -T poster python -c "from importlib.metadata import version; import paddle,paddleocr; assert version('protobuf')=='6.33.6'; assert paddle.__version__=='3.2.0' and paddleocr.__version__=='3.3.0'; print('PASS: Debian 13 OCR runtime patch')"
+          fi
+      - name: Clean isolated CI project
+        if: always()
+        run: docker compose down --volumes --remove-orphans
