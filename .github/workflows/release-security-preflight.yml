@@ -42,22 +42,27 @@ jobs:
           umask 077
           git rev-parse HEAD
           git rev-list --count HEAD
+          mkdir -p "$work/snapshot"
+          git archive HEAD | tar -x -C "$work/snapshot"
           # Do not print or upload raw reports, matched secrets, paths or source excerpts.
           # A distinct findings exit code separates findings from scanner errors.
           set +e
           "$RUNNER_TEMP/gitleaks" git --log-opts="HEAD" --redact=100 --no-banner --exit-code 42 --report-format json --report-path "$work/history.json" . > "$work/history.log" 2>&1
           history_rc=$?
+          "$RUNNER_TEMP/gitleaks" dir --redact=100 --no-banner --exit-code 42 --report-format json --report-path "$work/snapshot.json" "$work/snapshot" > "$work/snapshot.log" 2>&1
+          snapshot_rc=$?
           uvx --python 3.12 --from bandit==1.8.6 bandit -r app scripts evals --ignore-nosec -f json -o "$work/static.json" > "$work/static.log" 2>&1
           static_rc=$?
           set -e
-          export HISTORY_RC="$history_rc" STATIC_RC="$static_rc" PRIVATE_DIR="$work"
+          export HISTORY_RC="$history_rc" SNAPSHOT_RC="$snapshot_rc" STATIC_RC="$static_rc" PRIVATE_DIR="$work"
           python3 - <<'PY'
-          import json, os, sys
+          import json, os, re, sys
           from pathlib import Path
           from collections import Counter
           root = Path(os.environ["PRIVATE_DIR"])
           h, s = int(os.environ["HISTORY_RC"]), int(os.environ["STATIC_RC"])
-          summary = {"history_exit": h, "static_exit": s}
+          t = int(os.environ["SNAPSHOT_RC"])
+          summary = {"history_exit": h, "snapshot_exit": t, "static_exit": s}
           try:
               history = json.loads((root / "history.json").read_text())
               if history is None:
@@ -68,6 +73,15 @@ jobs:
           except (OSError, ValueError, AssertionError):
               summary["history_status"] = "INCOMPLETE"
           try:
+              snapshot = json.loads((root / "snapshot.json").read_text())
+              if snapshot is None:
+                  snapshot = []
+              assert isinstance(snapshot, list)
+              assert t in (0, 42) and (t == 42) == bool(snapshot)
+              summary["snapshot_candidate_matches"] = len(snapshot)
+          except (OSError, ValueError, AssertionError):
+              summary["snapshot_status"] = "INCOMPLETE"
+          try:
               static = json.loads((root / "static.json").read_text())
               results, errors = static["results"], static["errors"]
               assert isinstance(results, list) and isinstance(errors, list)
@@ -75,11 +89,14 @@ jobs:
               counts = Counter(row["issue_severity"] for row in results)
               assert set(counts) <= {"LOW", "MEDIUM", "HIGH", "UNDEFINED"}
               summary["static_candidates"] = {key: counts[key] for key in ("LOW", "MEDIUM", "HIGH", "UNDEFINED")}
+              rules = Counter((row["issue_severity"], row["test_id"]) for row in results)
+              assert all(re.fullmatch(r"B[0-9]{3}", rule) for _, rule in rules)
+              summary["static_rule_counts"] = {f"{severity}:{rule}": count for (severity, rule), count in sorted(rules.items())}
               summary["static_parse_errors"] = len(errors)
           except (OSError, ValueError, AssertionError, KeyError, TypeError):
               summary["static_status"] = "INCOMPLETE"
           print(json.dumps(summary, sort_keys=True))
-          complete = "history_status" not in summary and "static_status" not in summary and summary.get("static_parse_errors") == 0
-          if not complete or h != 0 or s != 0:
+          complete = "history_status" not in summary and "snapshot_status" not in summary and "static_status" not in summary and summary.get("static_parse_errors") == 0
+          if not complete or h != 0 or t != 0 or s != 0:
               sys.exit(1)
           PY
