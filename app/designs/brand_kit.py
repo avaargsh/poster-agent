@@ -65,18 +65,23 @@ def _reject_constant(_: str) -> None:
     raise ValueError("non-JSON Brand Kit constant")
 
 
-def parse_brand_kit(raw: bytes) -> BrandKit:
-    """Load one bounded UTF-8 config; caller must establish trust independently."""
+def decode_brand_json(raw: bytes, *, max_bytes: int) -> object:
+    """Decode bounded brand configuration without ambiguous JSON fields."""
 
-    if type(raw) is not bytes or not 1 <= len(raw) <= MAX_BRAND_KIT_BYTES:
+    if type(raw) is not bytes or not 1 <= len(raw) <= max_bytes:
         raise ValueError("invalid Brand Kit JSON size")
     try:
-        value = json.loads(
+        return json.loads(
             raw.decode("utf-8"), object_pairs_hook=_unique_fields, parse_constant=_reject_constant
         )
     except (UnicodeError, RecursionError) as exc:
         raise ValueError("invalid Brand Kit JSON") from exc
-    return BrandKit.model_validate(value)
+
+
+def parse_brand_kit(raw: bytes) -> BrandKit:
+    """Load one bounded UTF-8 config; caller must establish trust independently."""
+
+    return BrandKit.model_validate(decode_brand_json(raw, max_bytes=MAX_BRAND_KIT_BYTES))
 
 
 def _trusted_kit(kit: BrandKit, pin: BrandKitBinding) -> BrandKit:
