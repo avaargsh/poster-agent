@@ -99,9 +99,7 @@ def _wrap(font: ImageFont.FreeTypeFont, text: str, width: int, limit: int) -> li
     return lines
 
 
-def fit_text(
-    profile: FontProfile, text: str, box: TextBox, policy: LayoutPolicy
-) -> MeasuredLayout:
+def fit_text(profile: FontProfile, text: str, box: TextBox, policy: LayoutPolicy) -> MeasuredLayout:
     """Return measured baseline placement or reject; never clip or drop text."""
     if (
         type(profile) is not FontProfile
