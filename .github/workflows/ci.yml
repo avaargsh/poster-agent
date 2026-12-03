@@ -232,6 +232,61 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # Narrow, reviewer-triggered sync of deterministic generated frontend assets.
+  # Build steps run without write credentials; the token is exposed only to the final push step.
+  frontend-artifact-sync:
+    if: >-
+      ${{ github.event_name == 'pull_request' &&
+          github.event.action == 'labeled' &&
+          github.event.label.name == 'ci:sync-artifacts' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: frontend-artifact-sync-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout exact PR source without persisted credentials
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Setup project Node version and dependency cache
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Test and rebuild deterministic frontend artifacts
+        run: |
+          npm ci
+          npm run test:canvas
+          npm run build
+      - name: Commit generated artifacts to the exact PR branch
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_BRANCH: ${{ github.event.pull_request.head.ref }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git check-ref-format "refs/heads/$PR_BRANCH"
+          git add -A -- app/templates/index.html app/static/workbench app/templates/canvas.html app/static/canvas
+          if git diff --cached --quiet; then
+            echo "Generated frontend artifacts already match the locked build."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "build(frontend): sync generated artifacts for V2 Canvas"
+          AUTH="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH" push origin "HEAD:refs/heads/$PR_BRANCH"
+
   # Explicit and isolated: run only when a reviewer adds "ci:browser".
   # Loads the actual FastAPI page in Chromium, but substitutes synthetic OCR
   # API responses. This does NOT prove real PaddleOCR or customer acceptance.
