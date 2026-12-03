@@ -1,0 +1,160 @@
+# Validation-only harness. Never merge this PR.
+name: Measured font parity
+on:
+  pull_request:
+    types: [labeled]
+    paths:
+      - ".github/workflows/measured-font-parity.yml"
+permissions:
+  contents: read
+jobs:
+  parity:
+    if: >-
+      ${{ github.event.label.name == 'ci:run' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.head.ref == 'validation/measured-font-parity' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source and critical candidate blobs
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object app/designs/font_profile.py)" = f0dac947244f07568ca5acce425cde3857c88239
+          test "$(git hash-object app/designs/measured_layout.py)" = 54c188fed2e5d8e35c78c2524cb8f8ca0c57567b
+          test "$(git hash-object app/designs/template_layout_plan.py)" = d9329d2428fc50a52f21cf105b0ec0f781770cc0
+          test "$(git hash-object app/designs/rendering.py)" = 34e6bbe5b532b379905c5a52599c30a91caa3ac1
+          test "$(git hash-object uv.lock)" = f513af22523f69556c066d7aef0b5de3ca8e5e03
+          echo "EXACT_SOURCE=$EXPECTED_HEAD"
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Install system rendering prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk fonts-dejavu-core fontconfig libcairo2
+          fc-match --format '%{family}\n%{style}\n%{index}\n' 'Noto Sans CJK SC:style=Bold'
+      - name: Verify locked Python environment
+        run: |
+          uv python install 3.12
+          uv lock --check
+          uv sync --locked --extra mcp --extra raster
+          git diff --exit-code -- pyproject.toml uv.lock
+      - name: Compare unclipped actual SVG text markup against pinned Pillow face
+        run: |
+          mkdir -p /tmp/font-parity
+          uv run --no-sync python - <<'PY'
+          import hashlib, json, subprocess, sys
+          from decimal import Decimal
+          from io import BytesIO
+          from pathlib import Path
+          import cairosvg, fontTools, PIL
+          from PIL import Image, ImageDraw, ImageChops, features
+          from app.designs.font_profile import FontProfile
+          from app.designs.template_catalog import builtin_catalog
+          from app.designs.template_identity import TemplateInputs
+          from app.designs.template_layout_plan import plan_template_layout
+          from app.designs.models import TextNode, TextLine
+          from app.designs.rendering import _text_markup
+
+          assert sys.version_info[:2] == (3, 12)
+          assert fontTools.__version__ == "4.69.1"
+          assert cairosvg.__version__ == "2.9.1"
+          fc = subprocess.check_output([
+              "fc-match", "--format", "%{family}\n%{style}\n%{file}\n%{index}\n",
+              "Noto Sans CJK SC:style=Bold",
+          ], text=True).splitlines()
+          assert len(fc) == 4 and fc[0] == "Noto Sans CJK SC" and fc[1] == "Bold"
+          raw = Path(fc[2]).read_bytes()
+          profile = FontProfile(raw, hashlib.sha256(raw).hexdigest(), int(fc[3]), fc[0], 700)
+          buf = BytesIO()
+          Image.new("RGB", (16, 16), "red").save(buf, format="PNG")
+          product = buf.getvalue()
+          briefs = [
+              ("新品 Smart Clean", "129.00", "立即选购"),
+              ("年度惊喜价智能声波清洁官方正品限时优惠", "999999.00", "立即预定"),
+              ("WMWMWM 2026 AVATAR Smart Clean", "199.99", "BUY NOW"),
+          ]
+          catalog = builtin_catalog()
+          results = []
+          for idx, (title, price, cta) in enumerate(briefs):
+              inputs = TemplateInputs(title, Decimal(price), "product",
+                                      hashlib.sha256(product).hexdigest(), cta)
+              for pin in catalog.bindings():
+                  rec = catalog.resolve(pin)
+                  plan = plan_template_layout(catalog, pin, inputs, product, profile)
+                  for item in plan.text:
+                      geom = next(s for s in rec.slots if s.slot_id == item.slot_id)
+                      size = item.layout.font_size
+                      node = TextNode(
+                          node_id=geom.slot_id, role=geom.role, x=geom.x, y=geom.y,
+                          width=geom.width, height=geom.height, font_size=size, color="#ffffff",
+                          lines=[TextLine(text=l.text, x=l.x, y=l.baseline) for l in item.layout.lines],
+                      )
+                      assert node.plain_text == "".join(l.text for l in item.layout.lines)
+                      svg = (
+                          f'<svg xmlns="http://www.w3.org/2000/svg" width="{rec.width}" '
+                          f'height="{rec.height}" viewBox="0 0 {rec.width} {rec.height}">'
+                          + _text_markup(node) + "</svg>"
+                      )
+                      cairo = Image.open(BytesIO(cairosvg.svg2png(bytestring=svg.encode()))).convert("RGBA").getchannel("A")
+                      pillow = Image.new("L", (rec.width, rec.height))
+                      draw = ImageDraw.Draw(pillow)
+                      font = profile.font(size)
+                      for line in item.layout.lines:
+                          draw.text((line.x, line.baseline), line.text, anchor="ls", font=font, fill=255)
+                      pb, cb = pillow.getbbox(), cairo.getbbox()
+                      slot = (geom.x, geom.y, geom.x+geom.width, geom.y+geom.height)
+                      def inside(b):
+                          return b is not None and b[0]>=slot[0] and b[1]>=slot[1] and b[2]<=slot[2] and b[3]<=slot[3]
+                      p = pillow.point(lambda x: 255 if x>=128 else 0)
+                      c = cairo.point(lambda x: 255 if x>=128 else 0)
+                      inter = ImageChops.darker(p,c).histogram()[255]
+                      union = ImageChops.lighter(p,c).histogram()[255]
+                      results.append(dict(
+                          brief=idx, template=pin.template_id, role=item.role, fontsize=size,
+                          lines=len(item.layout.lines), slot=slot, pillow_bbox=pb, cairo_bbox=cb,
+                          pillow_inside=inside(pb), cairo_inside=inside(cb),
+                          pixel_equal=ImageChops.difference(pillow,cairo).getbbox() is None,
+                          iou=round(inter/union,6) if union else None,
+                      ))
+          wrong = Image.open(BytesIO(cairosvg.svg2png(
+              bytestring=svg.replace("Noto Sans CJK SC","DejaVu Sans").encode()
+          ))).convert("RGBA").getchannel("A")
+          negative_equal = ImageChops.difference(pillow,wrong).getbbox() is None
+          summary = dict(
+              count=len(results),
+              pillow_outside=sum(not r["pillow_inside"] for r in results),
+              cairo_outside=sum(not r["cairo_inside"] for r in results),
+              pixel_equal=sum(r["pixel_equal"] for r in results),
+              bbox_equal=sum(r["pillow_bbox"]==r["cairo_bbox"] for r in results),
+              negative_equal=negative_equal,
+          )
+          report = dict(
+              scope="unclipped actual renderer text markup; direct CairoSVG; not approved raster or browser equivalence",
+              python=sys.version.split()[0], pillow=PIL.__version__, fonttools=fontTools.__version__,
+              cairosvg=cairosvg.__version__, freetype=features.version("freetype2"),
+              font_family=profile.family, font_index=profile.index, font_digest=profile.sha256,
+              profile=profile.fingerprint, summary=summary, rows=results,
+          )
+          Path("/tmp/font-parity/parity.json").write_text(json.dumps(report,indent=2,ensure_ascii=False)+"\n")
+          print("PARITY_SUMMARY", json.dumps(summary, sort_keys=True))
+          # Strict exploratory gate; differences require investigation, not a tolerance waiver.
+          assert len(results)==54 and not summary["pillow_outside"] and not summary["cairo_outside"]
+          assert summary["pixel_equal"]==54 and not negative_equal
+          PY
+      - name: Retain result evidence (no font files)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: measured-font-parity-report
+          path: /tmp/font-parity/parity.json
+          retention-days: 3
+          if-no-files-found: warn
