@@ -6,10 +6,31 @@ from pydantic_core import PydanticSerializationError
 
 from test_design_pinned_template_source import CATALOG, PIN, candidate
 
-from app.designs.models import DesignDocument, VersionedDesignDocument
+from app.designs.models import (
+    BrandKit,
+    BrandPalette,
+    BrandPolicy,
+    DesignDocument,
+    VersionedDesignDocument,
+)
 from app.designs.pinned_template_source import PinnedTemplateSource, verify_initial_geometry
 from app.designs.template_catalog import CatalogError
-from test_design_pinned_template_source import CATALOG, PIN, candidate, legacy_snapshot
+
+
+def make_brand_policy():
+    kit = BrandKit(
+        brand_id="synthetic",
+        version=1,
+        palette=BrandPalette(
+            background="#ffffff",
+            foreground="#111111",
+            accent="#111111",
+        ),
+        font_family="Noto Sans CJK SC",
+        font_weights=(700,),
+        logo=None,
+    )
+    return BrandPolicy(kit=kit, pin=kit.binding)
 
 
 def versioned_payload(pin=PIN, *, branded=None):
@@ -87,14 +108,13 @@ def test_versioned_copy_cannot_serialize_unpinned_source():
         changed.model_dump_json()
 
 
-def test_brand_policy_roundtrip_without_legacy_conversion(legacy_snapshot):
-    doc = VersionedDesignDocument.model_validate(
-        versioned_payload(branded=legacy_snapshot.brand_policy)
-    )
-    assert doc.brand_policy == legacy_snapshot.brand_policy
+def test_brand_policy_roundtrip_without_legacy_conversion():
+    policy = make_brand_policy()
+    doc = VersionedDesignDocument.model_validate(versioned_payload(branded=policy))
+    assert doc.brand_policy == policy
     assert VersionedDesignDocument.model_validate_json(doc.model_dump_json()) == doc
     with pytest.raises(ValidationError):
-        VersionedDesignDocument.model_validate_json(legacy_snapshot.model_dump_json())
+        DesignDocument.model_validate_json(doc.model_dump_json())
 
 
 def test_shared_business_price_invariant():
