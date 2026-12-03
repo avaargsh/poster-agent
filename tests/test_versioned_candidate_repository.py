@@ -335,9 +335,7 @@ def test_title_edit_preserves_initial_snapshot_and_historical_versions(repo):
 
 def test_concurrent_title_edit_has_exactly_one_cas_winner(repo):
     raw = png_bytes()
-    root = repo.create_versioned_candidate(
-        candidate(raw), catalog=CATALOG, assets={"product": raw}
-    )
+    root = repo.create_versioned_candidate(candidate(raw), catalog=CATALOG, assets={"product": raw})
     other = DesignRepository(repo.db_path, repo.asset_dir)
 
     def write(store, title):
