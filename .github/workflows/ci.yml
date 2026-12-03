@@ -343,6 +343,11 @@ jobs:
           uv run --no-sync --with 'playwright>=1.55,<2' python tests/browser_canvas_workspace.py
           test -s "$POSTER_CANVAS_SCREENSHOT_DIR/repair-session-evidence.png"
           test -s "$POSTER_CANVAS_SCREENSHOT_DIR/repair-session-stopped.png"
+      - name: Exercise trusted V2 brand canvas in real Chromium
+        timeout-minutes: 5
+        env:
+          PYTHONPATH: .
+        run: uv run --no-sync --with 'playwright>=1.55,<2' python tests/browser_brand_canvas.py
       - name: Archive Canvas browser evidence (synthetic data only)
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
@@ -366,6 +371,11 @@ jobs:
           uv sync --locked --extra mcp --extra raster
           uv --offline --no-cache sync --locked --extra mcp --extra raster --check
           uv run --no-sync python -c 'import cairosvg; assert cairosvg.__version__ == "2.9.1"; print("Locked Canvas rasterizer:", cairosvg.__version__)'
+      - name: Exercise branded template PNG previews in real Chromium
+        timeout-minutes: 5
+        env:
+          PYTHONPATH: .
+        run: uv run --no-sync --with 'playwright>=1.55,<2' python tests/browser_brand_template_preview.py
       - name: Exercise exact-version canvas confirmation and export
         if: ${{ hashFiles('tests/browser_canvas_export.py') != '' }}
         run: |

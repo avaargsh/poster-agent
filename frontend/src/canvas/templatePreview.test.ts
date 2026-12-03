@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseTemplates, requestTemplatePreview } from './templatePreview';
+import { parseBrandPreviewCatalog, parseTemplates, requestTemplatePreview } from './templatePreview';
 
 const pin = {
     template_id: 'hero-square-layout2',
@@ -79,4 +79,57 @@ test('oversized upload rejected before network access', async () => {
         ),
         { code: 'ASSET_TOO_LARGE' },
     );
+});
+
+const policy = {
+    kit: {
+        brand_id: 'synthetic-brand', version: 1,
+        palette: { background: '#ffffff', foreground: '#172554', accent: '#991b1b' },
+        font_family: 'Noto Sans CJK SC', font_weights: [700], logo: null,
+    },
+    pin: { brand_id: 'synthetic-brand', version: 1, digest: 'b'.repeat(64) },
+};
+const font = 'f'.repeat(64);
+const catalog = { preview_only: true, entries: [policy], font_fingerprint: font, font_weight: 700 };
+
+test('brand preview options accept exact compatible registry metadata only', () => {
+    assert.equal(parseBrandPreviewCatalog(catalog).entries[0].digest, policy.pin.digest);
+    assert.throws(() => parseBrandPreviewCatalog({ ...catalog, entries: [policy, policy] }));
+    assert.throws(() => parseBrandPreviewCatalog({ ...catalog, font_weight: 400 }));
+    assert.throws(() => parseBrandPreviewCatalog({ ...catalog, preview_only: false }));
+    assert.throws(() => parseBrandPreviewCatalog({ ...catalog, font_fingerprint: null }));
+});
+
+test('brand preview transmits only exact selector and profile pin and refuses wrong receipts', async () => {
+    const brand = { policy: parseBrandPreviewCatalog(catalog).entries[0], fontFingerprint: font };
+    const signal = new AbortController().signal;
+    const headers = {
+        'content-type': 'image/png', 'x-template-sha256': pin.digest,
+        'x-brand-sha256': policy.pin.digest, 'x-preview-font-fingerprint': font,
+        'x-template-preview-only': 'true', 'x-design-release-ready': 'false',
+        'x-preview-png-sha256': 'c'.repeat(64),
+    };
+    const fetcher: typeof fetch = async (url, init) => {
+        assert.equal(url, '/api/design-templates/hero-square-layout2/brand-preview.png');
+        const payload = JSON.parse(String(init?.body));
+        assert.deepEqual(payload.brand, policy.pin);
+        assert.equal(payload.font_fingerprint, font);
+        assert.equal(payload.kit, undefined);
+        return new Response('png', { headers });
+    };
+    assert.equal((await requestTemplatePreview(pin, { ...input, brand }, signal, fetcher)).type, 'image/png');
+    const deltas: Record<string, string>[] = [
+        { 'x-brand-sha256': 'c'.repeat(64) },
+        { 'x-preview-font-fingerprint': 'a'.repeat(64) },
+        { 'x-template-sha256': 'b'.repeat(64) },
+        { 'x-design-release-ready': 'true' },
+        { 'content-type': 'image/svg+xml' },
+    ];
+    for (const delta of deltas) {
+        await assert.rejects(
+            requestTemplatePreview(pin, { ...input, brand }, signal,
+                async () => new Response('wrong', { headers: { ...headers, ...delta } })),
+            { code: 'INVALID_RESPONSE' },
+        );
+    }
 });
