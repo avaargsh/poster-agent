@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
-from decimal import Decimal
 from io import BytesIO
 
 import pytest
@@ -14,7 +13,6 @@ from app.designs.brand_registry import BrandRegistry
 from app.designs.errors import AssetInvalidError, InvalidCommandError, NotFoundError, StorageError
 from app.designs.models import (
     BrandKit,
-    BrandKitBinding,
     BrandPalette,
     BrandPolicy,
     PinnedTemplateSource,

@@ -4,6 +4,8 @@ import pytest
 from pydantic import ValidationError
 from pydantic_core import PydanticSerializationError
 
+from test_design_pinned_template_source import CATALOG, PIN, candidate
+
 from app.designs.models import DesignDocument, VersionedDesignDocument
 from app.designs.pinned_template_source import PinnedTemplateSource, verify_initial_geometry
 from app.designs.template_catalog import CatalogError

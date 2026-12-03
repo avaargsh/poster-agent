@@ -19,10 +19,10 @@ from .models import (
     BrandPolicy,
     BrandVersion,
     DesignDocument,
-    VersionedDesignDocument,
     ImageNode,
     RectNode,
     TextNode,
+    VersionedDesignDocument,
 )
 
 __all__ = [

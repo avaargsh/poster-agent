@@ -42,15 +42,15 @@ from .models import (
     AssetRef,
     BusinessFacts,
     DesignDocument,
-    PinnedTemplateSource,
-    VersionedDesignDocument,
     DocumentSource,
     FontRef,
     ImageNode,
     Page,
+    PinnedTemplateSource,
     RectNode,
     TextLine,
     TextNode,
+    VersionedDesignDocument,
     format_price_text,
 )
 from .rendering import (

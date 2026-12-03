@@ -28,13 +28,13 @@ from PIL import Image, UnidentifiedImageError
 from pydantic import ValidationError
 
 from .approvals import ApprovalRequest, snapshot_digests
-from .brand_registry import BrandRegistry
 from .brand_kit import (
     BrandPolicyError,
     apply_brand_to_new_design,
     validate_brand_document,
     validate_brand_transition,
 )
+from .brand_registry import BrandRegistry
 from .commands import (
     CommandBatch,
     CommandResult,
@@ -71,17 +71,17 @@ from .models import (
     BrandPolicy,
     BusinessFacts,
     DesignDocument,
-    VersionedDesignDocument,
     ImageNode,
     RectNode,
     TextLine,
     TextNode,
+    VersionedDesignDocument,
     format_price_text,
 )
+from .pinned_template_source import verify_initial_geometry
 from .proposals import EditProposalRequest, application_command
 from .rendering import ALLOWED_FORMATS, DesignRenderError, render_svg
 from .reviewer_auth import ReviewerContext
-from .pinned_template_source import verify_initial_geometry
 from .template_catalog import Catalog, CatalogError
 from .templates import create_template
 from .text_layout import split_text_chunks
