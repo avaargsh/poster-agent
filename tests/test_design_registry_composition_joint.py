@@ -87,8 +87,13 @@ def test_persisted_policy_is_not_preview_document_identity(tmp_path, brand_face,
         catalog = builtin_catalog()
         policy = registry.resolve(kit.binding)
         result = compose_branded_template_png(
-            catalog, catalog.bindings()[0], facts, raw, brand_face,
-            kit=policy.kit, brand_pin=policy.pin,
+            catalog,
+            catalog.bindings()[0],
+            facts,
+            raw,
+            brand_face,
+            kit=policy.kit,
+            brand_pin=policy.pin,
         )
         assert result.brand == stored.brand_policy.pin
         # Sharing a brand and source asset does NOT bind this transient output
