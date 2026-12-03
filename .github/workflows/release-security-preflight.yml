@@ -1869,31 +1869,92 @@ jobs:
       COMPOSE_PROJECT_NAME: poster-ci-${{ github.run_id }}-${{ github.run_attempt }}
       POSTER_BUILD_TARGET: ${{ matrix.target }}
       POSTER_IMAGE_PROVIDER: dashscope
+      COMPOSE_PROFILES: ""
+      DASHSCOPE_API_KEY: ""
+      HF_TOKEN: ""
     steps:
-      - name: Checkout exact PR head or dispatched commit
+      - name: Checkout frozen source for least-privilege runtime comparison
         uses: actions/checkout@v4
         with:
-          ref: de6ed00b6e347b976950a01c78decefbba4de55f
+          ref: 30cdb95c2edee26bdcd56a87a4288a3de8e9c4d0
           persist-credentials: false
-      - name: Set isolated Debian 13 runtime comparison
+      - name: Validate isolated Compose least-privilege overlay
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = de6ed00b6e347b976950a01c78decefbba4de55f
-          python3 - <<'PY'
-          from pathlib import Path
-          path = Path("Dockerfile")
-          source = path.read_text()
-          anchor = "FROM python:3.12-slim-bookworm AS base"
-          if source.count(anchor) != 1 or "protobuf==6.33.6" not in source:
-              raise SystemExit("Unexpected integrated candidate")
-          path.write_text(source.replace(anchor, "FROM python:3.12.16-slim-trixie AS base"))
-          PY
-          git diff --stat
-      - name: Record source and validate Compose
-        run: |
-          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = 30cdb95c2edee26bdcd56a87a4288a3de8e9c4d0
+          test "$(git rev-parse HEAD^{tree})" = d841b6d152d7d00cdf07f3bf800fa8a24b70be51
+          git diff --exit-code HEAD --
           docker compose version
-          docker compose config --quiet
+          umask 077
+          overlay="$(mktemp "$RUNNER_TEMP/poster-hardening.XXXXXXXX.yaml")"
+          cat > "$overlay" <<'YAML'
+          services:
+            poster:
+              cap_drop:
+                - ALL
+              security_opt:
+                - "no-new-privileges:true"
+          YAML
+          export BASE_COMPOSE="$GITHUB_WORKSPACE/compose.yaml" OVERLAY="$overlay"
+          python3 - <<'PYTHON'
+          import json
+          import os
+          import subprocess
+
+          base = os.environ["BASE_COMPOSE"]
+          overlay = os.environ["OVERLAY"]
+          def config(*files):
+              cmd = ["docker", "compose"]
+              for file in files:
+                  cmd.extend(["-f", file])
+              cmd.extend(["--profile", "*", "config", "--format", "json"])
+              return json.loads(subprocess.check_output(cmd, text=True))
+
+          original = config(base)
+          hardened = config(base, overlay)
+          poster = original["services"]["poster"]
+          assert not poster.get("cap_add") and not poster.get("privileged")
+          assert "cap_drop" not in poster and "security_opt" not in poster
+          candidate = hardened["services"]["poster"]
+          assert candidate.pop("cap_drop") == ["ALL"]
+          assert candidate.pop("security_opt") in (["no-new-privileges:true"], ["no-new-privileges=true"], ["no-new-privileges"])
+          assert original == hardened, "Unexpected Compose configuration drift"
+          print("PASS: only poster cap_drop and security_opt change (all profiles compared)")
+          PYTHON
+          check="$(mktemp "$RUNNER_TEMP/poster-runtime-check.XXXXXXXX.sh")"
+          cat > "$check" <<'CHECK'
+          set -euo pipefail
+          test "$(docker compose ps --status running --services)" = poster
+          cid="$(docker compose ps -q poster)"
+          test -n "$cid"
+          docker inspect --format '{{json .HostConfig}}' "$cid" | python3 -c '
+          import json, sys
+          config = json.load(sys.stdin)
+          assert config["CapDrop"] == ["ALL"]
+          assert not config.get("CapAdd") and config["Privileged"] is False
+          assert set(config["SecurityOpt"]) in (
+              {"no-new-privileges:true"}, {"no-new-privileges=true"}, {"no-new-privileges"}
+          )
+          print("PASS: Docker host security configuration")
+          '
+          docker compose exec -T poster python - <<'PYTHON'
+          import os
+          from pathlib import Path
+
+          assert os.getuid() == os.geteuid() == 10001
+          for path in ("/proc/1/status", "/proc/self/status"):
+              status = dict(line.split(":", 1) for line in Path(path).read_text().splitlines() if ":" in line)
+              assert status["Uid"].split() == ["10001"] * 4
+              assert status["NoNewPrivs"].strip() == "1"
+              for key in ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"):
+                  assert int(status[key], 16) == 0, (path, key)
+          print("PASS: PID 1 and exec process UID 10001, NoNewPrivs=1, all five capability masks zero")
+          PYTHON
+          CHECK
+          bash -n "$check"
+          printf 'HARDENING_CHECK=%s\n' "$check" >> "$GITHUB_ENV"
+          printf 'COMPOSE_FILE=%s:%s\n' "$BASE_COMPOSE" "$overlay" >> "$GITHUB_ENV"
+          git diff --exit-code HEAD --
       - name: Verify explicit background apply Compose gate (no execution)
         run: |
           env -u POSTER_DESIGN_BACKGROUND_APPLY_ENABLED docker compose config --format json | python3 -c "import json,sys; assert json.load(sys.stdin)['services']['poster']['environment']['POSTER_DESIGN_BACKGROUND_APPLY_ENABLED'] == '0'"
@@ -1905,6 +1966,8 @@ jobs:
           docker compose up -d --wait --wait-timeout 180 poster
           curl --fail --silent --show-error http://127.0.0.1:8000/health
           curl --fail --silent --show-error http://127.0.0.1:8000/ > /dev/null
+      - name: Verify effective least privilege on the running application
+        run: bash "$HARDENING_CHECK"
       - name: Verify installed runtime retains the selected locked dependencies
         run: |
           if [ "${POSTER_BUILD_TARGET}" = ocr ]; then
@@ -2051,6 +2114,8 @@ jobs:
           PY
           unset SMOKE_APPROVER SMOKE_EXPORTER POSTER_DESIGN_REVIEWERS_JSON
           docker compose up -d --force-recreate --wait --wait-timeout 180 poster
+      - name: Verify effective least privilege after final container recreation
+        run: bash "$HARDENING_CHECK"
       - name: Verify actual Debian 13 runtime and OCR patch
         run: |
           docker compose exec -T poster cat /etc/os-release
@@ -2058,8 +2123,10 @@ jobs:
           if [ "$POSTER_BUILD_TARGET" = ocr ]; then
             docker compose exec -T poster python -c "from importlib.metadata import version; import paddle,paddleocr; assert version('protobuf')=='6.33.6'; assert paddle.__version__=='3.2.0' and paddleocr.__version__=='3.3.0'; print('PASS: Debian 13 OCR runtime patch')"
           fi
+      - name: Confirm source remains frozen
+        run: git diff --exit-code HEAD --
       - name: Clean isolated CI project
-        if: always()
+        if: always() && env.COMPOSE_FILE != ''
         run: docker compose down --volumes --remove-orphans
 
   cpu-image-trixie-tracked-exact:
