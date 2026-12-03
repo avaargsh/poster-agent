@@ -204,6 +204,32 @@ class Catalog:
             }
         )
 
+    def export_record(self, pin: TemplateBinding) -> bytes:
+        """Return canonical trusted bytes so persisted documents survive catalog rotation."""
+        record = self.resolve(pin)
+        return _canonical(
+            {
+                "schema": SCHEMA,
+                "template_id": record.binding.template_id,
+                "version": record.binding.version,
+                "width": record.width,
+                "height": record.height,
+                "slots": [
+                    {
+                        "slot_id": slot.slot_id,
+                        "role": slot.role,
+                        "kind": slot.kind,
+                        "required": slot.required,
+                        "x": slot.x,
+                        "y": slot.y,
+                        "width": slot.width,
+                        "height": slot.height,
+                    }
+                    for slot in record.slots
+                ],
+            }
+        )
+
 
 def builtin_catalog() -> Catalog:
     """Six first-party layout records; no user-supplied geometry or model calls."""
