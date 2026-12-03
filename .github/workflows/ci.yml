@@ -339,6 +339,11 @@ jobs:
           uv run --no-sync --with 'playwright>=1.55,<2' python tests/browser_canvas_workspace.py
           test -s "$POSTER_CANVAS_SCREENSHOT_DIR/repair-session-evidence.png"
           test -s "$POSTER_CANVAS_SCREENSHOT_DIR/repair-session-stopped.png"
+      - name: Exercise trusted V2 brand canvas in real Chromium
+        timeout-minutes: 5
+        env:
+          PYTHONPATH: .
+        run: uv run --no-sync --with 'playwright>=1.55,<2' python tests/browser_brand_canvas.py
       - name: Archive Canvas browser evidence (synthetic data only)
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
