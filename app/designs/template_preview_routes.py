@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import binascii
-import hashlib
 import json
 from dataclasses import asdict
 from decimal import Decimal
@@ -21,7 +20,7 @@ from .models import BrandKitBinding
 from .poster_composite import CompositeError, compose_branded_template_png
 from .rendering import DesignRenderError
 from .service import DesignManager
-from .slot_binding import MAX_BYTES, BindingError
+from .slot_binding import MAX_BYTES, BindingError, inputs_for_product
 from .template_catalog import CatalogError, builtin_catalog
 from .template_identity import TemplateBinding, TemplateInputs
 from .template_preview import PreviewLayoutError, TemplatePreview, render_template_preview
@@ -104,11 +103,10 @@ def _parse(
         raise PreviewRequestError(422, "ASSET_INVALID", "invalid product image encoding") from None
     if len(raw) > MAX_BYTES:
         raise PreviewRequestError(413, "ASSET_TOO_LARGE", "product image exceeds upload limit")
-    digest = hashlib.sha256(raw).hexdigest()
     try:
-        facts = TemplateInputs(
-            request.title, Decimal(request.price), "asset_" + digest[:48], digest, request.cta
-        )
+        facts = inputs_for_product(request.title, Decimal(request.price), raw, request.cta)
+    except BindingError:
+        raise PreviewRequestError(422, "ASSET_INVALID", "invalid product image") from None
     except ValueError:
         raise PreviewRequestError(422, "PREVIEW_INVALID", "invalid title, price or CTA") from None
     return request, pin, facts, raw

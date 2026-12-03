@@ -13,6 +13,7 @@ from .brand_kit import BrandKit, BrandKitBinding, _trusted_kit
 from .font_profile import FontProfile
 from .template_catalog import Catalog, GeometrySlot
 from .template_identity import TemplateBinding, TemplateInputs
+from .template_layout_plan import TemplateLayoutPlan
 from .text_raster import _COLORS, _render_text_layers
 
 _BACKGROUND = (11, 31, 58, 255)
@@ -31,6 +32,7 @@ class PosterComposite:
     document_id: str
     asset_sha256: str
     text_raster_sha256: str
+    layout_plan: TemplateLayoutPlan
     product_box: tuple[int, int, int, int]
     png_sha256: str
     png: bytes
@@ -108,6 +110,7 @@ def _compose(
         document_id=raster.plan.document_id,
         asset_sha256=raster.plan.asset.sha256,
         text_raster_sha256=raster.raster_sha256,
+        layout_plan=raster.plan,
         product_box=(x, y, width, height),
         png_sha256=hashlib.sha256(png).hexdigest(),
         png=png,

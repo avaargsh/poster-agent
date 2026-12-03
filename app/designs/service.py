@@ -29,8 +29,12 @@ from .brand_registry import (
     load_brand_registry,
 )
 from .errors import DesignError
-from .models import BrandKitBinding, DesignDocument
+from .font_profile import FontProfile
+from .models import BrandKitBinding, DesignDocument, VersionedDesignDocument
+from .native_template_candidate import build_native_template_candidate
 from .repository import DesignRepository
+from .template_catalog import builtin_catalog
+from .template_identity import TemplateBinding
 
 DEFAULT_DESIGN_DB = "data/designs.sqlite3"
 DEFAULT_DESIGN_ASSET_DIR = "data/design-assets"
@@ -136,6 +140,47 @@ class DesignManager:
         policy = self.brand_registry().resolve(brand_pin)
         return self.repository().create(
             title=title, price=price, product_bytes=product_bytes, cta=cta, brand_policy=policy
+        )
+
+    def create_confirmed_template_candidate(
+        self,
+        *,
+        template_pin: TemplateBinding,
+        brand_pin: BrandKitBinding,
+        title: str,
+        price: Decimal,
+        product_bytes: bytes,
+        profile: FontProfile,
+        expected_preview_sha256: str,
+        cta: str | None = None,
+    ) -> VersionedDesignDocument:
+        """Trusted local V3 storage seam, deliberately distinct from legacy create.
+
+        The caller provides the lifespan's trusted physical font profile, not
+        uploaded fonts. Recompute/compare before taking storage ownership.
+        The result is an isolated immutable candidate, not an approved design
+        or a durable pixel/physical-font receipt.
+        """
+
+        registry = self.brand_registry()
+        catalog = builtin_catalog()
+        candidate = build_native_template_candidate(
+            catalog,
+            template_pin,
+            title=title,
+            price=price,
+            product=product_bytes,
+            cta=cta,
+            profile=profile,
+            registry=registry,
+            brand_pin=brand_pin,
+            expected_preview_sha256=expected_preview_sha256,
+        )
+        return self.repository().create_versioned_candidate(
+            candidate.document,
+            catalog=catalog,
+            assets={candidate.document.asset_refs[0].asset_id: product_bytes},
+            brand_registry=registry,
         )
 
     def repository(self) -> DesignRepository:
