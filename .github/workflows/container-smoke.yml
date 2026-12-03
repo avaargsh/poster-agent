@@ -19,6 +19,7 @@ on:
       - deploy/ocr-pypi-linux-amd64-cp312.txt
       - compose.yaml
       - .github/workflows/container-smoke.yml
+      - scripts/verify_fonttools_notices.py
 
 permissions:
   contents: read
@@ -278,6 +279,8 @@ jobs:
           docker compose exec -T poster python -m scripts.generate_demo
           docker compose exec -T poster python -m scripts.ocr_probe --infer --include-text --image data/examples/sample_preview.png --output /tmp/ocr-infer.json
           docker compose exec -T poster python -m scripts.verify_real_ocr_evidence --probe /tmp/ocr-infer.json --image data/examples/sample_preview.png --expected-platform Linux --output /tmp/ocr-verified.json
+      - name: Verify FontTools notices in the final image
+        run: docker compose exec -T poster /app/.venv/bin/python -m scripts.verify_fonttools_notices
       - name: Container logs on failure
         if: failure()
         run: docker compose logs --tail=100 poster
