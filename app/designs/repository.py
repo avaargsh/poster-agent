@@ -385,6 +385,10 @@ class DesignRepository:
     def _initialize(self) -> None:
         try:
             with self._connect() as connection:
+                # Legacy storage is unversioned. Refuse an unknown schema before
+                # any initialization DDL or abandoned-run recovery writes.
+                if connection.execute("PRAGMA user_version").fetchone()[0] != 0:
+                    raise StorageError("unsupported design database schema version")
                 connection.executescript(_SCHEMA)
                 connection.execute(
                     """
