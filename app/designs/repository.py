@@ -16,6 +16,7 @@ import re
 import sqlite3
 import stat
 import uuid
+import warnings
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -27,6 +28,7 @@ from PIL import Image, UnidentifiedImageError
 from pydantic import ValidationError
 
 from .approvals import ApprovalRequest, snapshot_digests
+from .brand_registry import BrandRegistry
 from .brand_kit import (
     BrandPolicyError,
     apply_brand_to_new_design,
@@ -62,11 +64,14 @@ from .errors import (
 )
 from .models import (
     MAX_ASSET_BYTES,
+    MAX_ASSET_DIMENSION,
+    MAX_ASSET_PIXELS,
     RENDERER_VERSION,
     AssetRef,
     BrandPolicy,
     BusinessFacts,
     DesignDocument,
+    VersionedDesignDocument,
     ImageNode,
     RectNode,
     TextLine,
@@ -76,6 +81,8 @@ from .models import (
 from .proposals import EditProposalRequest, application_command
 from .rendering import ALLOWED_FORMATS, DesignRenderError, render_svg
 from .reviewer_auth import ReviewerContext
+from .pinned_template_source import verify_initial_geometry
+from .template_catalog import Catalog, CatalogError
 from .templates import create_template
 from .text_layout import split_text_chunks
 
@@ -306,6 +313,43 @@ CREATE TABLE IF NOT EXISTS design_repair_sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_design_repair_sessions_owner
 ON design_repair_sessions (document_id, principal_id, policy_digest, session_id);
+
+-- V3 candidates are isolated from the legacy designs/revisions/approvals path.
+-- This additive store admits immutable revision-1 candidates only.
+CREATE TABLE IF NOT EXISTS design_versioned_candidates (
+    document_id TEXT PRIMARY KEY,
+    schema_version INTEGER NOT NULL CHECK (schema_version = 3),
+    revision INTEGER NOT NULL CHECK (revision = 1),
+    template_id TEXT NOT NULL,
+    template_version INTEGER NOT NULL CHECK (template_version >= 1),
+    template_digest TEXT NOT NULL CHECK (length(template_digest) = 64),
+    template_record BLOB NOT NULL,
+    brand_id TEXT,
+    brand_version INTEGER,
+    brand_digest TEXT,
+    spec_digest TEXT NOT NULL CHECK (length(spec_digest) = 64),
+    asset_manifest_digest TEXT NOT NULL CHECK (length(asset_manifest_digest) = 64),
+    document_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    CHECK (
+        (brand_id IS NULL AND brand_version IS NULL AND brand_digest IS NULL)
+        OR
+        (brand_id IS NOT NULL AND brand_version IS NOT NULL AND brand_digest IS NOT NULL)
+    )
+);
+CREATE INDEX IF NOT EXISTS idx_design_versioned_candidates_created
+ON design_versioned_candidates(created_at DESC, document_id DESC);
+
+CREATE TABLE IF NOT EXISTS design_versioned_candidate_assets (
+    document_id TEXT NOT NULL,
+    asset_id TEXT NOT NULL,
+    sha256 TEXT NOT NULL CHECK (length(sha256) = 64),
+    media_type TEXT NOT NULL CHECK (media_type IN ('image/png', 'image/jpeg', 'image/webp')),
+    byte_size INTEGER NOT NULL CHECK (byte_size BETWEEN 1 AND 8388608),
+    PRIMARY KEY (document_id, asset_id),
+    FOREIGN KEY (document_id) REFERENCES design_versioned_candidates(document_id)
+        ON DELETE CASCADE
+);
 """
 
 
@@ -694,6 +738,162 @@ class DesignRepository:
 
         return document
 
+
+    @staticmethod
+    def _validate_versioned_asset(raw: bytes, reference: AssetRef) -> str:
+        if type(raw) is not bytes or not 1 <= len(raw) <= MAX_ASSET_BYTES:
+            raise AssetInvalidError()
+        digest = hashlib.sha256(raw).hexdigest()
+        if (
+            reference.sha256 is None
+            or reference.byte_size != len(raw)
+            or not hmac.compare_digest(reference.sha256, digest)
+        ):
+            raise AssetInvalidError()
+        media_type = DesignRepository._detect_media_type(raw)
+        if reference.media_type != media_type:
+            raise AssetInvalidError()
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", Image.DecompressionBombWarning)
+                with Image.open(BytesIO(raw)) as image:
+                    if getattr(image, "is_animated", False) or getattr(image, "n_frames", 1) != 1:
+                        raise AssetInvalidError()
+                    width, height = image.size
+                    if (
+                        width < 1
+                        or height < 1
+                        or width > MAX_ASSET_DIMENSION
+                        or height > MAX_ASSET_DIMENSION
+                        or width * height > MAX_ASSET_PIXELS
+                    ):
+                        raise AssetInvalidError()
+                    image.load()
+        except AssetInvalidError:
+            raise
+        except (
+            UnidentifiedImageError,
+            OSError,
+            SyntaxError,
+            ValueError,
+            Image.DecompressionBombError,
+            Image.DecompressionBombWarning,
+        ):
+            raise AssetInvalidError() from None
+        return digest
+
+    def create_versioned_candidate(
+        self,
+        document: VersionedDesignDocument,
+        *,
+        catalog: Catalog,
+        assets: dict[str, bytes],
+        brand_registry: BrandRegistry | None = None,
+    ) -> VersionedDesignDocument:
+        """Persist an immutable V3 revision-1 candidate outside legacy approvals."""
+        if type(document) is not VersionedDesignDocument or type(catalog) is not Catalog:
+            raise InvalidCommandError("VERSIONED_CANDIDATE_INVALID")
+        try:
+            checked = VersionedDesignDocument.model_validate(document.model_dump(mode="python"))
+            if checked.revision != 1:
+                raise InvalidCommandError("VERSIONED_CANDIDATE_REVISION")
+            record = catalog.resolve(checked.source.binding)
+            template_record = catalog.export_record(checked.source.binding)
+            verify_initial_geometry(checked, checked.source, catalog)
+        except CatalogError:
+            raise InvalidCommandError("TEMPLATE_BINDING_INVALID") from None
+        except (ValidationError, TypeError, ValueError):
+            raise InvalidCommandError("VERSIONED_CANDIDATE_INVALID") from None
+
+        if checked.brand_policy is not None:
+            if type(brand_registry) is not BrandRegistry:
+                raise InvalidCommandError("BRAND_REGISTRY_REQUIRED")
+            try:
+                selected = brand_registry.resolve(checked.brand_policy.pin)
+                if selected != checked.brand_policy:
+                    raise InvalidCommandError("BRAND_BINDING_MISMATCH")
+                validate_brand_document(checked, kit=selected.kit, pin=selected.pin)
+            except BrandPolicyError as exc:
+                raise InvalidCommandError(exc.code) from None
+        elif brand_registry is not None and type(brand_registry) is not BrandRegistry:
+            raise InvalidCommandError("BRAND_REGISTRY_INVALID")
+
+        references = {reference.asset_id: reference for reference in checked.asset_refs}
+        image_ids = {node.asset_id for node in checked.nodes if isinstance(node, ImageNode)}
+        if type(assets) is not dict or set(assets) != set(references) or set(references) != image_ids:
+            raise AssetInvalidError()
+        digests = {
+            asset_id: self._validate_versioned_asset(assets[asset_id], reference)
+            for asset_id, reference in references.items()
+        }
+
+        payload = checked.model_dump(mode="python")
+        payload["document_id"] = f"doc_{uuid.uuid4().hex}"
+        try:
+            stored = VersionedDesignDocument.model_validate(payload)
+            verify_initial_geometry(stored, stored.source, catalog)
+            if stored.brand_policy is not None:
+                selected = brand_registry.resolve(stored.brand_policy.pin)
+                validate_brand_document(stored, kit=selected.kit, pin=selected.pin)
+        except (ValidationError, CatalogError, BrandPolicyError, TypeError, ValueError):
+            raise InvalidCommandError("VERSIONED_CANDIDATE_INVALID") from None
+
+        spec_digest, asset_manifest_digest = snapshot_digests(stored)
+        for asset_id in references:
+            self._publish_asset(sha256=digests[asset_id], raw=assets[asset_id])
+
+        policy = stored.brand_policy
+        created_at = _now()
+        try:
+            with self._write_transaction() as connection:
+                collision = connection.execute(
+                    """SELECT 1 FROM designs WHERE document_id=?
+                       UNION ALL
+                       SELECT 1 FROM design_versioned_candidates WHERE document_id=?
+                       LIMIT 1""",
+                    (stored.document_id, stored.document_id),
+                ).fetchone()
+                if collision is not None:
+                    raise StorageError("versioned document identity collision")
+                connection.execute(
+                    """INSERT INTO design_versioned_candidates
+                       (document_id, schema_version, revision, template_id,
+                        template_version, template_digest, template_record,
+                        brand_id, brand_version, brand_digest, spec_digest,
+                        asset_manifest_digest, document_json, created_at)
+                       VALUES (?, 3, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        stored.document_id,
+                        record.binding.template_id,
+                        record.binding.version,
+                        record.binding.digest,
+                        template_record,
+                        policy.pin.brand_id if policy else None,
+                        policy.pin.version if policy else None,
+                        policy.pin.digest if policy else None,
+                        spec_digest,
+                        asset_manifest_digest,
+                        stored.model_dump_json(),
+                        created_at,
+                    ),
+                )
+                for asset_id, reference in references.items():
+                    connection.execute(
+                        """INSERT INTO design_versioned_candidate_assets
+                           (document_id, asset_id, sha256, media_type, byte_size)
+                           VALUES (?, ?, ?, ?, ?)""",
+                        (
+                            stored.document_id,
+                            asset_id,
+                            digests[asset_id],
+                            reference.media_type,
+                            reference.byte_size,
+                        ),
+                    )
+        except sqlite3.Error:
+            raise StorageError() from None
+        return stored
+
     def list_designs(self, limit: int = 20, cursor: str | None = None) -> dict:
         """Read a bounded page of current summaries in stable creation order."""
         if type(limit) is not int or not 1 <= limit <= 50:
@@ -858,6 +1058,114 @@ class DesignRepository:
             raise StorageError() from None
 
     # ------------------------------------------------------------------- reads
+
+
+    def get_versioned_candidate(self, document_id: str) -> VersionedDesignDocument:
+        """Read and revalidate one immutable V3 candidate; no legacy fallback."""
+        if not _valid_document_id(document_id):
+            raise NotFoundError()
+        try:
+            with self._connect() as connection:
+                connection.execute("BEGIN")
+                row = connection.execute(
+                    "SELECT * FROM design_versioned_candidates WHERE document_id=?",
+                    (document_id,),
+                ).fetchone()
+                if row is None:
+                    raise NotFoundError()
+                try:
+                    document = VersionedDesignDocument.model_validate_json(row["document_json"])
+                    if (
+                        document.document_id != document_id
+                        or document.revision != row["revision"]
+                        or row["schema_version"] != 3
+                    ):
+                        raise StorageError("versioned candidate identity mismatch")
+                    binding = document.source.binding
+                    if (
+                        row["template_id"] != binding.template_id
+                        or row["template_version"] != binding.version
+                        or not hmac.compare_digest(row["template_digest"], binding.digest)
+                        or type(row["template_record"]) is not bytes
+                    ):
+                        raise StorageError("versioned template anchor mismatch")
+                    pinned_catalog = Catalog(((binding, row["template_record"]),))
+                    verify_initial_geometry(document, document.source, pinned_catalog)
+
+                    policy = document.brand_policy
+                    stored_brand = (row["brand_id"], row["brand_version"], row["brand_digest"])
+                    expected_brand = (
+                        (policy.pin.brand_id, policy.pin.version, policy.pin.digest)
+                        if policy is not None
+                        else (None, None, None)
+                    )
+                    if stored_brand != expected_brand:
+                        raise StorageError("versioned brand anchor mismatch")
+                    if policy is not None:
+                        validate_brand_document(document, kit=policy.kit, pin=policy.pin)
+
+                    spec_digest, asset_manifest_digest = snapshot_digests(document)
+                    if (
+                        not hmac.compare_digest(row["spec_digest"], spec_digest)
+                        or not hmac.compare_digest(
+                            row["asset_manifest_digest"], asset_manifest_digest
+                        )
+                    ):
+                        raise StorageError("versioned snapshot digest mismatch")
+
+                    asset_rows = connection.execute(
+                        """SELECT asset_id, sha256, media_type, byte_size
+                           FROM design_versioned_candidate_assets WHERE document_id=?""",
+                        (document_id,),
+                    ).fetchall()
+                    indexed = {
+                        item["asset_id"]: (item["sha256"], item["media_type"], item["byte_size"])
+                        for item in asset_rows
+                    }
+                    expected_assets = {
+                        item.asset_id: (item.sha256, item.media_type, item.byte_size)
+                        for item in document.asset_refs
+                    }
+                    if indexed != expected_assets:
+                        raise StorageError("versioned asset index mismatch")
+                    return document
+                except (ValidationError, CatalogError, BrandPolicyError, TypeError, ValueError):
+                    raise StorageError("invalid versioned candidate snapshot") from None
+        except sqlite3.Error:
+            raise StorageError() from None
+
+    def read_versioned_candidate_assets(
+        self, document: VersionedDesignDocument
+    ) -> dict[str, bytes]:
+        """Read candidate bytes only when snapshot and content-addressed index agree."""
+        if type(document) is not VersionedDesignDocument:
+            raise AssetInvalidError()
+        stored = self.get_versioned_candidate(document.document_id)
+        if stored != document:
+            raise StorageError("versioned candidate changed")
+        try:
+            with self._connect() as connection:
+                rows = connection.execute(
+                    """SELECT asset_id, sha256, media_type, byte_size
+                       FROM design_versioned_candidate_assets WHERE document_id=?""",
+                    (document.document_id,),
+                ).fetchall()
+        except sqlite3.Error:
+            raise StorageError() from None
+        result = {}
+        for row in rows:
+            raw = self._read_published_asset(sha256=row["sha256"], byte_size=row["byte_size"])
+            reference = next(
+                (item for item in document.asset_refs if item.asset_id == row["asset_id"]),
+                None,
+            )
+            if reference is None or reference.media_type != row["media_type"]:
+                raise AssetInvalidError()
+            self._validate_versioned_asset(raw, reference)
+            result[row["asset_id"]] = raw
+        if set(result) != {item.asset_id for item in document.asset_refs}:
+            raise AssetInvalidError()
+        return result
 
     def read_assets(self, document: DesignDocument) -> dict[str, bytes]:
         """Read only indexed assets and verify size, full hash and real format."""
