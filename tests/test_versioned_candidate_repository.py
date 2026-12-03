@@ -418,9 +418,7 @@ def test_title_edit_requires_current_exact_template_and_brand_authority(repo):
 
 def test_title_edit_rolls_back_if_head_publication_fails(repo):
     raw = png_bytes()
-    root = repo.create_versioned_candidate(
-        candidate(raw), catalog=CATALOG, assets={"product": raw}
-    )
+    root = repo.create_versioned_candidate(candidate(raw), catalog=CATALOG, assets={"product": raw})
     with sqlite3.connect(repo.db_path) as connection:
         connection.execute(
             """CREATE TRIGGER reject_title_head BEFORE INSERT
@@ -437,12 +435,8 @@ def test_title_edit_rolls_back_if_head_publication_fails(repo):
 
 def test_title_history_detects_tampered_revision(repo):
     raw = png_bytes()
-    root = repo.create_versioned_candidate(
-        candidate(raw), catalog=CATALOG, assets={"product": raw}
-    )
-    repo.set_versioned_title(
-        root.document_id, expected_revision=1, title="新版", catalog=CATALOG
-    )
+    root = repo.create_versioned_candidate(candidate(raw), catalog=CATALOG, assets={"product": raw})
+    repo.set_versioned_title(root.document_id, expected_revision=1, title="新版", catalog=CATALOG)
     with sqlite3.connect(repo.db_path) as connection:
         connection.execute(
             "UPDATE design_versioned_title_revisions SET title=? WHERE document_id=?",
@@ -454,9 +448,7 @@ def test_title_history_detects_tampered_revision(repo):
 
 def test_title_edit_rejects_corrupt_asset_before_committing(repo):
     raw = png_bytes()
-    root = repo.create_versioned_candidate(
-        candidate(raw), catalog=CATALOG, assets={"product": raw}
-    )
+    root = repo.create_versioned_candidate(candidate(raw), catalog=CATALOG, assets={"product": raw})
     repo._asset_path(root.asset_refs[0].sha256).write_bytes(b"corrupt")
     with pytest.raises(AssetInvalidError):
         repo.set_versioned_title(
