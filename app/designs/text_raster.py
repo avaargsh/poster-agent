@@ -45,7 +45,7 @@ class TextRasterPlan:
     raster_sha256: str
 
 
-def _layer(profile: FontProfile, item: SlotLayout, geom: GeometrySlot) -> TextLayer:
+def _layer(profile: FontProfile, item: SlotLayout, geom: GeometrySlot, color: str) -> TextLayer:
     # Validate each line on an expanded canvas, before cropping to the slot.
     # Reject bounds outside the guard as well as actual ink outside the slot.
     w, h = geom.width, geom.height
@@ -80,7 +80,6 @@ def _layer(profile: FontProfile, item: SlotLayout, geom: GeometrySlot) -> TextLa
     ink = alpha.getbbox()
     if ink is None:
         raise TextRasterError("empty text layer")
-    color = _COLORS[item.role]
     image = Image.new("RGBA", (w, h), color)
     image.putalpha(alpha)
     buf = BytesIO()
@@ -109,11 +108,24 @@ def render_text_layers(
     profile: FontProfile,
 ) -> TextRasterPlan:
     """Recompute the trusted plan; raster layers are not persisted or approved."""
+    return _render_text_layers(catalog, pin, inputs, product, profile, _COLORS)
+
+
+def _render_text_layers(
+    catalog: Catalog,
+    pin: TemplateBinding,
+    inputs: TemplateInputs,
+    product: bytes,
+    profile: FontProfile,
+    colors: dict[str, str],
+) -> TextRasterPlan:
     try:
         plan = plan_template_layout(catalog, pin, inputs, product, profile)
         record = catalog.resolve(pin)
         slots = {slot.slot_id: slot for slot in record.slots}
-        layers = tuple(_layer(profile, item, slots[item.slot_id]) for item in plan.text)
+        layers = tuple(
+            _layer(profile, item, slots[item.slot_id], colors[item.role]) for item in plan.text
+        )
     except (PlanError, FontProfileError, OSError) as exc:
         raise TextRasterError("text raster cannot be produced") from exc
     payload = {
