@@ -7,6 +7,8 @@ validated before any renderer sees them.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from decimal import Decimal
 from typing import Annotated, Literal, Union
 
@@ -20,6 +22,7 @@ from pydantic import (
 )
 
 SCHEMA_VERSION = 1
+BRANDED_SCHEMA_VERSION = 2
 TEMPLATE_ID = "square-promo-v1"
 RENDERER_VERSION = "design-svg@1"
 
@@ -52,6 +55,9 @@ NodeId = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_-]{0,63}$")]
 HexColor = Annotated[str, StringConstraints(pattern=r"^#[0-9a-fA-F]{6}$")]
 Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 DocumentId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")]
+
+BrandId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")]
+BrandVersion = Annotated[int, Field(ge=1, le=2**31 - 1, strict=True)]
 
 Coordinate = Annotated[float, Field(ge=-8192, le=8192, allow_inf_nan=False)]
 Dimension = Annotated[float, Field(gt=0, le=NODE_MAX_SIZE, allow_inf_nan=False)]
@@ -145,6 +151,82 @@ class FontRef(BaseModel):
     source: Literal["system"] = "system"
 
 
+class _FrozenModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+
+class BrandPalette(_FrozenModel):
+    background: HexColor
+    foreground: HexColor
+    accent: HexColor
+
+    @field_validator("background", "foreground", "accent")
+    @classmethod
+    def canonical_color(cls, color: str) -> str:
+        return color.lower()
+
+
+class BrandLogo(_FrozenModel):
+    """A required, content-addressed logo binding, not an uploaded file."""
+
+    asset_id: AssetId
+    sha256: Sha256
+    media_type: Literal["image/png", "image/jpeg", "image/webp"]
+    byte_size: Annotated[int, Field(ge=1, le=MAX_ASSET_BYTES, strict=True)]
+
+
+class BrandKitBinding(_FrozenModel):
+    brand_id: BrandId
+    version: BrandVersion
+    digest: Sha256
+
+
+class BrandKit(_FrozenModel):
+    brand_id: BrandId
+    version: BrandVersion
+    palette: BrandPalette
+    font_family: Literal["Noto Sans CJK SC"]
+    font_weights: Annotated[tuple[Literal[400, 700], ...], Field(min_length=1, max_length=2)]
+    logo: BrandLogo | None
+
+    @field_validator("font_weights", mode="before")
+    @classmethod
+    def canonical_weights(cls, value: object) -> tuple[int, ...]:
+        if not isinstance(value, (list, tuple)) or any(type(weight) is not int for weight in value):
+            raise ValueError("font_weights must contain integers")
+        if len(value) != len(set(value)):
+            raise ValueError("duplicate font weights")
+        return tuple(sorted(value))
+
+    @property
+    def binding(self) -> BrandKitBinding:
+        payload = {
+            "domain": "poster-agent/brand-kit/v1",
+            "kit": self.model_dump(mode="json"),
+        }
+        canonical = json.dumps(
+            payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+        ).encode("utf-8")
+        return BrandKitBinding(
+            brand_id=self.brand_id,
+            version=self.version,
+            digest=hashlib.sha256(canonical).hexdigest(),
+        )
+
+
+class BrandPolicy(_FrozenModel):
+    """Server-selected exact brand configuration recorded inside a V2 snapshot."""
+
+    kit: BrandKit
+    pin: BrandKitBinding
+
+    @model_validator(mode="after")
+    def exact_pin(self) -> BrandPolicy:
+        if self.kit.binding != self.pin:
+            raise ValueError("BRAND_PIN_MISMATCH")
+        return self
+
+
 class DocumentSource(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -221,7 +303,7 @@ class DesignDocument(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: Literal[1] = SCHEMA_VERSION
+    schema_version: Literal[1, 2] = SCHEMA_VERSION
     document_id: DocumentId
     revision: Annotated[int, Field(ge=1, strict=True)] = 1
     page: Page
@@ -230,9 +312,16 @@ class DesignDocument(BaseModel):
     font_refs: Annotated[list[FontRef], Field(min_length=1, max_length=8)]
     facts: BusinessFacts
     source: DocumentSource
+    # Omitting None preserves the exact V1 serialized form AND approval digests.
+    brand_policy: BrandPolicy | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def validate_document_invariants(self) -> DesignDocument:
+        if (self.schema_version == BRANDED_SCHEMA_VERSION) != (self.brand_policy is not None):
+            raise ValueError(
+                "brand policy requires schema v2, and schema v2 requires a brand policy"
+            )
+
         node_ids = [node.node_id for node in self.nodes]
         if len(node_ids) != len(set(node_ids)):
             raise ValueError("node_id values must be unique")
