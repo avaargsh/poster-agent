@@ -15,6 +15,7 @@ from .text_raster import render_text_layers
 
 _BACKGROUND = (11, 31, 58, 255)
 _MAX_PNG_BYTES = 24 * 1024 * 1024
+_MAX_PAGE_PIXELS = 8_000_000
 
 
 class CompositeError(ValueError):
@@ -38,6 +39,9 @@ def _product_thumbnail(verified: bytes, slot: GeometrySlot) -> Image.Image:
     # checks the source digest, file type, pixel dimensions and frame count.
     with Image.open(BytesIO(verified), formats=["PNG", "JPEG", "WEBP"]) as source:
         source.load()
+        orientation = source.getexif().get(274, 1)
+        if type(orientation) is not int or not 1 <= orientation <= 8:
+            raise CompositeError("invalid product orientation")
         ImageOps.exif_transpose(source, in_place=True)
         width, height = source.size
         if width * slot.height >= height * slot.width:
@@ -52,15 +56,21 @@ def compose_template_png(
     catalog: Catalog, pin: TemplateBinding, facts: TemplateInputs, raw: bytes, profile: FontProfile
 ) -> PosterComposite:
     """Return a transient composite, not a saved document or approved export."""
+    if type(catalog) is not Catalog:
+        raise CompositeError("trusted catalog required")
     try:
-        raster = render_text_layers(catalog, pin, facts, raw, profile)
         record = catalog.resolve(pin)
+        if record.width * record.height > _MAX_PAGE_PIXELS:
+            raise CompositeError("canvas exceeds pixel limit")
+        raster = render_text_layers(catalog, pin, facts, raw, profile)
         slot = next(item for item in record.slots if item.role == "product")
         stream = BytesIO()
         with (
             Image.new("RGBA", (record.width, record.height), _BACKGROUND) as canvas,
             _product_thumbnail(raw, slot) as thumbnail,
         ):
+            if thumbnail.getchannel("A").getbbox() is None:
+                raise CompositeError("product has no visible pixels")
             width, height = thumbnail.size
             x = slot.x + (slot.width - width) // 2
             y = slot.y + (slot.height - height) // 2
@@ -70,6 +80,8 @@ def compose_template_png(
                     canvas.alpha_composite(image, (layer.x, layer.y))
             # A fresh canvas contains no uploaded photo metadata.
             canvas.save(stream, "PNG", optimize=False)
+    except CompositeError:
+        raise
     except (OSError, SyntaxError, ValueError) as exc:
         raise CompositeError("poster candidate could not be composed") from exc
 
