@@ -2522,6 +2522,7 @@ jobs:
     timeout-minutes: 25
     env:
       CANDIDATE_IMAGE: poster-ocr-wheelhouse:validation
+      BASELINE_IMAGE: poster-ocr-original:validation
       PYTHON_DOWNLOAD_IMAGE: docker.io/library/python:3.12.16-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
     steps:
       - uses: actions/checkout@v4
@@ -2623,7 +2624,7 @@ jobs:
           print("OCR_WHEELHOUSE_RECEIPT=" + json.dumps(rows, sort_keys=True))
           print("Five previously observed SHA256 values matched; not independent vendor attestation.")
           PY
-      - name: Build isolated OCR candidate through offline hash-checked install
+      - name: Build unchanged frozen OCR baseline and isolated hash-locked candidate
         shell: bash
         run: |
           set -euo pipefail
@@ -2649,120 +2650,196 @@ jobs:
           candidate = candidate.replace(import_check, 'RUN --network=none DISABLE_MODEL_SOURCE_CHECK=True python -c "import cairosvg, paddle, paddleocr;')
           Path(sys.argv[1]).write_text(candidate)
           PY
+          docker build --platform linux/amd64 --target ocr --progress plain -t "$BASELINE_IMAGE" .
           docker build --platform linux/amd64 --target ocr --progress plain \
             --build-context "wheelhouse=$RUNNER_TEMP/ocr-wheelhouse" \
             -f "$RUNNER_TEMP/ocr-candidate.Dockerfile" -t "$CANDIDATE_IMAGE" .
-      - name: Validate final installed metadata, native provider and offline startup imports
+      - name: Compare original and candidate with the same offline import and vendor ownership probe
         shell: bash
         run: |
           set -euo pipefail
-          docker run --rm --network none --entrypoint uv "$CANDIDATE_IMAGE" \
-            --offline --no-cache pip check --python /app/.venv/bin/python
-          docker run --rm --network none --entrypoint uv "$CANDIDATE_IMAGE" \
-            --offline --no-cache sync --locked --no-dev --extra ocr --extra raster --inexact --check
-          docker run --rm -i --network none --cap-drop ALL --security-opt no-new-privileges \
-            -e DISABLE_MODEL_SOURCE_CHECK=True \
-            --entrypoint /app/.venv/bin/python "$CANDIDATE_IMAGE" - <<'PY'
+          work="$RUNNER_TEMP/ocr-differential"
+          mkdir -p "$work"
+          cat > "$work/probe.py" <<'PY'
+          """Validation-only probe. No model initialization or inference."""
+          import base64
+          import hashlib
+          import importlib
           import importlib.metadata as md
           import json
           import os
           import re
           import subprocess
-          import tomllib
-          from pathlib import Path
-
-          extra = {"paddlepaddle": "3.2.0", "networkx": "3.6.1", "opt-einsum": "3.3.0",
-                   "safetensors": "0.7.0", "protobuf": "6.33.6"}
-          locked = {r["name"]: r["version"] for r in tomllib.loads(Path("/app/uv.lock").read_text())["package"]}
           import sys
           import sysconfig
+          import tomllib
           from importlib.machinery import PathFinder
+          from pathlib import Path
 
-          site = Path(sysconfig.get_path("purelib")).resolve(strict=True)
-          def relative_location(path):
+          SITE = Path(sysconfig.get_path("purelib")).resolve(strict=True)
+          VENDOR = SITE / "setuptools/_vendor"
+          EXTRA = {"paddlepaddle": "3.2.0", "networkx": "3.6.1", "opt-einsum": "3.3.0",
+                   "safetensors": "0.7.0", "protobuf": "6.33.6"}
+
+          def location(path):
+              if path is None:
+                  return None
+              p = Path(path).resolve()
               try:
-                  return Path(path).resolve().relative_to(site).as_posix()
+                  return p.relative_to(SITE).as_posix()
               except ValueError:
-                  return "OUTSIDE_VENV_SITE"
+                  return "absolute:" + str(p)
 
-          def physical_distributions(distributions=None):
-              physical = {}
+          def distributions(items=None):
+              result = {}
               repeated = 0
-              if distributions is None:
-                  distributions = md.distributions()
-              for d in distributions:
-                  name = re.sub(r"[-_.]+", "-", d.metadata["Name"].lower())
+              for d in md.distributions() if items is None else items:
                   assert isinstance(d, md.PathDistribution)
-                  record = (d.version, Path(d._path).resolve(strict=True))
-                  group = physical.setdefault(name, set())
-                  if record in group:
+                  physical = Path(d._path).resolve(strict=True)
+                  name = re.sub(r"[-_.]+", "-", d.metadata["Name"].lower())
+                  key = (name, d.version, physical)
+                  if key in result:
                       repeated += 1
-                  group.add(record)
-              return physical, repeated
+                  result[key] = d
+              return result, repeated
 
-          # Scope installed project packages to the actual venv site directory.
-          top, top_repeated = physical_distributions(md.distributions(path=[str(site)]))
-          assert all(len(g) == 1 for g in top.values())
-          installed = {n: next(iter(g))[0] for n, g in top.items()}
-          before, repeated_before = physical_distributions()
-          assert before == top and repeated_before == 0
-          paddle_dist = md.distribution("paddlepaddle")
-          paddle_owned = {Path(paddle_dist.locate_file(f)).resolve() for f in (paddle_dist.files or [])}
-          def snapshot(stage):
-              physical, repeated = physical_distributions()
-              conflicts = {name: [{"version": v, "location": relative_location(path),
-                                    "metadata_owned_by_paddle": (path / "METADATA") in paddle_owned}
-                                   for v, path in sorted(group)]
-                           for name, group in physical.items() if len(group) != 1}
-              spec = PathFinder.find_spec("packaging", sys.path)
-              module = sys.modules.get("packaging")
-              result = {"stage": stage, "physical_names": len(physical),
-                        "repeated_discoveries": repeated, "conflicts": conflicts,
-                        "pathfinder_packaging": relative_location(spec.origin) if spec and spec.origin else None,
-                        "loaded_packaging": relative_location(module.__file__) if module and getattr(module, "__file__", None) else None}
-              print("OCR_IMPORT_BOUNDARY=" + json.dumps(result, sort_keys=True), flush=True)
-              return physical, result
-          _, initial = snapshot("before")
-          assert len(installed) == 102
-          assert {n: v for n, v in installed.items() if n not in locked} == extra
-          assert len(set(installed) & set(locked)) == 97
-          assert all(v == locked[n] for n, v in installed.items() if n in locked)
-          import cv2
-          snapshot("cv2")
-          import paddle
-          snapshot("paddle")
-          import paddleocr
-          snapshot("paddleocr")
-          import cairosvg
-          after, final = snapshot("cairosvg")
-          top_after, _ = physical_distributions(md.distributions(path=[str(site)]))
-          assert top_after == top, "top-level venv installation changed"
-          cv_names = {"opencv-python", "opencv-python-headless", "opencv-contrib-python", "opencv-contrib-python-headless"}
-          assert set(installed) & cv_names == {"opencv-contrib-python"}
-          assert installed["opencv-contrib-python"] == "4.10.0.84" and cv2.__version__ == "4.10.0"
-          provider = md.distribution("opencv-contrib-python")
-          assert Path(cv2.__file__).resolve() == Path(provider.locate_file("cv2/__init__.py")).resolve()
-          binaries = [Path(provider.locate_file(f)) for f in provider.files
-                      if str(f).startswith("cv2/") and f.name.startswith("cv2.") and f.name.endswith(".so")]
-          assert len(binaries) == 1
-          ldd = subprocess.run(["ldd", str(binaries[0])], check=True, capture_output=True, text=True, timeout=15)
-          assert "not found" not in ldd.stdout
-          assert paddle.__version__ == "3.2.0" and paddleocr.__version__ == "3.3.0"
-          assert cairosvg.__version__ == "2.9.1" and os.getuid() == 10001
-          boundary_ok = before == after
-          print("OCR_WHEELHOUSE_RUNTIME=" + json.dumps({
-              "status": "PASS" if boundary_ok else "HOLD_IMPORT_METADATA_CHANGE", "locked_versions": 97, "exact_extra_versions": extra,
-              "installed": len(installed), "physical_import_boundary_unchanged": boundary_ok,
-              "cv2_provider": "opencv-contrib-python",
-              "missing_elf_dependencies": 0, "model_inference": "NOT_RUN",
-              "publication_authorized": False}, sort_keys=True), flush=True)
-          assert boundary_ok, "physical distribution discovery changed upon imports; review required"
+          def verified_vendor(key, record):
+              name, version, path = key
+              metadata = path / "METADATA"
+              assert path.parent == VENDOR and metadata.is_file(), f"non-vendor additional metadata: {name}"
+              entry = record.get(metadata)
+              assert entry is not None and entry.hash is not None and entry.hash.mode == "sha256", f"missing setuptools RECORD entry: {name}"
+              data = metadata.read_bytes()
+              sha = hashlib.sha256(data)
+              actual = base64.urlsafe_b64encode(sha.digest()).decode().rstrip("=")
+              assert actual == entry.hash.value, f"vendor metadata digest mismatch: {name}"
+              return {"name": name, "version": version, "location": location(path),
+                      "owner": "setuptools", "record_sha256_verified": True, "metadata_sha256": sha.hexdigest()}
+
+          def spec_origin(name):
+              spec = PathFinder.find_spec(name, sys.path)
+              if spec is None:
+                  return None
+              return {"origin": location(spec.origin) if spec.origin else None,
+                      "search": [location(p) for p in spec.submodule_search_locations or []]}
+
+          def loaded_origin(name):
+              module = sys.modules.get(name)
+              if module is None:
+                  return None
+              return {"file": location(getattr(module, "__file__", None)),
+                      "path": [location(p) for p in getattr(module, "__path__", [])]}
+
+          def inventory(keys):
+              return [{"name": n, "version": v, "location": location(p)} for n,v,p in sorted(keys)]
+
+          def main():
+              top, top_repeat = distributions(md.distributions(path=[str(SITE)]))
+              before, repeated = distributions()
+              assert top_repeat == repeated == 0 and set(top) == set(before)
+              installed = {n:v for n,v,p in top}
+              assert len(installed) == len(top) == 102
+              lock = {r["name"]:r["version"] for r in tomllib.loads(Path("/app/uv.lock").read_text())["package"]}
+              assert {n:v for n,v in installed.items() if n not in lock} == EXTRA
+              assert len(set(installed) & set(lock)) == 97
+              assert all(lock[n] == v for n,v in installed.items() if n in lock)
+              sd = md.distribution("setuptools")
+              record = {Path(sd.locate_file(f)).resolve():f for f in sd.files or []}
+              modules = sorted(n for n in md.packages_distributions() if n.isidentifier())
+              assert {"cv2","paddle","paddleocr","cairosvg","packaging"} <= set(modules)
+              initial_resolution = {n:spec_origin(n) for n in modules}
+              stages = []
+              for stage in ("before","cv2","paddle","paddleocr","cairosvg"):
+                  if stage != "before":
+                      importlib.import_module(stage)
+                  discovered, repeated = distributions()
+                  top_after, top_repeat = distributions(md.distributions(path=[str(SITE)]))
+                  assert not repeated and not top_repeat and set(top_after) == set(top), f"top-level metadata drift: {stage}"
+                  assert set(top) <= set(discovered), f"lost installed metadata: {stage}"
+                  additions = [verified_vendor(k, record) for k in sorted(set(discovered)-set(top))]
+                  resolution = {n:spec_origin(n) for n in modules}
+                  changes = {n:{"before":initial_resolution[n],"now":resolution[n]} for n in modules if initial_resolution[n]!=resolution[n]}
+                  # Never silently accept shadowing of a previously discoverable top-level import.
+                  assert not changes, f"top-level PathFinder resolution changed: {stage}: {sorted(changes)}"
+                  stages.append({"stage":stage,"physical_metadata_count":len(discovered),
+                      "distinct_distribution_names":len({k[0] for k in discovered}),
+                      "owned_vendor_additions":additions,"pathfinder_changes":changes,
+                      "loaded_packaging":loaded_origin("packaging"),"pathfinder_packaging":resolution["packaging"],
+                      "sys_path":[location(p) for p in sys.path]})
+              import cv2, paddle, paddleocr, cairosvg
+              cv_names = {"opencv-python", "opencv-python-headless", "opencv-contrib-python", "opencv-contrib-python-headless"}
+              assert set(installed)&cv_names == {"opencv-contrib-python"}
+              assert installed["opencv-contrib-python"]=="4.10.0.84" and cv2.__version__=="4.10.0"
+              provider=md.distribution("opencv-contrib-python")
+              assert Path(cv2.__file__).resolve() == Path(provider.locate_file("cv2/__init__.py")).resolve()
+              bins=[Path(provider.locate_file(f)) for f in provider.files if str(f).startswith("cv2/") and f.name.startswith("cv2.") and f.name.endswith(".so")]
+              assert len(bins)==1
+              ldd=subprocess.run(["ldd",str(bins[0])],check=True,capture_output=True,text=True,timeout=15)
+              assert "not found" not in ldd.stdout and "not found" not in ldd.stderr
+              assert paddle.__version__=="3.2.0" and paddleocr.__version__=="3.3.0"
+              assert cairosvg.__version__=="2.9.1" and os.getuid()==10001
+              result={"top_level":inventory(top),"setuptools_version":sd.version,
+                      "top_level_module_count":len(modules),"initial_resolution":initial_resolution,
+                      "stages":stages,"cv2_provider":"opencv-contrib-python","missing_elf_dependencies":0,
+                      "uid":os.getuid(),"model_inference":"NOT_RUN"}
+              print("OCR_DIFFERENTIAL_RECEIPT="+json.dumps(result, sort_keys=True),flush=True)
+
+          if __name__ == "__main__":
+              main()
           PY
+          cat > "$work/compare.py" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          def compare(baseline, candidate):
+              # Equal installed names are not enough. Compare the physical metadata and all measured import stages.
+              if baseline != candidate:
+                  differences = sorted(k for k in set(baseline)|set(candidate) if baseline.get(k)!=candidate.get(k))
+                  raise ValueError("baseline/candidate evidence differs: "+", ".join(differences))
+              if len(baseline["top_level"]) != 102:
+                  raise ValueError("unexpected installed count")
+              stages=baseline["stages"]
+              if [s["stage"] for s in stages] != ["before","cv2","paddle","paddleocr","cairosvg"]:
+                  raise ValueError("missing stages")
+              if any(s["pathfinder_changes"] for s in stages):
+                  raise ValueError("top-level import resolution changed")
+              for s in stages:
+                  if any(a.get("owner")!="setuptools" or not a.get("record_sha256_verified") for a in s["owned_vendor_additions"]):
+                      raise ValueError("unowned or unverified additional metadata")
+                  if s["physical_metadata_count"] != 102+len(s["owned_vendor_additions"]):
+                      raise ValueError("unaccounted physical metadata")
+              if not stages[2]["owned_vendor_additions"]:
+                  raise ValueError("prior observed vendor exposure not reproduced")
+              return {"status":"PASS_BASELINE_EQUIVALENT","publication_authorized":False,
+                      "model_inference":"NOT_RUN","top_level_distributions":102,
+                      "top_level_module_count":baseline["top_level_module_count"],
+                      "setuptools_version":baseline["setuptools_version"],
+                      "stages":[{k:s[k] for k in ("stage","physical_metadata_count","distinct_distribution_names","owned_vendor_additions","loaded_packaging","pathfinder_packaging")} for s in stages]}
+
+          def load(path):
+              rows=[json.loads(line.split("OCR_DIFFERENTIAL_RECEIPT=",1)[1]) for line in Path(path).read_text().splitlines() if line.startswith("OCR_DIFFERENTIAL_RECEIPT=")]
+              if len(rows)!=1:
+                  raise ValueError("missing or multiple probe receipts")
+              return rows[0]
+
+          if __name__=="__main__":
+              print("OCR_DIFFERENTIAL_RESULT="+json.dumps(compare(load(sys.argv[1]),load(sys.argv[2])),sort_keys=True))
+          PY
+          for image in "$BASELINE_IMAGE" "$CANDIDATE_IMAGE"; do
+            docker run --rm --network none --entrypoint uv "$image" --offline --no-cache pip check --python /app/.venv/bin/python
+            docker run --rm --network none --entrypoint uv "$image" --offline --no-cache sync --locked --no-dev --extra ocr --extra raster --inexact --check
+            role=baseline
+            if [ "$image" = "$CANDIDATE_IMAGE" ]; then role=candidate; fi
+            docker run --rm -i --network none --cap-drop ALL --security-opt no-new-privileges \
+              -e DISABLE_MODEL_SOURCE_CHECK=True --entrypoint /app/.venv/bin/python "$image" - < "$work/probe.py" | tee "$work/$role.log"
+          done
+          python3 "$work/compare.py" "$work/baseline.log" "$work/candidate.log"
           git diff --exit-code HEAD --
           test "$(git rev-parse HEAD^{tree})" = d841b6d152d7d00cdf07f3bf800fa8a24b70be51
       - name: Remove isolated validation files and image
         if: always()
         shell: bash
         run: |
-          docker image rm "$CANDIDATE_IMAGE" || true
-          sudo rm -rf "$RUNNER_TEMP/ocr-wheelhouse" "$RUNNER_TEMP/ocr-candidate.Dockerfile"
+          docker image rm "$CANDIDATE_IMAGE" "$BASELINE_IMAGE" || true
+          sudo rm -rf "$RUNNER_TEMP/ocr-wheelhouse" "$RUNNER_TEMP/ocr-candidate.Dockerfile" "$RUNNER_TEMP/ocr-differential"
