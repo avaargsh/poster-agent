@@ -106,6 +106,34 @@ jobs:
           assert set(installed) & providers == {"opencv-contrib-python"}
           print("PASS: exact OCR supplements, single OpenCV provider, no wheelhouse in runtime")
           PY
+      - name: Verify OpenCV module ownership and native library links (no inference)
+        if: ${{ matrix.target == 'ocr' }}
+        run: |
+          docker compose exec -T poster python - <<'PYCODE'
+          import importlib.metadata as metadata
+          import subprocess
+          from pathlib import Path
+
+          import cv2
+
+          provider = metadata.distribution("opencv-contrib-python")
+          records = {str(entry): entry for entry in provider.files or []}
+          assert "cv2/__init__.py" in records, "OpenCV module absent from provider RECORD"
+          module = Path(cv2.__file__).resolve(strict=True)
+          assert module == Path(provider.locate_file(records["cv2/__init__.py"])).resolve(strict=True), "Unexpected OpenCV module location"
+          assert cv2.__version__ == ".".join(provider.version.split(".")[:3]), "OpenCV module version differs from its distribution"
+          binaries = [
+              entry for entry in records.values()
+              if entry.parent.as_posix() == "cv2" and entry.name.startswith("cv2.") and entry.name.endswith(".so")
+          ]
+          assert len(binaries) == 1, "Expected exactly one OpenCV native extension in provider RECORD"
+          binary = Path(provider.locate_file(binaries[0])).resolve(strict=True)
+          assert binary.parent == module.parent, "Native extension is outside the imported OpenCV package"
+          linked = subprocess.run(["ldd", str(binary)], check=True, capture_output=True, text=True, timeout=15)
+          assert linked.stdout.strip() and "=>" in linked.stdout, "No dynamic library resolution reported"
+          assert "not found" not in linked.stdout + linked.stderr, "Unresolved OpenCV native libraries"
+          print(f"PASS: {provider.metadata['Name']} {provider.version}, cv2 {cv2.__version__}, native libraries resolved")
+          PYCODE
       - name: Check non-root process and persistent volume permissions
         run: |
           docker compose exec -T poster python -c "import os,pathlib; assert os.getuid() == 10001; pathlib.Path('/app/data/.container-smoke').write_text('ok'); pathlib.Path('/home/poster/.paddlex/.container-smoke').write_text('ok')"

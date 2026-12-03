@@ -199,7 +199,7 @@ docker compose exec -T poster python -m scripts.ocr_probe --infer --image data/e
 
 ### 容器验证 CI
 
-新增 [Container smoke](../.github/workflows/container-smoke.yml)，仅显式 Ready for review、添加 `ci:container` 标签或手动运行触发。针对 default/ocr 两种 CPU 镜像分别验证构建、Compose 启动、HTTP 健康、工作台入口、非 root UID 和两个命名卷在容器重建后仍可读写。同时离线检查镜像内选定的锁定依赖仍一致（OCR 镜像核对独立哈希锁的额外包版本及顶层安装清单），并检查安装后的依赖兼容性；默认验证 OCR 包版本及 NOT_RUN 诊断，不运行真实模型。手动 workflow_dispatch 可选 real_ocr，使用合成图片执行真实 OCR 与证据检查。测试使用独立 GitHub-hosted runner 和临时项目卷，清理命令只用于该 CI 环境，用户部署仍不得随意删除数据卷。
+新增 [Container smoke](../.github/workflows/container-smoke.yml)，仅显式 Ready for review、添加 `ci:container` 标签或手动运行触发。针对 default/ocr 两种 CPU 镜像分别验证构建、Compose 启动、HTTP 健康、工作台入口、非 root UID 和两个命名卷在容器重建后仍可读写。同时离线检查镜像内选定的锁定依赖仍一致（OCR 镜像核对独立哈希锁的额外包版本及顶层安装清单），并检查安装后的依赖兼容性；OCR 镜像额外验证实际导入的 OpenCV 模块归属、版本、原生扩展和 ELF 动态库解析。默认验证 OCR 包版本及 NOT_RUN 诊断，不运行真实模型。手动 workflow_dispatch 可选 real_ocr，使用合成图片执行真实 OCR 与证据检查。测试使用独立 GitHub-hosted runner 和临时项目卷，清理命令只用于该 CI 环境，用户部署仍不得随意删除数据卷。
 
 
 
