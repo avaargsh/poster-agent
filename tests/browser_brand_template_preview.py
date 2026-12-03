@@ -57,12 +57,19 @@ def run(directory: Path):
             page = browser.new_page(viewport={"width": 1440, "height": 1000})
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
-            page.goto(origin + "/canvas?document=" + doc)
+            page.goto(origin + "/canvas?document=" + doc, wait_until="networkidle")
+            expect(page.locator(".canvas-save-status")).to_have_text("已保存 · 版本 1")
             panel = page.locator(".canvas-template-preview")
-            panel.locator("summary").click()
-            picker = panel.get_by_label("选择模板", exact=True)
-            brand_picker = panel.get_by_label("选择品牌（可选）", exact=True)
+            with page.expect_response(origin + catalog_url + "/brand-preview") as seen:
+                panel.locator("summary").click()
+            assert seen.value.status == 200
+            assert seen.value.json() == brand_catalog
+            pickers = panel.get_by_role("combobox")
+            expect(pickers).to_have_count(2)
+            picker = pickers.first
+            brand_picker = pickers.last
             expect(brand_picker.locator("option")).to_have_count(2)
+            expect(brand_picker).to_contain_text("synthetic-summer v1")
             brand_picker.select_option(label="synthetic-summer v1")
             title = panel.get_by_label("预览主标题", exact=True)
             title.fill("合成商品新品")
