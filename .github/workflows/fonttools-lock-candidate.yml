@@ -1,0 +1,128 @@
+# Disposable validation harness. Never merge this PR or publish its artifacts.
+name: FontTools lock candidate
+on:
+  pull_request:
+    types: [labeled]
+    paths:
+      - ".github/workflows/fonttools-lock-candidate.yml"
+permissions:
+  contents: read
+jobs:
+  lock-candidate:
+    if: >-
+      ${{ github.event.label.name == 'ci:run' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.head.ref == 'validation/fonttools-lock-candidate' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Checkout exact validation source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify candidate provenance
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object pyproject.toml)" = ca3410f264b289ba1cfe43cb295dbdd44b73f29a
+          test "$(git hash-object uv.lock)" = 667f26fd37dff0d3b77edac4842083d06f30c6ad
+          printf 'source=%s\n' "$EXPECTED_HEAD"
+      - name: Setup repository-pinned uv
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Verify baseline and resolve one dependency
+        run: |
+          set -eu
+          uv --version
+          uv python install 3.12
+          uv lock --check --python 3.12
+          mkdir -p /tmp/fonttools-candidate
+          cp uv.lock /tmp/fonttools-candidate/baseline.lock
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("pyproject.toml")
+          text = p.read_text()
+          old = '  "defusedxml==0.7.1",\n'
+          assert text.count(old) == 1 and "fonttools" not in text.lower()
+          p.write_text(text.replace(old, old + '  "fonttools==4.69.1",\n'))
+          PY
+          uv lock --python 3.12
+          uv lock --check --python 3.12
+      - name: Reject unrelated package lock drift
+        run: |
+          set -eu
+          python3 - <<'PY'
+          import json, tomllib
+          from pathlib import Path
+          out = Path("/tmp/fonttools-candidate")
+          before = tomllib.loads((out / "baseline.lock").read_text())
+          after = tomllib.loads(Path("uv.lock").read_text())
+          def group(lock):
+              result = {}
+              for package in lock["package"]:
+                  result.setdefault(package["name"], []).append(package)
+              return result
+          a, b = group(before), group(after)
+          added, removed = sorted(b.keys() - a.keys()), sorted(a.keys() - b.keys())
+          changed = sorted(k for k in a.keys() & b.keys() if a[k] != b[k])
+          report = dict(added=added, removed=removed, changed=changed)
+          print(json.dumps(report, sort_keys=True))
+          (out / "lock-delta.json").write_text(json.dumps(report, sort_keys=True) + "\n")
+          assert added == ["fonttools"] and not removed
+          assert changed == ["poster-agent"]
+          assert len(b["fonttools"]) == 1 and b["fonttools"][0]["version"] == "4.69.1"
+          assert b["fonttools"][0]["source"]["registry"] == "https://pypi.org/simple"
+          assert b["fonttools"][0]["wheels"] and all(
+              wheel["hash"].startswith("sha256:") for wheel in b["fonttools"][0]["wheels"]
+          )
+          assert {k:v for k,v in before.items() if k != "package"} == {
+              k:v for k,v in after.items() if k != "package"
+          }
+          PY
+      - name: Install locked CPU environment and verify font parser
+        run: |
+          set -eu
+          uv sync --locked --python 3.12 --extra mcp
+          uv run --no-sync python - <<'PY'
+          import importlib.metadata
+          import io
+          import sys
+          from fontTools.fontBuilder import FontBuilder
+          from fontTools.pens.ttGlyphPen import TTGlyphPen
+          from fontTools.ttLib import TTFont
+          assert sys.version_info[:2] == (3, 12)
+          assert importlib.metadata.version("fonttools") == "4.69.1"
+          fb = FontBuilder(1000, isTTF=True)
+          order = [".notdef", "A", "uni65B0"]
+          fb.setupGlyphOrder(order)
+          fb.setupCharacterMap({65: "A", 0x65B0: "uni65B0"})
+          fb.setupGlyf({name: TTGlyphPen(None).glyph() for name in order})
+          fb.setupHorizontalMetrics({name: (500, 0) for name in order})
+          fb.setupHorizontalHeader(ascent=800, descent=-200)
+          fb.setupNameTable({"familyName": "Synthetic", "styleName": "Regular"})
+          fb.setupOS2()
+          fb.setupPost()
+          buf = io.BytesIO()
+          fb.save(buf)
+          buf.seek(0)
+          with TTFont(buf) as font:
+              cmap = font.getBestCmap()
+              assert cmap[65] == "A" and cmap[0x65B0] == "uni65B0" and 0x4E00 not in cmap
+          print("SYNTHETIC_CMAP_PASS", sys.version.split()[0], importlib.metadata.version("fonttools"))
+          PY
+          uv lock --check --python 3.12
+          cp pyproject.toml uv.lock /tmp/fonttools-candidate/
+          rm /tmp/fonttools-candidate/baseline.lock
+          (cd /tmp/fonttools-candidate && sha256sum pyproject.toml uv.lock lock-delta.json > SHA256SUMS)
+      - name: Retain candidate lock evidence only
+        uses: actions/upload-artifact@v4
+        with:
+          name: fonttools-lock-candidate
+          path: /tmp/fonttools-candidate/
+          retention-days: 3
+          if-no-files-found: error
