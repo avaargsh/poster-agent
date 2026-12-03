@@ -241,7 +241,9 @@ class DocumentSource(BaseModel):
 class PinnedTemplateSource(DocumentSource):
     """Exact versioned source component; legacy source serialization is unchanged."""
 
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True, revalidate_instances="always")
+    model_config = ConfigDict(
+        extra="forbid", strict=True, frozen=True, revalidate_instances="always"
+    )
 
     template_version: Annotated[int, Field(ge=1, le=2**31 - 1)]
     template_digest: Sha256
