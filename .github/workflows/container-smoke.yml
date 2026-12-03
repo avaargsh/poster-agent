@@ -15,6 +15,8 @@ on:
       - pyproject.toml
       - uv.lock
       - .dockerignore
+      - deploy/ocr-vendor-linux-amd64-cp312.txt
+      - deploy/ocr-pypi-linux-amd64-cp312.txt
       - compose.yaml
       - .github/workflows/container-smoke.yml
 
@@ -62,12 +64,48 @@ jobs:
       - name: Verify installed runtime retains the selected locked dependencies
         run: |
           if [ "${POSTER_BUILD_TARGET}" = ocr ]; then
-            # PaddlePaddle is installed separately from the vendor CPU index.
+            # The separate OCR wheel locks supplement the uv project lock.
             docker compose exec -T poster uv --offline --no-cache sync --locked --no-dev --extra ocr --extra raster --inexact --check
           else
             docker compose exec -T poster uv --offline --no-cache sync --locked --no-dev --extra raster --check
           fi
           docker compose exec -T poster uv --offline --no-cache pip check --python /app/.venv/bin/python
+      - name: Verify the installed OCR supplements match both wheel locks
+        if: ${{ matrix.target == 'ocr' }}
+        run: |
+          locks="$(cat deploy/ocr-vendor-linux-amd64-cp312.txt deploy/ocr-pypi-linux-amd64-cp312.txt)"
+          docker compose exec -T -e OCR_LOCK_LINES="$locks" poster python - <<'PY'
+          import importlib.metadata as metadata
+          import os
+          import re
+          import sysconfig
+          import tomllib
+          from pathlib import Path
+
+          expected = {}
+          for line in os.environ["OCR_LOCK_LINES"].splitlines():
+              if not line.strip() or line.startswith("#"):
+                  continue
+              match = re.fullmatch(r"([a-z0-9-]+)==([^ ]+) --hash=sha256:[0-9a-f]{64}", line)
+              assert match, "Invalid wheel lock entry"
+              name, version = match.groups()
+              assert name not in expected, f"Duplicate wheel lock entry: {name}"
+              expected[name] = version
+          assert set(expected) == {"networkx", "opt-einsum", "paddlepaddle", "protobuf", "safetensors"}
+          # Restrict to top-level site-packages: Paddle imports can expose setuptools vendored metadata.
+          installed = {}
+          for dist in metadata.distributions(path=[sysconfig.get_path("purelib")]):
+              name = re.sub(r"[-_.]+", "-", dist.metadata["Name"].lower())
+              assert name not in installed, f"Duplicate top-level distribution: {name}"
+              installed[name] = dist.version
+          locked = {p["name"] for p in tomllib.loads(Path("/app/uv.lock").read_text())["package"]}
+          assert not (set(expected) & locked), "Consolidate overlapping locks before installing"
+          assert {n: v for n, v in installed.items() if n not in locked} == expected
+          assert not Path("/wheelhouse").exists(), "Disposable wheelhouse leaked into runtime"
+          providers = {"opencv-python", "opencv-python-headless", "opencv-contrib-python", "opencv-contrib-python-headless"}
+          assert set(installed) & providers == {"opencv-contrib-python"}
+          print("PASS: exact OCR supplements, single OpenCV provider, no wheelhouse in runtime")
+          PY
       - name: Check non-root process and persistent volume permissions
         run: |
           docker compose exec -T poster python -c "import os,pathlib; assert os.getuid() == 10001; pathlib.Path('/app/data/.container-smoke').write_text('ok'); pathlib.Path('/home/poster/.paddlex/.container-smoke').write_text('ok')"
@@ -100,7 +138,7 @@ jobs:
           PY
       - name: Verify lightweight runtime does not contain OCR
         if: ${{ matrix.target == 'default' }}
-        run: docker compose exec -T poster python -c "import importlib.util; assert importlib.util.find_spec('paddle') is None; assert importlib.util.find_spec('paddleocr') is None"
+        run: docker compose exec -T poster python -c "import importlib.util; assert importlib.util.find_spec('paddle') is None; assert importlib.util.find_spec('paddleocr') is None; from pathlib import Path; assert not Path('/wheelhouse').exists()"
       - name: Check OCR runtime imports and diagnostic report
         if: ${{ matrix.target == 'ocr' }}
         run: |
