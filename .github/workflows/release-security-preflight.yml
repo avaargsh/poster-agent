@@ -2515,3 +2515,177 @@ jobs:
           if __name__ == "__main__":
               sys.exit(main())
           PY
+
+  ocr-wheelhouse-reproducibility:
+    if: github.event.label.name == 'ci:ocr-wheelhouse-reproducibility'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    env:
+      CANDIDATE_IMAGE: poster-ocr-wheelhouse:validation
+      PYTHON_DOWNLOAD_IMAGE: docker.io/library/python:3.12.16-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 30cdb95c2edee26bdcd56a87a4288a3de8e9c4d0
+          persist-credentials: false
+      - name: Download five exact wheels from their existing separate indexes (no models)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 30cdb95c2edee26bdcd56a87a4288a3de8e9c4d0
+          test "$(git rev-parse HEAD^{tree})" = d841b6d152d7d00cdf07f3bf800fa8a24b70be51
+          test "$(uname -m)" = x86_64
+          mkdir -p "$RUNNER_TEMP/ocr-wheelhouse/vendor" "$RUNNER_TEMP/ocr-wheelhouse/pypi"
+          docker run --rm --platform linux/amd64 \
+            -e PIP_CONFIG_FILE=/dev/null \
+            -v "$RUNNER_TEMP/ocr-wheelhouse/vendor:/out" "$PYTHON_DOWNLOAD_IMAGE" \
+            python -m pip --isolated --disable-pip-version-check download \
+            --no-cache-dir --only-binary=:all: --no-deps --dest /out \
+            --index-url https://www.paddlepaddle.org.cn/packages/stable/cpu/ \
+            paddlepaddle==3.2.0 networkx==3.6.1 opt-einsum==3.3.0 safetensors==0.7.0
+          docker run --rm --platform linux/amd64 \
+            -e PIP_CONFIG_FILE=/dev/null \
+            -v "$RUNNER_TEMP/ocr-wheelhouse/pypi:/out" "$PYTHON_DOWNLOAD_IMAGE" \
+            python -m pip --isolated --disable-pip-version-check download \
+            --no-cache-dir --only-binary=:all: --no-deps --dest /out \
+            --index-url https://pypi.org/simple protobuf==6.33.6
+      - name: Bind exact fetched bytes and metadata to validation wheelhouse
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/ocr-wheelhouse" <<'PY'
+          import email
+          import hashlib
+          import json
+          import re
+          import sys
+          import zipfile
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+          expected = {
+              "vendor": {"paddlepaddle": "3.2.0", "networkx": "3.6.1",
+                         "opt-einsum": "3.3.0", "safetensors": "0.7.0"},
+              "pypi": {"protobuf": "6.33.6"},
+          }
+          rows = []
+          requirements = []
+          for source, names in expected.items():
+              seen = set()
+              files = sorted((root / source).iterdir())
+              assert len(files) == len(names)
+              for wheel in files:
+                  assert wheel.is_file() and wheel.suffix == ".whl" and not wheel.is_symlink()
+                  with zipfile.ZipFile(wheel) as z:
+                      metadata = [n for n in z.namelist()
+                                  if n.endswith(".dist-info/METADATA") and n.count("/") == 1]
+                      assert len(metadata) == 1 and z.getinfo(metadata[0]).file_size < 2_000_000
+                      msg = email.message_from_bytes(z.read(metadata[0]))
+                  name = re.sub(r"[-_.]+", "-", msg["Name"].lower())
+                  version = msg["Version"]
+                  assert name in names and names[name] == version and name not in seen
+                  seen.add(name)
+                  assert re.fullmatch(r"[A-Za-z0-9_.+-]+\.whl", wheel.name)
+                  # Hash the exact selected artifact, not a same-version mirror wheel.
+                  h = hashlib.sha256()
+                  with wheel.open("rb") as f:
+                      for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                          h.update(chunk)
+                  digest = h.hexdigest()
+                  requirements.append(f"{name}=={version} --hash=sha256:{digest}")
+                  rows.append({"name": name, "version": version, "file": wheel.name,
+                               "source_index": source, "sha256": digest, "bytes": wheel.stat().st_size,
+                               "requires_dist": msg.get_all("Requires-Dist", []),
+                               "license_expression": msg.get("License-Expression")})
+              assert seen == set(names)
+          (root / "requirements.txt").write_text("\n".join(sorted(requirements)) + "\n")
+          # A deliberately wrong hash on a small public wheel proves the install rejects drift.
+          (root / "bad-hash.txt").write_text("networkx==3.6.1 --hash=sha256:" + "0" * 64 + "\n")
+          print("OCR_WHEELHOUSE_RECEIPT=" + json.dumps(rows, sort_keys=True))
+          print("Five observed SHA256 values are candidate pins, not independent vendor attestation.")
+          PY
+      - name: Build isolated OCR candidate through offline hash-checked install
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/ocr-candidate.Dockerfile" <<'PY'
+          from pathlib import Path
+          import sys
+
+          original = Path("Dockerfile").read_text()
+          start = "RUN uv sync --locked --no-dev --extra ocr --extra raster "
+          end = "ENV HOME=/home/poster OMP_NUM_THREADS=2"
+          assert original.count(start) == original.count(end) == 1
+          i, j = original.index(start), original.index(end)
+          old = original[i:j]
+          assert "paddlepaddle==3.2.0 --index-url https://www.paddlepaddle.org.cn/packages/stable/cpu/" in old
+          assert "https://pypi.org/simple protobuf==6.33.6" in old
+          new = """RUN uv sync --locked --no-dev --extra ocr --extra raster
+          RUN --network=none --mount=type=bind,from=wheelhouse,target=/wheelhouse,ro uv --offline --no-cache venv --python /app/.venv/bin/python /tmp/hash-probe && if uv --offline --no-cache pip install --python /tmp/hash-probe/bin/python --no-index --find-links /wheelhouse/vendor --no-deps --require-hashes -r /wheelhouse/bad-hash.txt > /tmp/hash-rejection.log 2>&1; then exit 1; fi && grep -Ei 'hash mismatch|hashes.*do not match|hashes.*did not match|hash.*verification failed|hashes? (were|was) not (as )?expected' /tmp/hash-rejection.log && rm -rf /tmp/hash-probe /tmp/hash-rejection.log
+          RUN --network=none --mount=type=bind,from=wheelhouse,target=/wheelhouse,ro uv --offline --no-cache pip install --python .venv/bin/python --no-index --find-links /wheelhouse/vendor --find-links /wheelhouse/pypi --no-deps --require-hashes -r /wheelhouse/requirements.txt && uv --offline --no-cache pip check --python .venv/bin/python && uv --offline --no-cache sync --locked --no-dev --extra ocr --extra raster --inexact --check
+          """
+          Path(sys.argv[1]).write_text(original[:i] + new + original[j:])
+          PY
+          docker build --platform linux/amd64 --target ocr --progress plain \
+            --build-context "wheelhouse=$RUNNER_TEMP/ocr-wheelhouse" \
+            -f "$RUNNER_TEMP/ocr-candidate.Dockerfile" -t "$CANDIDATE_IMAGE" .
+      - name: Validate final installed metadata, native provider and offline startup imports
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm -i --network none --cap-drop ALL --security-opt no-new-privileges \
+            --entrypoint /app/.venv/bin/python "$CANDIDATE_IMAGE" - <<'PY'
+          import importlib.metadata as md
+          import json
+          import os
+          import re
+          import subprocess
+          import tomllib
+          from pathlib import Path
+          import cv2
+          import paddle
+          import paddleocr
+          import cairosvg
+
+          extra = {"paddlepaddle": "3.2.0", "networkx": "3.6.1", "opt-einsum": "3.3.0",
+                   "safetensors": "0.7.0", "protobuf": "6.33.6"}
+          locked = {r["name"]: r["version"] for r in tomllib.loads(Path("/app/uv.lock").read_text())["package"]}
+          installed = {}
+          for d in md.distributions():
+              name = re.sub(r"[-_.]+", "-", d.metadata["Name"].lower())
+              assert name not in installed, "duplicate distribution"
+              installed[name] = d.version
+          assert len(installed) == 102
+          assert {n: v for n, v in installed.items() if n not in locked} == extra
+          assert len(set(installed) & set(locked)) == 97
+          assert all(v == locked[n] for n, v in installed.items() if n in locked)
+          cv_names = {"opencv-python", "opencv-python-headless", "opencv-contrib-python", "opencv-contrib-python-headless"}
+          assert set(installed) & cv_names == {"opencv-contrib-python"}
+          assert installed["opencv-contrib-python"] == "4.10.0.84" and cv2.__version__ == "4.10.0"
+          provider = md.distribution("opencv-contrib-python")
+          assert Path(cv2.__file__).resolve() == Path(provider.locate_file("cv2/__init__.py")).resolve()
+          binaries = [Path(provider.locate_file(f)) for f in provider.files
+                      if str(f).startswith("cv2/") and f.name.startswith("cv2.") and f.name.endswith(".so")]
+          assert len(binaries) == 1
+          ldd = subprocess.run(["ldd", str(binaries[0])], check=True, capture_output=True, text=True, timeout=15)
+          assert "not found" not in ldd.stdout
+          assert paddle.__version__ == "3.2.0" and paddleocr.__version__ == "3.3.0"
+          assert cairosvg.__version__ == "2.9.1" and os.getuid() == 10001
+          print("OCR_WHEELHOUSE_RUNTIME=" + json.dumps({
+              "status": "PASS", "locked_versions": 97, "exact_extra_versions": extra,
+              "installed": len(installed), "cv2_provider": "opencv-contrib-python",
+              "missing_elf_dependencies": 0, "model_inference": "NOT_RUN",
+              "publication_authorized": False}, sort_keys=True))
+          PY
+          docker run --rm --network none --entrypoint uv "$CANDIDATE_IMAGE" \
+            --offline --no-cache pip check --python /app/.venv/bin/python
+          docker run --rm --network none --entrypoint uv "$CANDIDATE_IMAGE" \
+            --offline --no-cache sync --locked --no-dev --extra ocr --extra raster --inexact --check
+          git diff --exit-code HEAD --
+          test "$(git rev-parse HEAD^{tree})" = d841b6d152d7d00cdf07f3bf800fa8a24b70be51
+      - name: Remove isolated validation files and image
+        if: always()
+        shell: bash
+        run: |
+          docker image rm "$CANDIDATE_IMAGE" || true
+          sudo rm -rf "$RUNNER_TEMP/ocr-wheelhouse" "$RUNNER_TEMP/ocr-candidate.Dockerfile"
