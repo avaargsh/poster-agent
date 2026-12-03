@@ -5,13 +5,16 @@ from dataclasses import FrozenInstanceError, replace
 from io import BytesIO
 
 import pytest
+import test_design_template_layout_plan as layout_fixtures
 from PIL import Image, ImageDraw
-from test_design_template_layout_plan import product, profile  # noqa: F401
 
 from app.designs import text_raster
 from app.designs.template_catalog import builtin_catalog
 from app.designs.template_layout_plan import plan_template_layout
 from app.designs.text_raster import TextRasterError, render_text_layers
+
+profile = layout_fixtures.profile
+product = layout_fixtures.product
 
 
 @pytest.mark.parametrize("index", range(6))
