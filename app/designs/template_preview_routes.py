@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import json
+from dataclasses import asdict
 from decimal import Decimal
 from typing import Annotated
 
@@ -45,16 +47,36 @@ class PreviewRequestError(ValueError):
         self.code = code
 
 
+def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result = {}
+    for name, value in pairs:
+        if name in result:
+            raise ValueError("duplicate JSON field")
+        result[name] = value
+    return result
+
+
+def _reject_json_constant(value: str) -> None:
+    raise ValueError("non-JSON constant")
+
+
 def _render(template_id: str, payload: bytearray) -> TemplatePreview:
     try:
-        request = PreviewInput.model_validate_json(payload)
+        # Validate the bounded UTF-8 payload without accepting last-key-wins
+        # ambiguity for exact pins, business values, or product bytes.
+        raw_object = json.loads(
+            payload.decode("utf-8"),
+            object_pairs_hook=_unique_json_object,
+            parse_constant=_reject_json_constant,
+        )
+        request = PreviewInput.model_validate(raw_object)
         pin = TemplateBinding(template_id, request.version, request.digest)
         _CATALOG.resolve(pin)
     except CatalogError:
         raise PreviewRequestError(
             409, "TEMPLATE_PIN_MISMATCH", "refresh the template catalog"
         ) from None
-    except (ValidationError, ValueError):
+    except (ValidationError, ValueError, RecursionError):
         raise PreviewRequestError(
             422, "PREVIEW_INVALID", "invalid template preview request"
         ) from None
@@ -106,9 +128,10 @@ def list_templates():
                 "digest": pin.digest,
                 "width": record.width,
                 "height": record.height,
+                "slots": [asdict(slot) for slot in record.slots],
             }
         )
-    return JSONResponse({"templates": templates}, headers=_NO_STORE)
+    return JSONResponse({"preview_only": True, "templates": templates}, headers=_NO_STORE)
 
 
 @router.post(
@@ -148,5 +171,7 @@ async def preview_template(template_id: str, request: Request) -> Response:
             "Content-Security-Policy": "default-src 'none'; img-src data:; sandbox",
             "X-Preview-Svg-Sha256": result.svg_sha256,
             "X-Template-Sha256": result.template.digest,
+            "X-Template-Preview-Only": "true",
+            "X-Design-Release-Ready": "false",
         },
     )

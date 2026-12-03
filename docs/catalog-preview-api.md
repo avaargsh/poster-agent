@@ -4,15 +4,21 @@ This is a read-only step for a future Canvas template picker, not stored
 DesignDocument creation. It uses the app's existing local-only network policy.
 
 1. `GET /api/design-templates` returns the six server-defined templates. Each
-   entry includes `template_id`, `version`, `digest`, `width`, and `height`.
+   entry includes `template_id`, `version`, `digest`, `width`, `height`, and
+   the server-owned `slots` (ID, role, kind, required flag, and rectangle).
+   The catalog has `preview_only: true`; this metadata is not a submitted
+   layout or permission to persist a document.
 2. `POST /api/design-templates/{template_id}/preview.svg` with
    `Content-Type: application/json`. Pass the exact `version` and `digest`,
    `title`, `price` as a CNY decimal string (such as `"199.90"`), optional
    `cta`, and `product_base64` as standard Base64 (without a data URI prefix).
    The compressed PNG/JPEG/WebP upload limit is 8 MiB. Uploaded geometry,
-   saved asset references, and freeform SVG are not accepted.
+   saved asset references, and freeform SVG are not accepted. Requests
+   must be UTF-8 JSON; duplicate keys, unknown fields and non-JSON constants
+   are rejected rather than silently choosing the last value.
 3. Success returns `image/svg+xml` with `X-Preview-Svg-Sha256` and
-   `X-Template-Sha256`, sandbox policy, and no cache. For preview UI use an
+   `X-Template-Sha256`, `X-Template-Preview-Only: true`,
+   `X-Design-Release-Ready: false`, sandbox policy, and no cache. For preview UI use an
    image backed by the response Blob; don't inject the response into inline
    HTML. Revoke the object URL when replaced. If a pin is stale (409), reload
    the catalog and let the user choose again; do not silently substitute.
