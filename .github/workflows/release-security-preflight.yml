@@ -2656,6 +2656,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          docker run --rm --network none --entrypoint uv "$CANDIDATE_IMAGE" \
+            --offline --no-cache pip check --python /app/.venv/bin/python
+          docker run --rm --network none --entrypoint uv "$CANDIDATE_IMAGE" \
+            --offline --no-cache sync --locked --no-dev --extra ocr --extra raster --inexact --check
           docker run --rm -i --network none --cap-drop ALL --security-opt no-new-privileges \
             -e DISABLE_MODEL_SOURCE_CHECK=True \
             --entrypoint /app/.venv/bin/python "$CANDIDATE_IMAGE" - <<'PY'
@@ -2670,36 +2674,69 @@ jobs:
           extra = {"paddlepaddle": "3.2.0", "networkx": "3.6.1", "opt-einsum": "3.3.0",
                    "safetensors": "0.7.0", "protobuf": "6.33.6"}
           locked = {r["name"]: r["version"] for r in tomllib.loads(Path("/app/uv.lock").read_text())["package"]}
-          # Deduplicate only repeated discovery of the SAME physical metadata directory.
-          # A second directory for the same project remains a hard failure.
-          def physical_distributions():
+          import sys
+          import sysconfig
+          from importlib.machinery import PathFinder
+
+          site = Path(sysconfig.get_path("purelib")).resolve(strict=True)
+          def relative_location(path):
+              try:
+                  return Path(path).resolve().relative_to(site).as_posix()
+              except ValueError:
+                  return "OUTSIDE_VENV_SITE"
+
+          def physical_distributions(distributions=None):
               physical = {}
               repeated = 0
-              for d in md.distributions():
+              if distributions is None:
+                  distributions = md.distributions()
+              for d in distributions:
                   name = re.sub(r"[-_.]+", "-", d.metadata["Name"].lower())
                   assert isinstance(d, md.PathDistribution)
                   record = (d.version, Path(d._path).resolve(strict=True))
-                  if name in physical:
-                      assert physical[name] == record, f"distinct metadata for {name}"
+                  group = physical.setdefault(name, set())
+                  if record in group:
                       repeated += 1
-                  else:
-                      physical[name] = record
+                  group.add(record)
               return physical, repeated
 
+          # Scope installed project packages to the actual venv site directory.
+          top, top_repeated = physical_distributions(md.distributions(path=[str(site)]))
+          assert all(len(g) == 1 for g in top.values())
+          installed = {n: next(iter(g))[0] for n, g in top.items()}
           before, repeated_before = physical_distributions()
-          installed = {n: r[0] for n, r in before.items()}
-          print("PRE_IMPORT_METADATA=" + json.dumps({"physical": len(before), "repeated_discoveries": repeated_before}))
+          assert before == top and repeated_before == 0
+          paddle_dist = md.distribution("paddlepaddle")
+          paddle_owned = {Path(paddle_dist.locate_file(f)).resolve() for f in (paddle_dist.files or [])}
+          def snapshot(stage):
+              physical, repeated = physical_distributions()
+              conflicts = {name: [{"version": v, "location": relative_location(path),
+                                    "metadata_owned_by_paddle": (path / "METADATA") in paddle_owned}
+                                   for v, path in sorted(group)]
+                           for name, group in physical.items() if len(group) != 1}
+              spec = PathFinder.find_spec("packaging", sys.path)
+              module = sys.modules.get("packaging")
+              result = {"stage": stage, "physical_names": len(physical),
+                        "repeated_discoveries": repeated, "conflicts": conflicts,
+                        "pathfinder_packaging": relative_location(spec.origin) if spec and spec.origin else None,
+                        "loaded_packaging": relative_location(module.__file__) if module and getattr(module, "__file__", None) else None}
+              print("OCR_IMPORT_BOUNDARY=" + json.dumps(result, sort_keys=True), flush=True)
+              return physical, result
+          _, initial = snapshot("before")
           assert len(installed) == 102
           assert {n: v for n, v in installed.items() if n not in locked} == extra
           assert len(set(installed) & set(locked)) == 97
           assert all(v == locked[n] for n, v in installed.items() if n in locked)
           import cv2
+          snapshot("cv2")
           import paddle
+          snapshot("paddle")
           import paddleocr
+          snapshot("paddleocr")
           import cairosvg
-          after, repeated_after = physical_distributions()
-          print("POST_IMPORT_METADATA=" + json.dumps({"physical": len(after), "repeated_discoveries": repeated_after}))
-          assert before == after, "imports changed physical distribution metadata"
+          after, final = snapshot("cairosvg")
+          top_after, _ = physical_distributions(md.distributions(path=[str(site)]))
+          assert top_after == top, "top-level venv installation changed"
           cv_names = {"opencv-python", "opencv-python-headless", "opencv-contrib-python", "opencv-contrib-python-headless"}
           assert set(installed) & cv_names == {"opencv-contrib-python"}
           assert installed["opencv-contrib-python"] == "4.10.0.84" and cv2.__version__ == "4.10.0"
@@ -2712,17 +2749,15 @@ jobs:
           assert "not found" not in ldd.stdout
           assert paddle.__version__ == "3.2.0" and paddleocr.__version__ == "3.3.0"
           assert cairosvg.__version__ == "2.9.1" and os.getuid() == 10001
+          boundary_ok = before == after
           print("OCR_WHEELHOUSE_RUNTIME=" + json.dumps({
-              "status": "PASS", "locked_versions": 97, "exact_extra_versions": extra,
-              "installed": len(installed), "repeated_discoveries_before": repeated_before,
-              "repeated_discoveries_after": repeated_after, "cv2_provider": "opencv-contrib-python",
+              "status": "PASS" if boundary_ok else "HOLD_IMPORT_METADATA_CHANGE", "locked_versions": 97, "exact_extra_versions": extra,
+              "installed": len(installed), "physical_import_boundary_unchanged": boundary_ok,
+              "cv2_provider": "opencv-contrib-python",
               "missing_elf_dependencies": 0, "model_inference": "NOT_RUN",
-              "publication_authorized": False}, sort_keys=True))
+              "publication_authorized": False}, sort_keys=True), flush=True)
+          assert boundary_ok, "physical distribution discovery changed upon imports; review required"
           PY
-          docker run --rm --network none --entrypoint uv "$CANDIDATE_IMAGE" \
-            --offline --no-cache pip check --python /app/.venv/bin/python
-          docker run --rm --network none --entrypoint uv "$CANDIDATE_IMAGE" \
-            --offline --no-cache sync --locked --no-dev --extra ocr --extra raster --inexact --check
           git diff --exit-code HEAD --
           test "$(git rev-parse HEAD^{tree})" = d841b6d152d7d00cdf07f3bf800fa8a24b70be51
       - name: Remove isolated validation files and image
