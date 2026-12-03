@@ -17,6 +17,7 @@ from pydantic import (
     ConfigDict,
     Field,
     StringConstraints,
+    field_serializer,
     field_validator,
     model_validator,
 )
@@ -314,6 +315,22 @@ class DesignDocument(BaseModel):
     source: DocumentSource
     # Omitting None preserves the exact V1 serialized form AND approval digests.
     brand_policy: BrandPolicy | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @field_validator("source", mode="before")
+    @classmethod
+    def reject_unsupported_source(cls, value: object) -> object:
+        # Pydantic accepts subclass instances but serializes only base fields.
+        # Legacy schemas must not silently strip a versioned template pin.
+        if isinstance(value, DocumentSource) and type(value) is not DocumentSource:
+            raise ValueError("versioned template source requires a new document schema")
+        return value
+
+    @field_serializer("source", mode="wrap")
+    def serialize_legacy_source(self, source: DocumentSource, handler):
+        # model_copy(update=...) and assignment can bypass field validation.
+        if type(source) is not DocumentSource:
+            raise ValueError("versioned template source requires a new document schema")
+        return handler(source)
 
     @model_validator(mode="after")
     def validate_document_invariants(self) -> DesignDocument:

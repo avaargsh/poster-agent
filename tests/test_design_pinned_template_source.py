@@ -4,8 +4,9 @@ from decimal import Decimal
 
 import pytest
 from pydantic import ValidationError
+from pydantic_core import PydanticSerializationError
 
-from app.designs.models import DesignDocument, DocumentSource
+from app.designs.models import BrandKit, BrandPolicy, DesignDocument, DocumentSource
 from app.designs.pinned_template_source import PinnedTemplateSource, verify_initial_geometry
 from app.designs.template_catalog import CatalogError, builtin_catalog
 
@@ -101,3 +102,39 @@ def test_invalid_candidate_geometry_rejected(change):
         doc = DesignDocument.model_validate(payload)
     with pytest.raises(ValueError):
         verify_initial_geometry(doc, PinnedTemplateSource.from_binding(PIN), CATALOG)
+
+
+@pytest.fixture(params=[1, 2])
+def legacy_snapshot(request):
+    doc = candidate()
+    if request.param == 1:
+        return doc
+    kit = BrandKit(
+        brand_id="synthetic", version=1,
+        palette=dict(background="#ffffff", foreground="#111111", accent="#111111"),
+        font_family="Noto Sans CJK SC", font_weights=(700,), logo=None,
+    )
+    payload = doc.model_dump(mode="python")
+    payload["schema_version"] = 2
+    payload["brand_policy"] = BrandPolicy(kit=kit, pin=kit.binding)
+    return DesignDocument.model_validate(payload)
+
+
+def test_legacy_snapshot_rejects_typed_pinned_source(legacy_snapshot):
+    payload = legacy_snapshot.model_dump(mode="python")
+    payload["source"] = PinnedTemplateSource.from_binding(PIN)
+    with pytest.raises(ValidationError):
+        DesignDocument.model_validate(payload)
+
+
+def test_legacy_serialization_rejects_unvalidated_source_replacement(legacy_snapshot):
+    changed = legacy_snapshot.model_copy(update={"source": PinnedTemplateSource.from_binding(PIN)})
+    with pytest.raises(PydanticSerializationError):
+        changed.model_dump_json()
+
+
+def test_legacy_snapshot_serialization_preserves_existing_shape(legacy_snapshot):
+    payload = legacy_snapshot.model_dump(mode="json")
+    assert payload["source"] == {"kind": "template", "template_id": PIN.template_id}
+    assert ("brand_policy" in payload) == (legacy_snapshot.schema_version == 2)
+    assert DesignDocument.model_validate_json(legacy_snapshot.model_dump_json()) == legacy_snapshot
