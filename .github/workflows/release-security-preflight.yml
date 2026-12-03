@@ -1878,7 +1878,7 @@ jobs:
         with:
           ref: 30cdb95c2edee26bdcd56a87a4288a3de8e9c4d0
           persist-credentials: false
-      - name: Validate isolated Compose least-privilege overlay
+      - name: Validate isolated Compose least-privilege and read-only rootfs overlay
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = 30cdb95c2edee26bdcd56a87a4288a3de8e9c4d0
@@ -1894,6 +1894,9 @@ jobs:
                 - ALL
               security_opt:
                 - "no-new-privileges:true"
+              read_only: true
+              tmpfs:
+                - /tmp:rw,nosuid,nodev,mode=1777,size=256m
           YAML
           export BASE_COMPOSE="$GITHUB_WORKSPACE/compose.yaml" OVERLAY="$overlay"
           python3 - <<'PYTHON'
@@ -1914,12 +1917,14 @@ jobs:
           hardened = config(base, overlay)
           poster = original["services"]["poster"]
           assert not poster.get("cap_add") and not poster.get("privileged")
-          assert "cap_drop" not in poster and "security_opt" not in poster
+          assert not set(poster).intersection({"cap_drop", "security_opt", "read_only", "tmpfs"})
           candidate = hardened["services"]["poster"]
           assert candidate.pop("cap_drop") == ["ALL"]
           assert candidate.pop("security_opt") in (["no-new-privileges:true"], ["no-new-privileges=true"], ["no-new-privileges"])
+          assert candidate.pop("read_only") is True
+          assert candidate.pop("tmpfs") == ["/tmp:rw,nosuid,nodev,mode=1777,size=256m"]
           assert original == hardened, "Unexpected Compose configuration drift"
-          print("PASS: only poster cap_drop and security_opt change (all profiles compared)")
+          print("PASS: poster capability, privilege and read-only rootfs overlay only (all profiles compared)")
           PYTHON
           check="$(mktemp "$RUNNER_TEMP/poster-runtime-check.XXXXXXXX.sh")"
           cat > "$check" <<'CHECK'
@@ -1935,10 +1940,15 @@ jobs:
           assert set(config["SecurityOpt"]) in (
               {"no-new-privileges:true"}, {"no-new-privileges=true"}, {"no-new-privileges"}
           )
-          print("PASS: Docker host security configuration")
+          assert config["ReadonlyRootfs"] is True
+          assert set(config["Tmpfs"]) == {"/tmp"}
+          print("PASS: Docker host security configuration including read-only rootfs")
           '
           docker compose exec -T poster python - <<'PYTHON'
+          import errno
           import os
+          import stat
+          import tempfile
           from pathlib import Path
 
           assert os.getuid() == os.geteuid() == 10001
@@ -1949,6 +1959,40 @@ jobs:
               for key in ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"):
                   assert int(status[key], 16) == 0, (path, key)
           print("PASS: PID 1 and exec process UID 10001, NoNewPrivs=1, all five capability masks zero")
+
+          # The engine flag is insufficient: verify the actual mount namespace
+          # of PID 1 and of this exec process, then exercise a real write.
+          for path in ("/proc/1/mountinfo", "/proc/self/mountinfo"):
+              mounts = {}
+              for line in Path(path).read_text().splitlines():
+                  before, after = line.split(" - ", 1)
+                  fields = before.split()
+                  if fields[4] in ("/", "/app/data", "/home/poster/.paddlex", "/tmp"):
+                      assert fields[4] not in mounts, "Unexpected stacked target mount"
+                      mounts[fields[4]] = (set(fields[5].split(",")), after.split()[0])
+              assert "ro" in mounts["/"][0]
+              tmp_options, tmp_type = mounts["/tmp"]
+              assert tmp_type == "tmpfs" and {"rw", "nosuid", "nodev"} <= tmp_options
+              for volume in ("/app/data", "/home/poster/.paddlex"):
+                  assert "rw" in mounts[volume][0]
+          assert os.statvfs("/").f_flag & os.ST_RDONLY
+          assert not (os.statvfs("/tmp").f_flag & os.ST_RDONLY)
+          assert stat.S_IMODE(os.stat("/tmp").st_mode) == 0o1777
+          tempfs = os.statvfs("/tmp")
+          assert tempfs.f_frsize * tempfs.f_blocks == 256 * 1024**2
+          try:
+              fd, name = tempfile.mkstemp(prefix=".rootfs-probe-", dir="/home/poster")
+          except OSError as exc:
+              assert exc.errno == errno.EROFS, (exc.errno, "expected OS read-only write denial")
+          else:
+              os.close(fd)
+              Path(name).unlink()
+              raise AssertionError("Root filesystem unexpectedly writable")
+          with tempfile.TemporaryFile(dir="/tmp") as f:
+              f.write(b"synthetic")
+              f.seek(0)
+              assert f.read() == b"synthetic"
+          print("PASS: rootfs read-only (EROFS), bounded writable /tmp tmpfs, both named volumes writable")
           PYTHON
           CHECK
           bash -n "$check"
@@ -1966,7 +2010,7 @@ jobs:
           docker compose up -d --wait --wait-timeout 180 poster
           curl --fail --silent --show-error http://127.0.0.1:8000/health
           curl --fail --silent --show-error http://127.0.0.1:8000/ > /dev/null
-      - name: Verify effective least privilege on the running application
+      - name: Verify effective least privilege and rootfs on running application
         run: bash "$HARDENING_CHECK"
       - name: Verify installed runtime retains the selected locked dependencies
         run: |
@@ -1977,13 +2021,13 @@ jobs:
             docker compose exec -T poster uv --offline --no-cache sync --locked --no-dev --extra raster --check
           fi
           docker compose exec -T poster uv --offline --no-cache pip check --python /app/.venv/bin/python
-      - name: Check non-root process and persistent volume permissions
+      - name: Check non-root process and persistent versus temporary storage
         run: |
-          docker compose exec -T poster python -c "import os,pathlib; assert os.getuid() == 10001; pathlib.Path('/app/data/.container-smoke').write_text('ok'); pathlib.Path('/home/poster/.paddlex/.container-smoke').write_text('ok')"
-      - name: Recreate container and verify volume persistence
+          docker compose exec -T poster python -c "import os,pathlib; assert os.getuid() == 10001; pathlib.Path('/app/data/.container-smoke').write_text('ok'); pathlib.Path('/home/poster/.paddlex/.container-smoke').write_text('ok'); pathlib.Path('/tmp/.container-smoke').write_text('ephemeral')"
+      - name: Recreate container and prove volumes persist but tmpfs does not
         run: |
           docker compose up -d --force-recreate --wait --wait-timeout 180 poster
-          docker compose exec -T poster python -c "from pathlib import Path; assert Path('/app/data/.container-smoke').read_text() == 'ok'; assert Path('/home/poster/.paddlex/.container-smoke').read_text() == 'ok'"
+          docker compose exec -T poster python -c "from pathlib import Path; assert Path('/app/data/.container-smoke').read_text() == 'ok'; assert Path('/home/poster/.paddlex/.container-smoke').read_text() == 'ok'; assert not Path('/tmp/.container-smoke').exists(); print('PASS: named volumes persisted; tmpfs sentinel absent')"
       - name: Verify real approved-raster runtime inside the selected image
         run: |
           docker compose exec -T poster python - <<'PY'
@@ -2114,7 +2158,7 @@ jobs:
           PY
           unset SMOKE_APPROVER SMOKE_EXPORTER POSTER_DESIGN_REVIEWERS_JSON
           docker compose up -d --force-recreate --wait --wait-timeout 180 poster
-      - name: Verify effective least privilege after final container recreation
+      - name: Verify effective least privilege and rootfs after final recreation
         run: bash "$HARDENING_CHECK"
       - name: Verify actual Debian 13 runtime and OCR patch
         run: |
