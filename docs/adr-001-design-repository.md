@@ -13,6 +13,25 @@ Use an authoritative document-family discriminator (not an ID prefix or UI lock 
 
 This PR only rejects nonzero SQLite user_version before repository initialization DDL or abandoned-run recovery. Legacy databases and fresh databases retain version zero; no marker is written and no migration or new-family document is enabled. DesignManager already holds database and asset ownership locks for its managed lifecycle. The check is not a migration lock, database authentication or protection against unmodified older executables. Version zero is not proof of schema integrity.
 
+## Brand-bound snapshot increment (candidate stacked on #253)
+
+A narrow opt-in V2 creation path in the existing repository binds the complete
+trusted BrandPolicy in the snapshot and a document-level immutable-by-application
+SQLite anchor. The same transaction records revision 1, asset index, head and
+storage user_version 2. Legacy V1 JSON remains byte-identical; existing approval
+digests are unchanged, while V2 spec digests bind the complete policy. Version 0
+with a nonempty anchor or version 2 without its anchor/revision marker is rejected
+before initialization writes. The new implementation can coexist with V1 documents
+in the same store. Old executables implementing #239 reject the upgraded marker;
+operators must still exclude pre-#239 executables and rehearse backup/restore.
+
+Only trusted internal creation of the fixed square template without a required
+logo is implemented. Commands, proposals, history and read/approval paths enforce
+the anchor and structural brand policy; background candidate admission/application
+is disabled on branded designs. No public brand creation, Canvas V2 support,
+catalog/layout/font profile binding, brand migration, or comprehensive migration
+approval yet. See [Brand Kit](design-brand-kit-v1.md).
+
 ## Subsequent increments
 
 1. Review FontTools license/dependency and platform font profile, regenerate uv.lock with supported uv, test in locked Python 3.12 environment. Do not bundle font files or import third-party templates.
