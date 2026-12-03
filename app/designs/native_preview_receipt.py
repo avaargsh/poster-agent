@@ -113,8 +113,11 @@ class NativePreviewArtifact:
     def validate(self, document: VersionedDesignDocument) -> None:
         """Recheck original receipt, document anchors, and actual persisted PNG bytes."""
         receipt = self.receipt
-        # Durable identity is the only substitution allowed at save time.
-        draft = document.model_copy(update={"document_id": "draft_" + receipt.preview_sha256[:56]})
+        # Every measured projection originates at draft revision 1. The
+        # persistence binding separately covers its assigned ID and revision.
+        draft = document.model_copy(
+            update={"document_id": "draft_" + receipt.preview_sha256[:56], "revision": 1}
+        )
         if snapshot_digests(draft) != (receipt.draft_spec_sha256, receipt.draft_assets_sha256):
             raise ValueError("native preview draft snapshot mismatch")
         policy = document.brand_policy

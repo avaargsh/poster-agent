@@ -62,6 +62,7 @@ from .errors import (
     RevisionConflictError,
     StorageError,
 )
+from .font_profile import FontProfile
 from .models import (
     MAX_ASSET_BYTES,
     MAX_ASSET_DIMENSION,
@@ -79,6 +80,7 @@ from .models import (
     format_price_text,
 )
 from .native_preview_receipt import NativePreviewArtifact, NativePreviewReceipt
+from .native_template_candidate import compose_native_template_candidate
 from .pinned_template_source import verify_initial_geometry
 from .proposals import EditProposalRequest, application_command
 from .rendering import ALLOWED_FORMATS, DesignRenderError, render_svg
@@ -86,6 +88,16 @@ from .reviewer_auth import ReviewerContext
 from .template_catalog import Catalog, CatalogError
 from .templates import create_template
 from .text_layout import split_text_chunks
+from .versioned_edits import (
+    MAX_VERSIONED_REVISIONS,
+    VersionedEditResult,
+    VersionedRevision,
+    checked_versioned_batch,
+    edit_binding,
+    requested_title,
+    title_node,
+    validate_title_revision,
+)
 
 _DOCUMENT_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _ASSET_FILE_SUFFIX = ".bin"
@@ -362,6 +374,33 @@ CREATE TABLE IF NOT EXISTS design_versioned_candidate_previews (
     FOREIGN KEY (document_id) REFERENCES design_versioned_candidates(document_id)
         ON DELETE CASCADE
 );
+
+-- Revision 1 and its confirmation stay immutable in the candidate tables.
+CREATE TABLE IF NOT EXISTS design_versioned_edits (
+    document_id TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision BETWEEN 2 AND 100),
+    command_id TEXT NOT NULL,
+    request_json TEXT NOT NULL,
+    fingerprint TEXT NOT NULL CHECK (length(fingerprint) = 64),
+    parent_binding_sha256 TEXT NOT NULL CHECK (length(parent_binding_sha256) = 64),
+    spec_digest TEXT NOT NULL CHECK (length(spec_digest) = 64),
+    asset_manifest_digest TEXT NOT NULL CHECK (length(asset_manifest_digest) = 64),
+    document_json TEXT NOT NULL,
+    receipt_json TEXT NOT NULL,
+    png BLOB NOT NULL CHECK (length(png) BETWEEN 1 AND 25165824),
+    binding_sha256 TEXT NOT NULL CHECK (length(binding_sha256) = 64),
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (document_id, revision),
+    UNIQUE (document_id, command_id),
+    FOREIGN KEY (document_id) REFERENCES design_versioned_candidates(document_id)
+);
+CREATE TABLE IF NOT EXISTS design_versioned_edit_heads (
+    document_id TEXT PRIMARY KEY,
+    revision INTEGER NOT NULL,
+    binding_sha256 TEXT NOT NULL CHECK (length(binding_sha256) = 64),
+    FOREIGN KEY (document_id, revision) REFERENCES design_versioned_edits(document_id, revision)
+);
+
 """
 
 
@@ -1263,6 +1302,294 @@ class DesignRepository:
         except (ValidationError, OSError, TypeError, ValueError):
             raise StorageError("invalid versioned preview evidence") from None
         return artifact
+
+    # --------------------------------------------------------- V3 copy/history
+
+    def _versioned_edit_context(
+        self, connection: sqlite3.Connection, document_id: str
+    ) -> tuple[VersionedRevision, Catalog, bytes, int]:
+        row = connection.execute(
+            "SELECT * FROM design_versioned_candidates WHERE document_id=?", (document_id,)
+        ).fetchone()
+        if row is None:
+            raise NotFoundError()
+        document, preview = self._decode_versioned_candidate(connection, row)
+        if preview is None:
+            raise InvalidCommandError("VERSIONED_PREVIEW_REQUIRED")
+        catalog = Catalog(((document.source.binding, row["template_record"]),))
+        reference = document.asset_refs[0]
+        raw = self._read_published_asset(sha256=reference.sha256, byte_size=reference.byte_size)
+        self._validate_versioned_asset(raw, reference)
+        root = VersionedRevision(document, preview, preview.binding_digest(document))
+        head = connection.execute(
+            "SELECT * FROM design_versioned_edit_heads WHERE document_id=?", (document_id,)
+        ).fetchone()
+        # Verify the bounded parent-link chain without loading every historic
+        # PNG BLOB. Each requested/committed snapshot is checked independently.
+        links = connection.execute(
+            """SELECT revision, parent_binding_sha256, binding_sha256
+               FROM design_versioned_edits WHERE document_id=? ORDER BY revision""",
+            (document_id,),
+        ).fetchall()
+        if head is None:
+            if links:
+                raise StorageError("versioned edit head missing")
+            return root, catalog, raw, 1
+        revision = head["revision"]
+        if (
+            type(revision) is not int
+            or not 2 <= revision <= MAX_VERSIONED_REVISIONS
+            or len(links) != revision - 1
+        ):
+            raise StorageError("versioned revision history is incomplete")
+        parent = root.binding_sha256
+        for number, link in enumerate(links, start=2):
+            if link["revision"] != number or link["parent_binding_sha256"] != parent:
+                raise StorageError("versioned revision parent chain mismatch")
+            parent = link["binding_sha256"]
+        if parent != head["binding_sha256"]:
+            raise StorageError("versioned edit head binding mismatch")
+        return root, catalog, raw, revision
+
+    @staticmethod
+    def _versioned_edit_row(connection: sqlite3.Connection, document_id: str, revision: int):
+        return connection.execute(
+            "SELECT * FROM design_versioned_edits WHERE document_id=? AND revision=?",
+            (document_id, revision),
+        ).fetchone()
+
+    def _load_versioned_revision(
+        self,
+        connection: sqlite3.Connection,
+        root: VersionedRevision,
+        catalog: Catalog,
+        revision: int,
+    ) -> VersionedRevision:
+        if revision == 1:
+            return root
+        document_id = root.document.document_id
+        row = self._versioned_edit_row(connection, document_id, revision)
+        if row is None:
+            raise StorageError("versioned revision missing")
+        try:
+            batch = checked_versioned_batch(CommandBatch.model_validate_json(row["request_json"]))
+            document = VersionedDesignDocument.model_validate_json(row["document_json"])
+            receipt = NativePreviewReceipt.model_validate_json(row["receipt_json"])
+            preview = NativePreviewArtifact(receipt, row["png"])
+            if (
+                document.document_id != document_id
+                or document.revision != revision
+                or batch.command_id != row["command_id"]
+                or batch.expected_revision != revision - 1
+                or _fingerprint(batch) != row["fingerprint"]
+                or snapshot_digests(document) != (row["spec_digest"], row["asset_manifest_digest"])
+                or receipt.font != root.preview.receipt.font
+            ):
+                raise ValueError("versioned revision snapshot mismatch")
+            validate_title_revision(root.document, document, catalog)
+            preview.validate(document)
+            parent = root.binding_sha256
+            if revision > 2:
+                previous = connection.execute(
+                    """SELECT binding_sha256 FROM design_versioned_edits
+                       WHERE document_id=? AND revision=?""",
+                    (document_id, revision - 1),
+                ).fetchone()
+                if previous is None:
+                    raise ValueError("versioned parent missing")
+                parent = previous["binding_sha256"]
+            if (
+                row["parent_binding_sha256"] != parent
+                or edit_binding(document, preview, parent, batch) != row["binding_sha256"]
+            ):
+                raise ValueError("versioned revision binding mismatch")
+            operation = batch.operations[0]
+            restored_from = None
+            if isinstance(operation, SetText):
+                if requested_title(root.document, operation) != title_node(document).plain_text:
+                    raise ValueError("versioned command result mismatch")
+            else:
+                restored_from = operation.revision
+                if not 1 <= restored_from < revision - 1:
+                    raise ValueError("versioned restore target mismatch")
+                if restored_from == 1:
+                    target_document, target_preview = root.document, root.preview
+                else:
+                    target = self._versioned_edit_row(connection, document_id, restored_from)
+                    if target is None:
+                        raise ValueError("versioned restore target missing")
+                    target_document = VersionedDesignDocument.model_validate_json(
+                        target["document_json"]
+                    )
+                    target_preview = NativePreviewArtifact(
+                        NativePreviewReceipt.model_validate_json(target["receipt_json"]),
+                        target["png"],
+                    )
+                if (
+                    target_document.revision != restored_from
+                    or target_document.model_copy(update={"revision": revision}) != document
+                    or target_preview != preview
+                ):
+                    raise ValueError("versioned restoration mismatch")
+            return VersionedRevision(
+                document, preview, row["binding_sha256"], batch.command_id, restored_from
+            )
+        except (
+            ValidationError,
+            ValueError,
+            TypeError,
+            OSError,
+            CatalogError,
+            BrandPolicyError,
+            InvalidCommandError,
+            LockedNodeError,
+        ):
+            raise StorageError("invalid versioned edit snapshot") from None
+
+    def get_versioned_revision(
+        self, document_id: str, revision: int | None = None
+    ) -> VersionedRevision:
+        """Return latest or exact historical V3 snapshot and candidate PNG evidence."""
+        if not _valid_document_id(document_id) or (
+            revision is not None and (type(revision) is not int or revision < 1)
+        ):
+            raise NotFoundError()
+        try:
+            with self._connect() as connection:
+                connection.execute("BEGIN")
+                root, catalog, _, head = self._versioned_edit_context(connection, document_id)
+                if revision is not None and revision > head:
+                    raise NotFoundError()
+                return self._load_versioned_revision(connection, root, catalog, revision or head)
+        except sqlite3.Error:
+            raise StorageError() from None
+
+    def apply_versioned_commands(
+        self,
+        document_id: str,
+        batch: CommandBatch,
+        *,
+        profile: FontProfile,
+        brand_registry: BrandRegistry,
+    ) -> VersionedEditResult:
+        """Trusted local, revision-bound copy/restore transaction; never legacy approval."""
+        if not _valid_document_id(document_id):
+            raise NotFoundError()
+        batch = checked_versioned_batch(batch)
+        fingerprint = _fingerprint(batch)
+        try:
+            with self._write_transaction() as connection:
+                root, catalog, product, head = self._versioned_edit_context(connection, document_id)
+                existing = connection.execute(
+                    """SELECT fingerprint, revision FROM design_versioned_edits
+                       WHERE document_id=? AND command_id=?""",
+                    (document_id, batch.command_id),
+                ).fetchone()
+                if existing is not None:
+                    if existing["fingerprint"] != fingerprint:
+                        raise IdempotencyConflictError()
+                    return VersionedEditResult(
+                        self._load_versioned_revision(
+                            connection, root, catalog, existing["revision"]
+                        ),
+                        True,
+                    )
+                if batch.expected_revision != head:
+                    raise RevisionConflictError()
+                if head >= MAX_VERSIONED_REVISIONS:
+                    raise InvalidCommandError("VERSIONED_HISTORY_LIMIT")
+                policy = root.document.brand_policy
+                if (
+                    type(profile) is not FontProfile
+                    or profile.fingerprint != root.preview.receipt.font.fingerprint
+                    or type(brand_registry) is not BrandRegistry
+                    or brand_registry.resolve(policy.pin) != policy
+                ):
+                    raise InvalidCommandError("VERSIONED_EDIT_PROFILE_CHANGED")
+                current = self._load_versioned_revision(connection, root, catalog, head)
+                operation = batch.operations[0]
+                restored_from = None
+                if isinstance(operation, SetText):
+                    text = requested_title(current.document, operation)
+                    if text == title_node(current.document).plain_text:
+                        raise InvalidCommandError("VERSIONED_NO_CHANGE")
+                    cta = next(
+                        (node.plain_text for node in root.document.nodes if node.role == "cta"),
+                        None,
+                    )
+                    candidate = compose_native_template_candidate(
+                        catalog,
+                        root.document.source.binding,
+                        title=text,
+                        price=root.document.facts.price,
+                        product=product,
+                        profile=profile,
+                        registry=brand_registry,
+                        brand_pin=policy.pin,
+                        cta=cta,
+                    )
+                    document = candidate.document.model_copy(
+                        update={"document_id": document_id, "revision": head + 1}
+                    )
+                    preview = NativePreviewArtifact.from_candidate(candidate, profile)
+                else:
+                    restored_from = operation.revision
+                    if not 1 <= restored_from < head:
+                        raise InvalidCommandError("VERSIONED_RESTORE_TARGET_INVALID")
+                    target = self._load_versioned_revision(connection, root, catalog, restored_from)
+                    document = target.document.model_copy(update={"revision": head + 1})
+                    preview = target.preview
+                try:
+                    validate_title_revision(root.document, document, catalog)
+                    validate_brand_transition(
+                        current.document, document, kit=policy.kit, pin=policy.pin
+                    )
+                    preview.validate(document)
+                except (
+                    ValidationError,
+                    ValueError,
+                    TypeError,
+                    OSError,
+                    CatalogError,
+                    BrandPolicyError,
+                ):
+                    raise InvalidCommandError("VERSIONED_EDIT_INVALID") from None
+                spec, assets = snapshot_digests(document)
+                binding = edit_binding(document, preview, current.binding_sha256, batch)
+                connection.execute(
+                    """INSERT INTO design_versioned_edits
+                       (document_id, revision, command_id, request_json, fingerprint,
+                        parent_binding_sha256, spec_digest, asset_manifest_digest, document_json,
+                        receipt_json, png, binding_sha256, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        document_id,
+                        document.revision,
+                        batch.command_id,
+                        batch.model_dump_json(),
+                        fingerprint,
+                        current.binding_sha256,
+                        spec,
+                        assets,
+                        document.model_dump_json(),
+                        preview.receipt.model_dump_json(),
+                        preview.png,
+                        binding,
+                        _now(),
+                    ),
+                )
+                connection.execute(
+                    """INSERT INTO design_versioned_edit_heads (document_id, revision, binding_sha256)
+                       VALUES (?, ?, ?) ON CONFLICT(document_id) DO UPDATE SET
+                       revision=excluded.revision, binding_sha256=excluded.binding_sha256""",
+                    (document_id, document.revision, binding),
+                )
+                return VersionedEditResult(
+                    VersionedRevision(document, preview, binding, batch.command_id, restored_from),
+                    False,
+                )
+        except sqlite3.Error:
+            raise StorageError() from None
 
     def read_versioned_candidate_assets(
         self, document: VersionedDesignDocument
