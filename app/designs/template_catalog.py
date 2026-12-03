@@ -206,7 +206,6 @@ class Catalog:
 
 
 
-
 def builtin_catalog() -> Catalog:
     """Six first-party layout records; no user-supplied geometry or model calls."""
     entries = []

@@ -738,7 +738,6 @@ class DesignRepository:
 
         return document
 
-
     @staticmethod
     def _validate_versioned_asset(raw: bytes, reference: AssetRef) -> str:
         if type(raw) is not bytes or not 1 <= len(raw) <= MAX_ASSET_BYTES:
@@ -820,7 +819,11 @@ class DesignRepository:
 
         references = {reference.asset_id: reference for reference in checked.asset_refs}
         image_ids = {node.asset_id for node in checked.nodes if isinstance(node, ImageNode)}
-        if type(assets) is not dict or set(assets) != set(references) or set(references) != image_ids:
+        if (
+            type(assets) is not dict
+            or set(assets) != set(references)
+            or set(references) != image_ids
+        ):
             raise AssetInvalidError()
         digests = {
             asset_id: self._validate_versioned_asset(assets[asset_id], reference)
@@ -1059,7 +1062,6 @@ class DesignRepository:
 
     # ------------------------------------------------------------------- reads
 
-
     def get_versioned_candidate(self, document_id: str) -> VersionedDesignDocument:
         """Read and revalidate one immutable V3 candidate; no legacy fallback."""
         if not _valid_document_id(document_id):
@@ -1105,11 +1107,10 @@ class DesignRepository:
                         validate_brand_document(document, kit=policy.kit, pin=policy.pin)
 
                     spec_digest, asset_manifest_digest = snapshot_digests(document)
-                    if (
-                        not hmac.compare_digest(row["spec_digest"], spec_digest)
-                        or not hmac.compare_digest(
-                            row["asset_manifest_digest"], asset_manifest_digest
-                        )
+                    if not hmac.compare_digest(
+                        row["spec_digest"], spec_digest
+                    ) or not hmac.compare_digest(
+                        row["asset_manifest_digest"], asset_manifest_digest
                     ):
                         raise StorageError("versioned snapshot digest mismatch")
 
