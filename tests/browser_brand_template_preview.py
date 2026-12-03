@@ -115,6 +115,7 @@ def run(directory: Path):
                         pin,
                         response.request.post_data_json,
                         response.headers["x-preview-candidate-sha256"],
+                        raw,
                     )
                 )
                 with Image.open(BytesIO(raw)) as raster:
@@ -152,8 +153,9 @@ def run(directory: Path):
     db = directory / "designs.sqlite3"
     manager = DesignManager(db, assets, brand_registry=registry)
     stored = []
+    confirmed_pngs = {}
     try:
-        for index, (pin, payload, receipt) in enumerate(accepted):
+        for index, (pin, payload, receipt, raw) in enumerate(accepted):
             args = dict(
                 template_pin=TemplateBinding(pin["template_id"], pin["version"], pin["digest"]),
                 brand_pin=BrandKitBinding.model_validate(payload["brand"]),
@@ -187,8 +189,21 @@ def run(directory: Path):
             )
             assert candidate.brand_policy.pin == args["brand_pin"]
             assert (candidate.page.width, candidate.page.height) == (pin["width"], pin["height"])
+            assert manager.create_confirmed_template_candidate(**args) == candidate
+            evidence = manager.repository().read_versioned_candidate_preview(candidate.document_id)
+            assert evidence.png == raw
+            assert evidence.receipt.preview_sha256 == receipt
+            assert evidence.receipt.font.fingerprint == profile.fingerprint
+            confirmed_pngs[candidate.document_id] = evidence
             stored.append(candidate)
         assert len({item.document_id for item in stored}) == 6
+        with sqlite3.connect(db) as connection:
+            assert (
+                connection.execute(
+                    "SELECT count(*) FROM design_versioned_candidate_previews"
+                ).fetchone()[0]
+                == 6
+            )
         assert manager.repository().get(doc).model_dump(mode="json") == before["document"]
     finally:
         manager.close()
@@ -197,6 +212,10 @@ def run(directory: Path):
         repository = reopened.repository()
         for item in stored:
             assert repository.get_versioned_candidate(item.document_id) == item
+            assert (
+                repository.read_versioned_candidate_preview(item.document_id)
+                == confirmed_pngs[item.document_id]
+            )
             assert repository.read_versioned_candidate_assets(item) == {
                 item.asset_refs[0].asset_id: product
             }
@@ -210,7 +229,7 @@ def run(directory: Path):
     finally:
         reopened.close()
     print(
-        "PASS: six captured Chromium preview receipts → trusted V3 SQLite persistence/restart; legacy approval denied"
+        "PASS: six captured Chromium preview receipts → trusted V3 exact PNG evidence/replay/restart; legacy approval denied"
     )
 
 

@@ -31,6 +31,7 @@ from .brand_registry import (
 from .errors import DesignError
 from .font_profile import FontProfile
 from .models import BrandKitBinding, DesignDocument, VersionedDesignDocument
+from .native_preview_receipt import NativePreviewArtifact
 from .native_template_candidate import build_native_template_candidate
 from .repository import DesignRepository
 from .template_catalog import builtin_catalog
@@ -158,8 +159,9 @@ class DesignManager:
 
         The caller provides the lifespan's trusted physical font profile, not
         uploaded fonts. Recompute/compare before taking storage ownership.
-        The result is an isolated immutable candidate, not an approved design
-        or a durable pixel/physical-font receipt.
+        The result is an isolated immutable candidate with an exact durable
+        preview receipt. An identical confirmation reuses its durable ID;
+        neither the receipt nor the candidate is approval or authorization.
         """
 
         registry = self.brand_registry()
@@ -181,6 +183,7 @@ class DesignManager:
             catalog=catalog,
             assets={candidate.document.asset_refs[0].asset_id: product_bytes},
             brand_registry=registry,
+            preview=NativePreviewArtifact.from_candidate(candidate, profile),
         )
 
     def repository(self) -> DesignRepository:

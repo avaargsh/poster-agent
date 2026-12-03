@@ -78,6 +78,7 @@ from .models import (
     VersionedDesignDocument,
     format_price_text,
 )
+from .native_preview_receipt import NativePreviewArtifact, NativePreviewReceipt
 from .pinned_template_source import verify_initial_geometry
 from .proposals import EditProposalRequest, application_command
 from .rendering import ALLOWED_FORMATS, DesignRenderError, render_svg
@@ -331,6 +332,7 @@ CREATE TABLE IF NOT EXISTS design_versioned_candidates (
     asset_manifest_digest TEXT NOT NULL CHECK (length(asset_manifest_digest) = 64),
     document_json TEXT NOT NULL,
     created_at TEXT NOT NULL,
+    preview_receipt_sha256 TEXT CHECK (length(preview_receipt_sha256) = 64),
     CHECK (
         (brand_id IS NULL AND brand_version IS NULL AND brand_digest IS NULL)
         OR
@@ -347,6 +349,16 @@ CREATE TABLE IF NOT EXISTS design_versioned_candidate_assets (
     media_type TEXT NOT NULL CHECK (media_type IN ('image/png', 'image/jpeg', 'image/webp')),
     byte_size INTEGER NOT NULL CHECK (byte_size BETWEEN 1 AND 8388608),
     PRIMARY KEY (document_id, asset_id),
+    FOREIGN KEY (document_id) REFERENCES design_versioned_candidates(document_id)
+        ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS design_versioned_candidate_previews (
+    document_id TEXT PRIMARY KEY,
+    preview_sha256 TEXT NOT NULL UNIQUE CHECK (length(preview_sha256) = 64),
+    receipt_json TEXT NOT NULL,
+    binding_sha256 TEXT NOT NULL CHECK (length(binding_sha256) = 64),
+    png BLOB NOT NULL CHECK (length(png) BETWEEN 1 AND 25165824),
     FOREIGN KEY (document_id) REFERENCES design_versioned_candidates(document_id)
         ON DELETE CASCADE
 );
@@ -471,6 +483,23 @@ class DesignRepository:
                 ):
                     raise StorageError("brand binding requires branded database version")
                 connection.executescript(_SCHEMA)
+                # Existing V3 rows have no proof of a confirmed preview. Do not
+                # fabricate provenance for them during this additive migration.
+                with_receipt = {
+                    entry["name"]
+                    for entry in connection.execute(
+                        "PRAGMA table_info(design_versioned_candidates)"
+                    )
+                }
+                if "preview_receipt_sha256" not in with_receipt:
+                    connection.execute(
+                        "ALTER TABLE design_versioned_candidates ADD COLUMN "
+                        "preview_receipt_sha256 TEXT CHECK (length(preview_receipt_sha256) = 64)"
+                    )
+                connection.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_versioned_preview_receipt "
+                    "ON design_versioned_candidates(preview_receipt_sha256)"
+                )
                 connection.execute(
                     """
                     UPDATE design_background_candidates
@@ -788,6 +817,7 @@ class DesignRepository:
         catalog: Catalog,
         assets: dict[str, bytes],
         brand_registry: BrandRegistry | None = None,
+        preview: NativePreviewArtifact | None = None,
     ) -> VersionedDesignDocument:
         """Persist an immutable V3 revision-1 candidate outside legacy approvals."""
         if type(document) is not VersionedDesignDocument or type(catalog) is not Catalog:
@@ -830,6 +860,14 @@ class DesignRepository:
             for asset_id, reference in references.items()
         }
 
+        if preview is not None:
+            if type(preview) is not NativePreviewArtifact:
+                raise InvalidCommandError("VERSIONED_PREVIEW_INVALID")
+            try:
+                preview.validate(checked)
+            except (ValidationError, OSError, TypeError, ValueError):
+                raise InvalidCommandError("VERSIONED_PREVIEW_INVALID") from None
+
         payload = checked.model_dump(mode="python")
         payload["document_id"] = f"doc_{uuid.uuid4().hex}"
         try:
@@ -842,13 +880,40 @@ class DesignRepository:
             raise InvalidCommandError("VERSIONED_CANDIDATE_INVALID") from None
 
         spec_digest, asset_manifest_digest = snapshot_digests(stored)
-        for asset_id in references:
-            self._publish_asset(sha256=digests[asset_id], raw=assets[asset_id])
-
         policy = stored.brand_policy
         created_at = _now()
         try:
             with self._write_transaction() as connection:
+                # BEGIN IMMEDIATE spans lookup and insert: concurrent exact
+                # confirmations cannot allocate two durable document IDs.
+                if preview is not None:
+                    matches = connection.execute(
+                        """SELECT c.* FROM design_versioned_candidates c
+                           LEFT JOIN design_versioned_candidate_previews p
+                           ON p.document_id=c.document_id
+                           WHERE c.preview_receipt_sha256=? OR p.preview_sha256=?""",
+                        (preview.receipt.preview_sha256, preview.receipt.preview_sha256),
+                    ).fetchall()
+                    if len(matches) > 1:
+                        raise StorageError("versioned preview identity collision")
+                    if matches:
+                        saved, evidence = self._decode_versioned_candidate(connection, matches[0])
+                        expected = stored.model_copy(update={"document_id": saved.document_id})
+                        if saved != expected or evidence != preview:
+                            raise StorageError("versioned preview replay mismatch")
+                        for asset_id, reference in references.items():
+                            if (
+                                self._read_published_asset(
+                                    sha256=digests[asset_id], byte_size=reference.byte_size
+                                )
+                                != assets[asset_id]
+                            ):
+                                raise AssetInvalidError()
+                        return saved
+                # Publish before committing SQLite references. A failed first
+                # transaction may leave only an unreferenced CAS file.
+                for asset_id in references:
+                    self._publish_asset(sha256=digests[asset_id], raw=assets[asset_id])
                 collision = connection.execute(
                     """SELECT 1 FROM designs WHERE document_id=?
                        UNION ALL
@@ -863,8 +928,9 @@ class DesignRepository:
                        (document_id, schema_version, revision, template_id,
                         template_version, template_digest, template_record,
                         brand_id, brand_version, brand_digest, spec_digest,
-                        asset_manifest_digest, document_json, created_at)
-                       VALUES (?, 3, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        asset_manifest_digest, document_json, created_at,
+                        preview_receipt_sha256)
+                       VALUES (?, 3, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         stored.document_id,
                         record.binding.template_id,
@@ -878,6 +944,7 @@ class DesignRepository:
                         asset_manifest_digest,
                         stored.model_dump_json(),
                         created_at,
+                        preview.receipt.preview_sha256 if preview else None,
                     ),
                 )
                 for asset_id, reference in references.items():
@@ -891,6 +958,19 @@ class DesignRepository:
                             digests[asset_id],
                             reference.media_type,
                             reference.byte_size,
+                        ),
+                    )
+                if preview is not None:
+                    connection.execute(
+                        """INSERT INTO design_versioned_candidate_previews
+                           (document_id, preview_sha256, receipt_json, binding_sha256, png)
+                           VALUES (?, ?, ?, ?, ?)""",
+                        (
+                            stored.document_id,
+                            preview.receipt.preview_sha256,
+                            preview.receipt.model_dump_json(),
+                            preview.binding_digest(stored),
+                            preview.png,
                         ),
                     )
         except sqlite3.Error:
@@ -1064,6 +1144,22 @@ class DesignRepository:
 
     def get_versioned_candidate(self, document_id: str) -> VersionedDesignDocument:
         """Read and revalidate one immutable V3 candidate; no legacy fallback."""
+        document, _ = self._read_versioned_candidate(document_id)
+        return document
+
+    def read_versioned_candidate_preview(self, document_id: str) -> NativePreviewArtifact:
+        """Return original verified PNG and provenance, never regenerate or approve."""
+        document, preview = self._read_versioned_candidate(document_id)
+        if preview is None:
+            raise NotFoundError("versioned candidate has no confirmed preview")
+        for reference in document.asset_refs:
+            raw = self._read_published_asset(sha256=reference.sha256, byte_size=reference.byte_size)
+            self._validate_versioned_asset(raw, reference)
+        return preview
+
+    def _read_versioned_candidate(
+        self, document_id: str
+    ) -> tuple[VersionedDesignDocument, NativePreviewArtifact | None]:
         if not _valid_document_id(document_id):
             raise NotFoundError()
         try:
@@ -1075,65 +1171,98 @@ class DesignRepository:
                 ).fetchone()
                 if row is None:
                     raise NotFoundError()
-                try:
-                    document = VersionedDesignDocument.model_validate_json(row["document_json"])
-                    if (
-                        document.document_id != document_id
-                        or document.revision != row["revision"]
-                        or row["schema_version"] != 3
-                    ):
-                        raise StorageError("versioned candidate identity mismatch")
-                    binding = document.source.binding
-                    if (
-                        row["template_id"] != binding.template_id
-                        or row["template_version"] != binding.version
-                        or not hmac.compare_digest(row["template_digest"], binding.digest)
-                        or type(row["template_record"]) is not bytes
-                    ):
-                        raise StorageError("versioned template anchor mismatch")
-                    pinned_catalog = Catalog(((binding, row["template_record"]),))
-                    verify_initial_geometry(document, document.source, pinned_catalog)
-
-                    policy = document.brand_policy
-                    stored_brand = (row["brand_id"], row["brand_version"], row["brand_digest"])
-                    expected_brand = (
-                        (policy.pin.brand_id, policy.pin.version, policy.pin.digest)
-                        if policy is not None
-                        else (None, None, None)
-                    )
-                    if stored_brand != expected_brand:
-                        raise StorageError("versioned brand anchor mismatch")
-                    if policy is not None:
-                        validate_brand_document(document, kit=policy.kit, pin=policy.pin)
-
-                    spec_digest, asset_manifest_digest = snapshot_digests(document)
-                    if not hmac.compare_digest(
-                        row["spec_digest"], spec_digest
-                    ) or not hmac.compare_digest(
-                        row["asset_manifest_digest"], asset_manifest_digest
-                    ):
-                        raise StorageError("versioned snapshot digest mismatch")
-
-                    asset_rows = connection.execute(
-                        """SELECT asset_id, sha256, media_type, byte_size
-                           FROM design_versioned_candidate_assets WHERE document_id=?""",
-                        (document_id,),
-                    ).fetchall()
-                    indexed = {
-                        item["asset_id"]: (item["sha256"], item["media_type"], item["byte_size"])
-                        for item in asset_rows
-                    }
-                    expected_assets = {
-                        item.asset_id: (item.sha256, item.media_type, item.byte_size)
-                        for item in document.asset_refs
-                    }
-                    if indexed != expected_assets:
-                        raise StorageError("versioned asset index mismatch")
-                    return document
-                except (ValidationError, CatalogError, BrandPolicyError, TypeError, ValueError):
-                    raise StorageError("invalid versioned candidate snapshot") from None
+                return self._decode_versioned_candidate(connection, row)
         except sqlite3.Error:
             raise StorageError() from None
+
+    def _decode_versioned_candidate(
+        self, connection: sqlite3.Connection, row: sqlite3.Row
+    ) -> tuple[VersionedDesignDocument, NativePreviewArtifact | None]:
+        document_id = row["document_id"]
+        try:
+            document = VersionedDesignDocument.model_validate_json(row["document_json"])
+            if (
+                document.document_id != document_id
+                or document.revision != row["revision"]
+                or row["schema_version"] != 3
+            ):
+                raise StorageError("versioned candidate identity mismatch")
+            binding = document.source.binding
+            if (
+                row["template_id"] != binding.template_id
+                or row["template_version"] != binding.version
+                or not hmac.compare_digest(row["template_digest"], binding.digest)
+                or type(row["template_record"]) is not bytes
+            ):
+                raise StorageError("versioned template anchor mismatch")
+            pinned_catalog = Catalog(((binding, row["template_record"]),))
+            verify_initial_geometry(document, document.source, pinned_catalog)
+
+            policy = document.brand_policy
+            stored_brand = (row["brand_id"], row["brand_version"], row["brand_digest"])
+            expected_brand = (
+                (policy.pin.brand_id, policy.pin.version, policy.pin.digest)
+                if policy is not None
+                else (None, None, None)
+            )
+            if stored_brand != expected_brand:
+                raise StorageError("versioned brand anchor mismatch")
+            if policy is not None:
+                validate_brand_document(document, kit=policy.kit, pin=policy.pin)
+
+            spec_digest, asset_manifest_digest = snapshot_digests(document)
+            if not hmac.compare_digest(row["spec_digest"], spec_digest) or not hmac.compare_digest(
+                row["asset_manifest_digest"], asset_manifest_digest
+            ):
+                raise StorageError("versioned snapshot digest mismatch")
+
+            asset_rows = connection.execute(
+                """SELECT asset_id, sha256, media_type, byte_size
+                   FROM design_versioned_candidate_assets WHERE document_id=?""",
+                (document_id,),
+            ).fetchall()
+            indexed = {
+                item["asset_id"]: (item["sha256"], item["media_type"], item["byte_size"])
+                for item in asset_rows
+            }
+            expected_assets = {
+                item.asset_id: (item.sha256, item.media_type, item.byte_size)
+                for item in document.asset_refs
+            }
+            if indexed != expected_assets:
+                raise StorageError("versioned asset index mismatch")
+            evidence = self._decode_versioned_preview(connection, row, document)
+            return document, evidence
+        except (ValidationError, CatalogError, BrandPolicyError, TypeError, ValueError):
+            raise StorageError("invalid versioned candidate snapshot") from None
+
+    def _decode_versioned_preview(
+        self, connection: sqlite3.Connection, row: sqlite3.Row, document: VersionedDesignDocument
+    ) -> NativePreviewArtifact | None:
+        item = connection.execute(
+            "SELECT * FROM design_versioned_candidate_previews WHERE document_id=?",
+            (document.document_id,),
+        ).fetchone()
+        marker = row["preview_receipt_sha256"]
+        if marker is None and item is None:
+            return None
+        if marker is None or item is None:
+            raise StorageError("versioned preview anchor missing")
+        try:
+            receipt = NativePreviewReceipt.model_validate_json(item["receipt_json"])
+            artifact = NativePreviewArtifact(receipt, item["png"])
+            artifact.validate(document)
+            if (
+                not hmac.compare_digest(marker, receipt.preview_sha256)
+                or not hmac.compare_digest(item["preview_sha256"], receipt.preview_sha256)
+                or not hmac.compare_digest(
+                    item["binding_sha256"], artifact.binding_digest(document)
+                )
+            ):
+                raise ValueError("versioned preview binding mismatch")
+        except (ValidationError, OSError, TypeError, ValueError):
+            raise StorageError("invalid versioned preview evidence") from None
+        return artifact
 
     def read_versioned_candidate_assets(
         self, document: VersionedDesignDocument

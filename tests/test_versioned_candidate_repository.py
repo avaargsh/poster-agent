@@ -277,3 +277,24 @@ def test_versioned_candidate_is_not_visible_to_legacy_document_apis(repo):
     with pytest.raises(NotFoundError):
         repo.get(stored.document_id)
     assert row_count(repo, "designs") == 0
+
+
+def test_pre_receipt_v3_schema_migrates_without_fabricating_confirmation(repo):
+    raw = png_bytes()
+    stored = repo.create_versioned_candidate(
+        candidate(raw), catalog=CATALOG, assets={"product": raw}
+    )
+    with sqlite3.connect(repo.db_path) as db:
+        db.execute("DROP TABLE design_versioned_candidate_previews")
+        db.execute("DROP INDEX idx_versioned_preview_receipt")
+        db.execute("ALTER TABLE design_versioned_candidates DROP COLUMN preview_receipt_sha256")
+    reopened = DesignRepository(repo.db_path, repo.asset_dir)
+    assert reopened.get_versioned_candidate(stored.document_id) == stored
+    assert reopened.read_versioned_candidate_assets(stored) == {"product": raw}
+    with pytest.raises(NotFoundError):
+        reopened.read_versioned_candidate_preview(stored.document_id)
+    assert row_count(reopened, "design_versioned_candidate_previews") == 0
+    second = reopened.create_versioned_candidate(
+        candidate(raw), catalog=CATALOG, assets={"product": raw}
+    )
+    assert second.document_id != stored.document_id
