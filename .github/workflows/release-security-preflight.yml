@@ -2568,6 +2568,24 @@ jobs:
                          "opt-einsum": "3.3.0", "safetensors": "0.7.0"},
               "pypi": {"protobuf": "6.33.6"},
           }
+          # Observed in validation run 47048753408; independent upstream attestation still pending.
+          pinned = {
+              "networkx": (
+                  "networkx-3.6.1-py3-none-any.whl",
+                  "d47fbf302e7d9cbbb9e2555a0d267983d2aa476bac30e90dfbe5669bd57f3762", 2068504),
+              "opt-einsum": (
+                  "opt_einsum-3.3.0-py3-none-any.whl",
+                  "2455e59e3947d3c275477df7f5205b30635e266fe6dc300e3d9f9646bfcea147", 65486),
+              "paddlepaddle": (
+                  "paddlepaddle-3.2.0-cp312-cp312-linux_x86_64.whl",
+                  "2c17f675a25ebd0675f703f7b82777ea92db0c360bd55a5c6b2dfaad7bc3f260", 189034109),
+              "safetensors": (
+                  "safetensors-0.7.0-cp38-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+                  "dac7252938f0696ddea46f5e855dd3138444e82236e3be475f54929f0c510d48", 507152),
+              "protobuf": (
+                  "protobuf-6.33.6-cp39-abi3-manylinux2014_x86_64.whl",
+                  "e9db7e292e0ab79dd108d7f1a94fe31601ce1ee3f7b79e0692043423020b0593", 323436),
+          }
           rows = []
           requirements = []
           for source, names in expected.items():
@@ -2592,6 +2610,7 @@ jobs:
                       for chunk in iter(lambda: f.read(1024 * 1024), b""):
                           h.update(chunk)
                   digest = h.hexdigest()
+                  assert (wheel.name, digest, wheel.stat().st_size) == pinned[name], f"artifact drift: {name}"
                   requirements.append(f"{name}=={version} --hash=sha256:{digest}")
                   rows.append({"name": name, "version": version, "file": wheel.name,
                                "source_index": source, "sha256": digest, "bytes": wheel.stat().st_size,
@@ -2602,7 +2621,7 @@ jobs:
           # A deliberately wrong hash on a small public wheel proves the install rejects drift.
           (root / "bad-hash.txt").write_text("networkx==3.6.1 --hash=sha256:" + "0" * 64 + "\n")
           print("OCR_WHEELHOUSE_RECEIPT=" + json.dumps(rows, sort_keys=True))
-          print("Five observed SHA256 values are candidate pins, not independent vendor attestation.")
+          print("Five previously observed SHA256 values matched; not independent vendor attestation.")
           PY
       - name: Build isolated OCR candidate through offline hash-checked install
         shell: bash
@@ -2624,7 +2643,11 @@ jobs:
           RUN --network=none --mount=type=bind,from=wheelhouse,target=/wheelhouse,ro uv --offline --no-cache venv --python /app/.venv/bin/python /tmp/hash-probe && if uv --offline --no-cache pip install --python /tmp/hash-probe/bin/python --no-index --find-links /wheelhouse/vendor --no-deps --require-hashes -r /wheelhouse/bad-hash.txt > /tmp/hash-rejection.log 2>&1; then exit 1; fi && grep -Ei 'hash mismatch|hashes.*do not match|hashes.*did not match|hash.*verification failed|hashes? (were|was) not (as )?expected' /tmp/hash-rejection.log && rm -rf /tmp/hash-probe /tmp/hash-rejection.log
           RUN --network=none --mount=type=bind,from=wheelhouse,target=/wheelhouse,ro uv --offline --no-cache pip install --python .venv/bin/python --no-index --find-links /wheelhouse/vendor --find-links /wheelhouse/pypi --no-deps --require-hashes -r /wheelhouse/requirements.txt && uv --offline --no-cache pip check --python .venv/bin/python && uv --offline --no-cache sync --locked --no-dev --extra ocr --extra raster --inexact --check
           """
-          Path(sys.argv[1]).write_text(original[:i] + new + original[j:])
+          candidate = original[:i] + new + original[j:]
+          import_check = 'RUN python -c "import cairosvg, paddle, paddleocr;'
+          assert candidate.count(import_check) == 1
+          candidate = candidate.replace(import_check, 'RUN --network=none DISABLE_MODEL_SOURCE_CHECK=True python -c "import cairosvg, paddle, paddleocr;')
+          Path(sys.argv[1]).write_text(candidate)
           PY
           docker build --platform linux/amd64 --target ocr --progress plain \
             --build-context "wheelhouse=$RUNNER_TEMP/ocr-wheelhouse" \
@@ -2634,6 +2657,7 @@ jobs:
         run: |
           set -euo pipefail
           docker run --rm -i --network none --cap-drop ALL --security-opt no-new-privileges \
+            -e DISABLE_MODEL_SOURCE_CHECK=True \
             --entrypoint /app/.venv/bin/python "$CANDIDATE_IMAGE" - <<'PY'
           import importlib.metadata as md
           import json
@@ -2642,23 +2666,40 @@ jobs:
           import subprocess
           import tomllib
           from pathlib import Path
-          import cv2
-          import paddle
-          import paddleocr
-          import cairosvg
 
           extra = {"paddlepaddle": "3.2.0", "networkx": "3.6.1", "opt-einsum": "3.3.0",
                    "safetensors": "0.7.0", "protobuf": "6.33.6"}
           locked = {r["name"]: r["version"] for r in tomllib.loads(Path("/app/uv.lock").read_text())["package"]}
-          installed = {}
-          for d in md.distributions():
-              name = re.sub(r"[-_.]+", "-", d.metadata["Name"].lower())
-              assert name not in installed, "duplicate distribution"
-              installed[name] = d.version
+          # Deduplicate only repeated discovery of the SAME physical metadata directory.
+          # A second directory for the same project remains a hard failure.
+          def physical_distributions():
+              physical = {}
+              repeated = 0
+              for d in md.distributions():
+                  name = re.sub(r"[-_.]+", "-", d.metadata["Name"].lower())
+                  assert isinstance(d, md.PathDistribution)
+                  record = (d.version, Path(d._path).resolve(strict=True))
+                  if name in physical:
+                      assert physical[name] == record, f"distinct metadata for {name}"
+                      repeated += 1
+                  else:
+                      physical[name] = record
+              return physical, repeated
+
+          before, repeated_before = physical_distributions()
+          installed = {n: r[0] for n, r in before.items()}
+          print("PRE_IMPORT_METADATA=" + json.dumps({"physical": len(before), "repeated_discoveries": repeated_before}))
           assert len(installed) == 102
           assert {n: v for n, v in installed.items() if n not in locked} == extra
           assert len(set(installed) & set(locked)) == 97
           assert all(v == locked[n] for n, v in installed.items() if n in locked)
+          import cv2
+          import paddle
+          import paddleocr
+          import cairosvg
+          after, repeated_after = physical_distributions()
+          print("POST_IMPORT_METADATA=" + json.dumps({"physical": len(after), "repeated_discoveries": repeated_after}))
+          assert before == after, "imports changed physical distribution metadata"
           cv_names = {"opencv-python", "opencv-python-headless", "opencv-contrib-python", "opencv-contrib-python-headless"}
           assert set(installed) & cv_names == {"opencv-contrib-python"}
           assert installed["opencv-contrib-python"] == "4.10.0.84" and cv2.__version__ == "4.10.0"
@@ -2673,7 +2714,8 @@ jobs:
           assert cairosvg.__version__ == "2.9.1" and os.getuid() == 10001
           print("OCR_WHEELHOUSE_RUNTIME=" + json.dumps({
               "status": "PASS", "locked_versions": 97, "exact_extra_versions": extra,
-              "installed": len(installed), "cv2_provider": "opencv-contrib-python",
+              "installed": len(installed), "repeated_discoveries_before": repeated_before,
+              "repeated_discoveries_after": repeated_after, "cv2_provider": "opencv-contrib-python",
               "missing_elf_dependencies": 0, "model_inference": "NOT_RUN",
               "publication_authorized": False}, sort_keys=True))
           PY
