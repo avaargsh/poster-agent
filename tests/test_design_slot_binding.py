@@ -24,7 +24,9 @@ def image_bytes(fmt="PNG", size=(12, 10)):
 
 def inputs(raw, **changes):
     return replace(
-        TemplateInputs("新品", Decimal("129.00"), "product", hashlib.sha256(raw).hexdigest(), "立即选购"),
+        TemplateInputs(
+            "新品", Decimal("129.00"), "product", hashlib.sha256(raw).hexdigest(), "立即选购"
+        ),
         **changes,
     )
 
