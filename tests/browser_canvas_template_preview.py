@@ -82,9 +82,10 @@ def exercise(client, directory):
                     assert response.headers["x-template-preview-only"] == "true"
                     assert response.headers["x-design-release-ready"] == "false"
                     assert response.headers["x-template-sha256"] == pin["digest"]
-                    assert response.headers["x-preview-svg-sha256"] == hashlib.sha256(
-                        response.body()
-                    ).hexdigest()
+                    assert (
+                        response.headers["x-preview-svg-sha256"]
+                        == hashlib.sha256(response.body()).hexdigest()
+                    )
                     expect(image).to_have_attribute("src", re.compile(r"^blob:"))
                     dimensions = image.evaluate(
                         "async img => { await img.decode(); "
