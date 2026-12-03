@@ -3,7 +3,6 @@
 import pytest
 from pydantic import ValidationError
 from pydantic_core import PydanticSerializationError
-
 from test_design_pinned_template_source import CATALOG, PIN, candidate
 
 from app.designs.models import (
