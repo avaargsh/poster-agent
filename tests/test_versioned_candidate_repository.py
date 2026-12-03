@@ -131,6 +131,10 @@ def test_v3_candidate_persists_brand_template_and_assets_across_restart(repo):
     assert stored.document_id != document.document_id
     assert stored.revision == 1
     assert stored.source.binding == PIN
+    with sqlite3.connect(repo.db_path) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 0
+        assert connection.execute("SELECT COUNT(*) FROM designs").fetchone()[0] == 0
+        assert connection.execute("SELECT COUNT(*) FROM design_brand_bindings").fetchone()[0] == 0
 
     with sqlite3.connect(repo.db_path) as connection:
         row = connection.execute(
@@ -188,7 +192,7 @@ def test_asset_bytes_must_match_snapshot_before_publication(repo):
     raw = png_bytes()
     document = candidate(raw)
     with pytest.raises(AssetInvalidError):
-        repo.create_versioned_candidate(document, catalog=CATALOG, assets={"product": png_bytes()})
+        repo.create_versioned_candidate(document, catalog=CATALOG, assets={"product": raw + b"corrupt"})
     assert row_count(repo, "design_versioned_candidates") == 0
     assert list(repo.asset_dir.iterdir()) == []
 
