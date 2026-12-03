@@ -491,7 +491,7 @@ def draft_navigation_guard(page, origin: str, product: bytes):
         assert parse_qs(urlparse(page.url).query)["document"] == [first]
         assert not requests, requests
 
-    page.locator(".canvas-open summary").click()
+    page.get_by_text("打开已有设计", exact=True).click()
     page.get_by_label("打开设计 ID", exact=True).fill(second)
     cancel(lambda: page.get_by_role("button", name="打开设计", exact=True).click())
     cancel(
@@ -610,7 +610,7 @@ def mobile_preview_handoff(page, origin: str, product: bytes, screenshots: Path)
     second = create("手机再次创建")
     assert first != second
 
-    page.locator(".canvas-open summary").click()
+    page.get_by_text("打开已有设计", exact=True).click()
     page.get_by_label("打开设计 ID", exact=True).fill(first)
     page.get_by_role("button", name="打开设计", exact=True).click()
     revealed()
@@ -960,7 +960,7 @@ def run(origin: str, screenshots: Path):
             old_id = old["document"]["document_id"]
             new_id = new["document"]["document_id"]
             page.route(f"**/api/designs/{old_id}", lambda route: held.append(route))
-            page.locator(".canvas-open summary").click()
+            page.get_by_text("打开已有设计", exact=True).click()
             page.get_by_label("打开设计 ID", exact=True).fill(old_id)
             page.get_by_role("button", name="打开设计", exact=True).click()
             page.wait_for_function(
