@@ -20,14 +20,16 @@ from .template_identity import TemplateBinding
 SCHEMA = "poster-template-record/candidate-1"
 MAX_RECORD = 65536
 _KINDS = MappingProxyType({"title": "text", "product": "image", "price": "price", "cta": "text"})
-_BUILTIN_DIGESTS = MappingProxyType({
-    "hero-portrait-layout2": "ac5f014f1aa40f5c91b680904b2c7bcc908effad9c446df1433ea28fff6533ae",
-    "hero-square-layout2": "8ec3aee5296b6931ee45c09ebcee4adb69d5ccf3925c2d816ea66340d72c96e6",
-    "offer-portrait-layout2": "c6ca9523803b3a27e2584f4d099da5ec79f2aeeffcc489c649887cc59adb2adf",
-    "offer-square-layout2": "1c51791fcc2f097007dd627882de2c9043dc747f9c2a524b58b077e12798122d",
-    "split-portrait-layout2": "b1043a035dfae24ee568575a66640283d7952cd64fcfce92285badc63303cd83",
-    "split-square-layout2": "a77fb405e4e8087064e949cc08957ff488e9422cb66ca71c426b6df12b41a771",
-})
+_BUILTIN_DIGESTS = MappingProxyType(
+    {
+        "hero-portrait-layout2": "ac5f014f1aa40f5c91b680904b2c7bcc908effad9c446df1433ea28fff6533ae",
+        "hero-square-layout2": "8ec3aee5296b6931ee45c09ebcee4adb69d5ccf3925c2d816ea66340d72c96e6",
+        "offer-portrait-layout2": "c6ca9523803b3a27e2584f4d099da5ec79f2aeeffcc489c649887cc59adb2adf",
+        "offer-square-layout2": "1c51791fcc2f097007dd627882de2c9043dc747f9c2a524b58b077e12798122d",
+        "split-portrait-layout2": "b1043a035dfae24ee568575a66640283d7952cd64fcfce92285badc63303cd83",
+        "split-square-layout2": "a77fb405e4e8087064e949cc08957ff488e9422cb66ca71c426b6df12b41a771",
+    }
+)
 
 
 class CatalogError(ValueError):
