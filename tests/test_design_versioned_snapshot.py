@@ -39,13 +39,20 @@ def test_explicit_version_and_source_required():
             VersionedDesignDocument.model_validate(payload)
     for version in (1, 2, "3", True):
         with pytest.raises(ValidationError):
-            VersionedDesignDocument.model_validate(versioned_payload() | {"schema_version": version})
+            VersionedDesignDocument.model_validate(
+                versioned_payload() | {"schema_version": version}
+            )
 
 
-@pytest.mark.parametrize("change", [
-    {"template_version": True}, {"template_version": 0},
-    {"template_digest": "bad"}, {"template_digest": "A" * 64},
-])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"template_version": True},
+        {"template_version": 0},
+        {"template_digest": "bad"},
+        {"template_digest": "A" * 64},
+    ],
+)
 def test_invalid_source_rejected(change):
     payload = versioned_payload()
     payload["source"].update(change)
@@ -59,7 +66,9 @@ def test_unbound_product_and_transient_document_rejected():
     with pytest.raises(ValidationError):
         VersionedDesignDocument.model_validate(payload)
     with pytest.raises(ValidationError):
-        VersionedDesignDocument.model_validate(versioned_payload() | {"document_id": "doc_v2_" + "a" * 56})
+        VersionedDesignDocument.model_validate(
+            versioned_payload() | {"document_id": "doc_v2_" + "a" * 56}
+        )
 
 
 def test_versioned_geometry_refuses_mismatched_explicit_pin():
@@ -77,7 +86,9 @@ def test_versioned_copy_cannot_serialize_unpinned_source():
 
 
 def test_brand_policy_roundtrip_without_legacy_conversion(legacy_snapshot):
-    doc = VersionedDesignDocument.model_validate(versioned_payload(branded=legacy_snapshot.brand_policy))
+    doc = VersionedDesignDocument.model_validate(
+        versioned_payload(branded=legacy_snapshot.brand_policy)
+    )
     assert doc.brand_policy == legacy_snapshot.brand_policy
     assert VersionedDesignDocument.model_validate_json(doc.model_dump_json()) == doc
     with pytest.raises(ValidationError):
@@ -100,6 +111,8 @@ def test_versioned_copy_cannot_serialize_downgraded_schema():
 
 def test_model_copy_cannot_serialize_invalid_template_pin():
     doc = VersionedDesignDocument.model_validate(versioned_payload())
-    changed = doc.model_copy(update={"source": doc.source.model_copy(update={"template_version": 0})})
+    changed = doc.model_copy(
+        update={"source": doc.source.model_copy(update={"template_version": 0})}
+    )
     with pytest.raises(PydanticSerializationError):
         changed.model_dump_json()

@@ -38,9 +38,7 @@ def brand_policy() -> BrandPolicy:
     kit = BrandKit(
         brand_id="demo-brand",
         version=1,
-        palette=BrandPalette(
-            background="#ffffff", foreground="#111111", accent="#cc0000"
-        ),
+        palette=BrandPalette(background="#ffffff", foreground="#111111", accent="#cc0000"),
         font_family="Noto Sans CJK SC",
         font_weights=(700,),
         logo=None,
@@ -65,10 +63,14 @@ def candidate(raw: bytes, *, branded: bool = False, pin: TemplateBinding = PIN):
         if slot.role == "product":
             nodes.append(common | {"node_type": "image", "asset_id": "product"})
         else:
-            value = "¥129.00" if slot.role == "price" else "立即购买" if slot.role == "cta" else "新品"
+            value = (
+                "¥129.00" if slot.role == "price" else "立即购买" if slot.role == "cta" else "新品"
+            )
             color = (
-                palette.accent if slot.role == "price" else palette.foreground
-            ) if palette else "#111111"
+                (palette.accent if slot.role == "price" else palette.foreground)
+                if palette
+                else "#111111"
+            )
             nodes.append(
                 common
                 | {
@@ -141,9 +143,7 @@ def test_v3_candidate_persists_brand_template_and_assets_across_restart(repo):
             (stored.document_id,),
         ).fetchone()
         assert row[:4] == (3, PIN.template_id, PIN.version, PIN.digest)
-        assert row[4:7] == (
-            policy.pin.brand_id, policy.pin.version, policy.pin.digest
-        )
+        assert row[4:7] == (policy.pin.brand_id, policy.pin.version, policy.pin.digest)
         assert all(len(value) == 64 for value in row[7:])
 
     reopened = DesignRepository(repo.db_path, repo.asset_dir)
@@ -181,9 +181,7 @@ def test_unknown_template_pin_is_rejected_before_asset_publication(repo):
     forged = TemplateBinding(PIN.template_id, PIN.version, "0" * 64)
     document = candidate(raw, pin=forged)
     with pytest.raises(InvalidCommandError):
-        repo.create_versioned_candidate(
-            document, catalog=CATALOG, assets={"product": raw}
-        )
+        repo.create_versioned_candidate(document, catalog=CATALOG, assets={"product": raw})
     assert row_count(repo, "design_versioned_candidates") == 0
     assert list(repo.asset_dir.iterdir()) == []
 
@@ -192,9 +190,7 @@ def test_asset_bytes_must_match_snapshot_before_publication(repo):
     raw = png_bytes()
     document = candidate(raw)
     with pytest.raises(AssetInvalidError):
-        repo.create_versioned_candidate(
-            document, catalog=CATALOG, assets={"product": png_bytes()}
-        )
+        repo.create_versioned_candidate(document, catalog=CATALOG, assets={"product": png_bytes()})
     assert row_count(repo, "design_versioned_candidates") == 0
     assert list(repo.asset_dir.iterdir()) == []
 
@@ -220,9 +216,7 @@ def test_candidate_and_asset_index_rollback_together(repo):
                BEGIN SELECT RAISE(ABORT, 'injected index failure'); END"""
         )
     with pytest.raises(StorageError):
-        repo.create_versioned_candidate(
-            candidate(raw), catalog=CATALOG, assets={"product": raw}
-        )
+        repo.create_versioned_candidate(candidate(raw), catalog=CATALOG, assets={"product": raw})
     assert row_count(repo, "design_versioned_candidates") == 0
     assert row_count(repo, "design_versioned_candidate_assets") == 0
 
