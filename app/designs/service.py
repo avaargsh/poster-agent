@@ -1,10 +1,12 @@
 """Process-local lifecycle ownership for the persistent design store.
 
 The web application constructs one :class:`DesignManager` per lifespan.  The
-manager is deliberately lazy: constructing it does not create directories,
-open SQLite or claim a lock.  The first design request acquires exclusive
-POSIX locks for both the database and the asset directory, then constructs the
-repository.  Legacy poster requests therefore never touch design storage.
+manager is deliberately lazy about design storage: constructing it does not
+create directories, open SQLite or claim a lock. An explicitly configured
+read-only brand registry is snapshotted at startup independently. The first
+storage-backed request acquires exclusive POSIX locks for both the database
+and asset directory, then constructs the repository. Legacy poster requests
+and brand catalog reads therefore never touch design storage.
 
 The lock files stay on disk after release.  Removing them could let two
 processes lock different inodes for the same logical path.
@@ -12,18 +14,28 @@ processes lock different inodes for the same logical path.
 
 from __future__ import annotations
 
+import logging
 import os
 import stat
 import threading
+from decimal import Decimal
 from pathlib import Path
 from typing import BinaryIO
 
+from .brand_registry import (
+    EMPTY_BRAND_REGISTRY,
+    BrandRegistry,
+    BrandRegistryUnavailable,
+    load_brand_registry,
+)
 from .errors import DesignError
+from .models import BrandKitBinding, DesignDocument
 from .repository import DesignRepository
 
 DEFAULT_DESIGN_DB = "data/designs.sqlite3"
 DEFAULT_DESIGN_ASSET_DIR = "data/design-assets"
 _LOCK_SUFFIX = ".poster-agent-design.lock"
+logger = logging.getLogger(__name__)
 
 
 class DesignStorageBusy(DesignError):
@@ -69,7 +81,17 @@ def create_design_manager() -> "DesignManager":
 
     db_value = os.getenv("POSTER_DESIGN_DB", "").strip() or DEFAULT_DESIGN_DB
     asset_value = os.getenv("POSTER_DESIGN_ASSET_DIR", "").strip() or DEFAULT_DESIGN_ASSET_DIR
-    return DesignManager(db_value, asset_value)
+    registry_path = os.getenv("POSTER_DESIGN_BRAND_REGISTRY_FILE", "").strip()
+    registry: BrandRegistry | None = EMPTY_BRAND_REGISTRY
+    if registry_path:
+        try:
+            registry = load_brand_registry(_absolute_path(registry_path))
+        except BrandRegistryUnavailable:
+            # Fail closed for brand selection, but preserve legacy V1 service.
+            # Do not log paths, contents, or validation values from the file.
+            logger.warning("brand registry is unavailable")
+            registry = None
+    return DesignManager(db_value, asset_value, brand_registry=registry)
 
 
 class DesignManager:
@@ -79,13 +101,42 @@ class DesignManager:
         self,
         db_path: str | os.PathLike[str],
         asset_dir: str | os.PathLike[str],
+        *,
+        brand_registry: BrandRegistry | None = EMPTY_BRAND_REGISTRY,
     ) -> None:
+        self._brand_registry = brand_registry
         self.db_path = _absolute_path(db_path)
         self.asset_dir = _absolute_path(asset_dir)
         self._mutex = threading.Lock()
         self._repository: DesignRepository | None = None
         self._lock_streams: list[BinaryIO] = []
         self._closed = False
+
+    def brand_registry(self) -> BrandRegistry:
+        """Return the startup snapshot without initializing design storage."""
+
+        with self._mutex:
+            if self._closed:
+                raise DesignStorageUnavailable("design service has been closed")
+            if self._brand_registry is None:
+                raise BrandRegistryUnavailable()
+            return self._brand_registry
+
+    def create_branded(
+        self,
+        *,
+        brand_pin: BrandKitBinding,
+        title: str,
+        price: Decimal,
+        product_bytes: bytes,
+        cta: str | None = None,
+    ) -> DesignDocument:
+        """Internal creation seam: resolve the registered exact pin first."""
+
+        policy = self.brand_registry().resolve(brand_pin)
+        return self.repository().create(
+            title=title, price=price, product_bytes=product_bytes, cta=cta, brand_policy=policy
+        )
 
     def repository(self) -> DesignRepository:
         """Return the repository, initializing storage exactly once.
