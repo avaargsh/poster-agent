@@ -51,3 +51,17 @@ approval yet. See [Brand Kit](design-brand-kit-v1.md).
 ## Evidence limits
 
 Prior local 288 design-candidate, 47 migration/recovery and 11 process-ownership tests were isolated experiments in non-lockfile environments; they are not full product CI or a completed migration. The first increment's five focused local tests ran against a transcribed initialization slice with a reduced SQLite schema, not the full repository; hosted tests must import the actual DesignRepository. No schema migration, model inference or quality approval claimed.
+
+## Brand registry increment (candidate stacked on #259)
+
+An optional local operator-owned manifest registers exact BrandPolicy entries
+once per service lifespan. Duplicate ID/version and mismatched digest fail the
+whole registry, while invalid configuration does not break unrelated V1
+storage. A read-only local catalog exposes only structured metadata and marks
+public V2 creation disabled. DesignManager selects by the exact typed pin before
+opening storage; repository creation and its existing anchor/transaction remain
+the only write path. Existing snapshots never consult the mutable operator
+configuration again. This is not a cross-deployment immutable publication
+history, signed registry, tenant authorization or a Logo asset catalogue.
+Public brand-bound creation remains gated on V2 Canvas and template/asset
+integration, plus independent review.
