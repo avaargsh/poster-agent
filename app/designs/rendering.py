@@ -16,7 +16,7 @@ from io import BytesIO
 from typing import Iterable
 from xml.sax.saxutils import escape
 
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from .models import (
     MAX_ASSET_BYTES,
@@ -58,7 +58,9 @@ def _number(value: float) -> str:
     return repr(value)
 
 
-def _png_data_uri(asset_id: str, raw: bytes, ref: AssetRef) -> str:
+def _png_data_uri(
+    asset_id: str, raw: bytes, ref: AssetRef, *, normalize_orientation: bool = False
+) -> str:
     if not raw:
         raise AssetValidationError(f"asset {asset_id} is empty")
     if len(raw) > MAX_ASSET_BYTES:
@@ -97,7 +99,13 @@ def _png_data_uri(asset_id: str, raw: bytes, ref: AssetRef) -> str:
                         f"asset {asset_id} media_type does not match decoded format"
                     )
                 image.load()
+                if normalize_orientation:
+                    # Verify the original asset above; orientation is only a
+                    # presentation transform of these already bounded pixels.
+                    ImageOps.exif_transpose(image, in_place=True)
                 normalized = image.convert("RGBA")
+                if normalize_orientation:
+                    normalized.info.pop("exif", None)
     except AssetValidationError:
         raise
     except (Image.DecompressionBombError, UnidentifiedImageError, OSError, SyntaxError, ValueError):
@@ -187,8 +195,14 @@ def _visible_nodes(document: DesignDocument) -> Iterable:
     return (node for node in document.nodes if node.visible)
 
 
-def render_svg(document: DesignDocument, *, assets: dict[str, bytes]) -> str:
-    """Render a design document to a white-listed, self-contained SVG string."""
+def render_svg(
+    document: DesignDocument, *, assets: dict[str, bytes], normalize_orientation: bool = False
+) -> str:
+    """Render a document to self-contained SVG.
+
+    EXIF correction is opt-in for transient previews. Persisted V1 rendering
+    and approval byte identity retain the original default behavior.
+    """
 
     refs = {ref.asset_id: ref for ref in document.asset_refs}
     image_hrefs: dict[str, str] = {}
@@ -205,7 +219,12 @@ def render_svg(document: DesignDocument, *, assets: dict[str, bytes]) -> str:
         raw = assets[node.asset_id]
         if not isinstance(raw, (bytes, bytearray, memoryview)):
             raise AssetValidationError(f"asset {node.asset_id} must be bytes")
-        image_hrefs[node.asset_id] = _png_data_uri(node.asset_id, bytes(raw), refs[node.asset_id])
+        image_hrefs[node.asset_id] = _png_data_uri(
+            node.asset_id,
+            bytes(raw),
+            refs[node.asset_id],
+            normalize_orientation=normalize_orientation,
+        )
 
     lines = [
         (

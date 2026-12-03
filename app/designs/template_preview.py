@@ -159,7 +159,10 @@ def render_template_preview(
     """Bind server-owned geometry and verified asset bytes, then preview offline."""
     bound = bind_slots(catalog, pin, inputs, product)
     document = _renderer_input(bound)
-    svg = _clip_text_slots(render_svg(document, assets={bound.asset.asset_id: product}), bound)
+    rendered = render_svg(
+        document, assets={bound.asset.asset_id: product}, normalize_orientation=True
+    )
+    svg = _clip_text_slots(rendered, bound)
     return TemplatePreview(
         document_id=bound.document_id,
         template=bound.template.binding,
