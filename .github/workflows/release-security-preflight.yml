@@ -2197,6 +2197,7 @@ jobs:
           install -m 0755 "$work/trivy" "$RUNNER_TEMP/trivy"
           "$RUNNER_TEMP/trivy" --version
       - name: Build exact-source CPU image without model inference
+        id: build_exact_cpu_image
         env:
           TARGET: ${{ matrix.target }}
         run: |
@@ -2274,4 +2275,132 @@ jobs:
           # This is a scoped vulnerability gate, not independent release clearance.
           if counts["CRITICAL"] or counts["HIGH"]:
               raise SystemExit("HIGH/CRITICAL findings require adjudication")
+          PY
+      - name: Inspect OCR OpenCV provider contract on the scanned image
+        if: ${{ !cancelled() && matrix.target == 'ocr' && steps.build_exact_cpu_image.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt=no-new-privileges \
+            --entrypoint dpkg-query poster-security:ocr -W \
+            '-f=${Package}\t${Version}\t${Depends}\n' \
+            libgl1 libglx0 libglx-mesa0 libllvm19 libxml2 libx11-xcb1
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt=no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,noexec,size=64m --env PYTHONDONTWRITEBYTECODE=1 \
+            --entrypoint python -i poster-security:ocr - <<'PY'
+          """Validation-only OCR dependency/ELF contract. No model initialization."""
+          from __future__ import annotations
+
+          import importlib
+          import importlib.metadata as metadata
+          import json
+          import subprocess
+          import sys
+          import tomllib
+          from collections import defaultdict
+          from pathlib import Path
+
+          from packaging.requirements import Requirement
+          from packaging.utils import canonicalize_name
+
+          CV2_PROVIDERS = frozenset({
+              "opencv-python", "opencv-python-headless",
+              "opencv-contrib-python", "opencv-contrib-python-headless",
+          })
+          EXPECTED = {
+              "paddleocr": "3.3.0",
+              "paddlex": "3.3.13",
+              "opencv-contrib-python": "4.10.0.84",
+          }
+
+
+          class ContractError(Exception):
+              """Error codes are fixed, with no input contents or paths."""
+
+
+          def require(condition, code):
+              if not condition:
+                  raise ContractError(code)
+
+
+          def verify_lock(lock):
+              packages = lock["package"]
+              for name, version in EXPECTED.items():
+                  rows = [row for row in packages if row["name"] == name]
+                  require(len(rows) == 1 and rows[0]["version"] == version, "LOCK_VERSION")
+              ocr, = [row for row in packages if row["name"] == "paddleocr"]
+              px, = [row for row in packages if row["name"] == "paddlex"]
+              require(any(dep["name"] == "paddlex" and "ocr-core" in dep.get("extra", [])
+                          for dep in ocr["dependencies"]), "LOCK_OCR_EDGE")
+              require({dep["name"] for dep in px["optional-dependencies"]["ocr-core"]}
+                      & CV2_PROVIDERS == {"opencv-contrib-python"}, "LOCK_CV2_EDGE")
+
+
+          def verify_metadata(distributions):
+              by_name = defaultdict(list)
+              for dist in distributions:
+                  name = dist.metadata.get("Name")
+                  if name:
+                      by_name[canonicalize_name(name)].append(dist)
+              providers = set(by_name) & CV2_PROVIDERS
+              require(providers == {"opencv-contrib-python"}, "CV2_PROVIDER_SET")
+              for name, version in EXPECTED.items():
+                  matches = by_name[name]
+                  require(len(matches) == 1, "DIST_CARDINALITY")
+                  require(matches[0].version == version, "DIST_VERSION")
+              px = by_name["paddlex"][0]
+              specs = [Requirement(raw) for raw in (px.requires or [])]
+              active = [spec for spec in specs if canonicalize_name(spec.name) in CV2_PROVIDERS
+                        and (spec.marker is None or spec.marker.evaluate({"extra": "ocr-core"}))]
+              require(len(active) == 1 and canonicalize_name(active[0].name) == "opencv-contrib-python",
+                      "PADDLEX_CV2_REQUIREMENT")
+              require(str(active[0].specifier) == "==4.10.0.84" and active[0].url is None,
+                      "PADDLEX_CV2_PIN")
+              return by_name["opencv-contrib-python"][0]
+
+
+          def verify_cv2_runtime(provider):
+              cv2 = importlib.import_module("cv2")
+              actual = Path(cv2.__file__).resolve(strict=True)
+              owners = [Path(provider.locate_file(entry)).resolve(strict=True)
+                        for entry in (provider.files or []) if str(entry) == "cv2/__init__.py"]
+              require(owners == [actual], "CV2_MODULE_ORIGIN")
+              require(cv2.__version__ == "4.10.0", "CV2_NATIVE_VERSION")
+              binaries = [Path(provider.locate_file(entry)).resolve(strict=True)
+                          for entry in (provider.files or [])
+                          if str(entry).startswith("cv2/") and Path(str(entry)).name.startswith("cv2.")
+                          and str(entry).endswith(".so")]
+              require(len(binaries) == 1, "CV2_ELF_CARDINALITY")
+              proc = subprocess.run(["ldd", str(binaries[0])], capture_output=True, text=True,
+                                    timeout=15, check=False)
+              require(proc.returncode == 0, "CV2_LDD_FAILED")
+              missing = sum("not found" in line for line in proc.stdout.splitlines())
+              require(missing == 0, "CV2_ELF_MISSING")
+              return {"linked_libGL": any("libGL.so." in line for line in proc.stdout.splitlines()),
+                      "missing_elf_dependencies": missing}
+
+
+          def main():
+              result = {"validation_only": True, "publication_authorized": False,
+                        "headless_migration_verified": False, "model_inference": "NOT_RUN"}
+              try:
+                  with Path("/app/uv.lock").open("rb") as f:
+                      verify_lock(tomllib.load(f))
+                  provider = verify_metadata(metadata.distributions())
+                  result.update(verify_cv2_runtime(provider))
+              except ContractError as error:
+                  result.update(status="FAIL", code=str(error))
+                  print(json.dumps(result, sort_keys=True))
+                  return 1
+              except Exception:
+                  result.update(status="FAIL", code="UNEXPECTED_ENVIRONMENT_OR_METADATA")
+                  print(json.dumps(result, sort_keys=True))
+                  return 1
+              result.update(status="PASS", versions=EXPECTED)
+              print(json.dumps(result, sort_keys=True))
+              return 0
+
+
+          if __name__ == "__main__":
+              sys.exit(main())
           PY
