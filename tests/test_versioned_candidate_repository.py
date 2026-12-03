@@ -192,7 +192,9 @@ def test_asset_bytes_must_match_snapshot_before_publication(repo):
     raw = png_bytes()
     document = candidate(raw)
     with pytest.raises(AssetInvalidError):
-        repo.create_versioned_candidate(document, catalog=CATALOG, assets={"product": raw + b"corrupt"})
+        repo.create_versioned_candidate(
+            document, catalog=CATALOG, assets={"product": raw + b"corrupt"}
+        )
     assert row_count(repo, "design_versioned_candidates") == 0
     assert list(repo.asset_dir.iterdir()) == []
 
