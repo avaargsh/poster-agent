@@ -1,46 +1,22 @@
 """Candidate source metadata and initial geometry checks for versioned templates.
 
-Not yet embedded in persisted DesignDocument snapshots. A trusted caller must
+Not yet admitted by the legacy repository. A trusted caller must
 supply the catalog and pin; a matching geometry is not provenance, pixel
 validation, brand policy, or permission to approve/export.
 """
 
 from __future__ import annotations
 
-from typing import Annotated
-
-from pydantic import ConfigDict, Field
-
-from .models import DesignDocument, DocumentSource, Sha256
+from .models import DesignDocument, PinnedTemplateSource, VersionedDesignDocument
 from .template_catalog import Catalog, CatalogError, TemplateRecord
-from .template_identity import TemplateBinding
 
-
-class PinnedTemplateSource(DocumentSource):
-    """Proposed versioned source component; legacy source serialization is unchanged."""
-
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
-    template_version: Annotated[int, Field(ge=1, le=2**31 - 1)]
-    template_digest: Sha256
-
-    @property
-    def binding(self) -> TemplateBinding:
-        return TemplateBinding(self.template_id, self.template_version, self.template_digest)
-
-    @classmethod
-    def from_binding(cls, pin: TemplateBinding) -> PinnedTemplateSource:
-        if type(pin) is not TemplateBinding:
-            raise ValueError("validated template binding required")
-        return cls(
-            template_id=pin.template_id,
-            template_version=pin.version,
-            template_digest=pin.digest,
-        )
+__all__ = ["PinnedTemplateSource", "verify_initial_geometry"]
 
 
 def verify_initial_geometry(
-    document: DesignDocument, source: PinnedTemplateSource, catalog: Catalog
+    document: DesignDocument | VersionedDesignDocument,
+    source: PinnedTemplateSource,
+    catalog: Catalog,
 ) -> TemplateRecord:
     """Require exact canvas/slot geometry for a proposed initial revision.
 
@@ -50,7 +26,11 @@ def verify_initial_geometry(
     if type(source) is not PinnedTemplateSource or type(catalog) is not Catalog:
         raise CatalogError("validated source and catalog required")
     # Revalidate mutable nested document state, including business facts.
-    snapshot = DesignDocument.model_validate(document.model_dump(mode="python"))
+    if type(document) not in (DesignDocument, VersionedDesignDocument):
+        raise CatalogError("validated document required")
+    snapshot = type(document).model_validate(document.model_dump(mode="python"))
+    if isinstance(snapshot, VersionedDesignDocument) and snapshot.source != source:
+        raise CatalogError("versioned template source mismatch")
     record = catalog.resolve(source.binding)
     if snapshot.revision != 1 or snapshot.source.template_id != record.binding.template_id:
         raise CatalogError("initial revision or template identity mismatch")

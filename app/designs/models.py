@@ -22,8 +22,11 @@ from pydantic import (
     model_validator,
 )
 
+from .template_identity import TemplateBinding
+
 SCHEMA_VERSION = 1
 BRANDED_SCHEMA_VERSION = 2
+VERSIONED_SCHEMA_VERSION = 3
 TEMPLATE_ID = "square-promo-v1"
 RENDERER_VERSION = "design-svg@1"
 
@@ -235,6 +238,29 @@ class DocumentSource(BaseModel):
     template_id: Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")]
 
 
+class PinnedTemplateSource(DocumentSource):
+    """Exact versioned source component; legacy source serialization is unchanged."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True, revalidate_instances="always")
+
+    template_version: Annotated[int, Field(ge=1, le=2**31 - 1)]
+    template_digest: Sha256
+
+    @property
+    def binding(self) -> TemplateBinding:
+        return TemplateBinding(self.template_id, self.template_version, self.template_digest)
+
+    @classmethod
+    def from_binding(cls, pin: TemplateBinding) -> PinnedTemplateSource:
+        if type(pin) is not TemplateBinding:
+            raise ValueError("validated template binding required")
+        return cls(
+            template_id=pin.template_id,
+            template_version=pin.version,
+            template_digest=pin.digest,
+        )
+
+
 class TextLine(BaseModel):
     """One explicitly positioned line; the renderer never relies on auto-wrap."""
 
@@ -299,8 +325,8 @@ class RectNode(_NodeBase):
 DesignNode = Annotated[Union[TextNode, ImageNode, RectNode], Field(discriminator="node_type")]
 
 
-class DesignDocument(BaseModel):
-    """The authoritative, bounded design snapshot."""
+class _DesignSnapshot(BaseModel):
+    """Shared bounded snapshot fields and business invariants."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -316,29 +342,8 @@ class DesignDocument(BaseModel):
     # Omitting None preserves the exact V1 serialized form AND approval digests.
     brand_policy: BrandPolicy | None = Field(default=None, exclude_if=lambda value: value is None)
 
-    @field_validator("source", mode="before")
-    @classmethod
-    def reject_unsupported_source(cls, value: object) -> object:
-        # Pydantic accepts subclass instances but serializes only base fields.
-        # Legacy schemas must not silently strip a versioned template pin.
-        if isinstance(value, DocumentSource) and type(value) is not DocumentSource:
-            raise ValueError("versioned template source requires a new document schema")
-        return value
-
-    @field_serializer("source", mode="wrap")
-    def serialize_legacy_source(self, source: DocumentSource, handler):
-        # model_copy(update=...) and assignment can bypass field validation.
-        if type(source) is not DocumentSource:
-            raise ValueError("versioned template source requires a new document schema")
-        return handler(source)
-
     @model_validator(mode="after")
-    def validate_document_invariants(self) -> DesignDocument:
-        if (self.schema_version == BRANDED_SCHEMA_VERSION) != (self.brand_policy is not None):
-            raise ValueError(
-                "brand policy requires schema v2, and schema v2 requires a brand policy"
-            )
-
+    def validate_document_invariants(self) -> _DesignSnapshot:
         node_ids = [node.node_id for node in self.nodes]
         if len(node_ids) != len(set(node_ids)):
             raise ValueError("node_id values must be unique")
@@ -383,6 +388,82 @@ class DesignDocument(BaseModel):
                         f"{node.font_family} {node.font_weight}"
                     )
 
+        return self
+
+
+class DesignDocument(_DesignSnapshot):
+    """The authoritative legacy V1/V2 design snapshot."""
+
+    @field_validator("source", mode="before")
+    @classmethod
+    def reject_unsupported_source(cls, value: object) -> object:
+        # Pydantic accepts subclass instances but serializes only base fields.
+        # Legacy schemas must not silently strip a versioned template pin.
+        if isinstance(value, DocumentSource) and type(value) is not DocumentSource:
+            raise ValueError("versioned template source requires a new document schema")
+        return value
+
+    @field_serializer("source", mode="wrap")
+    def serialize_legacy_source(self, source: DocumentSource, handler):
+        # model_copy(update=...) and assignment can bypass field validation.
+        if type(source) is not DocumentSource:
+            raise ValueError("versioned template source requires a new document schema")
+        return handler(source)
+
+    @model_validator(mode="after")
+    def validate_legacy_schema(self) -> DesignDocument:
+        if (self.schema_version == BRANDED_SCHEMA_VERSION) != (self.brand_policy is not None):
+            raise ValueError(
+                "brand policy requires schema v2, and schema v2 requires a brand policy"
+            )
+        return self
+
+
+class VersionedDesignDocument(_DesignSnapshot):
+    """Explicit V3 candidate snapshot; not admitted by the legacy repository.
+
+    Exact source and bound asset metadata are structural requirements, not
+    proof of catalog authority, brand compliance, asset bytes or rendering.
+    """
+
+    schema_version: Literal[3]
+    source: PinnedTemplateSource
+
+    @field_validator("schema_version", mode="before")
+    @classmethod
+    def require_exact_version(cls, value: object) -> object:
+        if type(value) is not int or value != VERSIONED_SCHEMA_VERSION:
+            raise ValueError("explicit schema version 3 required")
+        return value
+
+    @field_serializer("schema_version")
+    def serialize_version(self, value: int) -> int:
+        if type(value) is not int or value != VERSIONED_SCHEMA_VERSION:
+            raise ValueError("explicit schema version 3 required")
+        return value
+
+    @field_validator("source", mode="before")
+    @classmethod
+    def require_exact_source(cls, value: object) -> object:
+        if isinstance(value, DocumentSource) and type(value) is not PinnedTemplateSource:
+            raise ValueError("exact versioned template source required")
+        return value
+
+    @field_serializer("source", mode="wrap")
+    def serialize_pinned_source(self, source: PinnedTemplateSource, handler):
+        if type(source) is not PinnedTemplateSource:
+            raise ValueError("exact versioned template source required")
+        return handler(PinnedTemplateSource.model_validate(source.model_dump(mode="python")))
+
+    @model_validator(mode="after")
+    def validate_versioned_schema(self) -> VersionedDesignDocument:
+        if self.document_id.startswith("doc_v2_"):
+            raise ValueError("transient template candidate identity is not persistent")
+        if any(
+            ref.sha256 is None or ref.media_type is None or ref.byte_size is None
+            for ref in self.asset_refs
+        ):
+            raise ValueError("versioned assets require complete content metadata")
         return self
 
 
