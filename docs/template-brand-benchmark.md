@@ -58,7 +58,7 @@ The command writes:
 - `template_brand_benchmark_summary.json`
 - `template_brand_benchmark_cases.csv`
 
-The explicit `workflow_dispatch` `full` path runs the dedicated `template-brand-benchmark` CPU job on the selected revision and uploads the JSON, CSV and `run_identity.txt` as the `template-brand-benchmark` artifact (3-day retention). The identity record includes the exact source commit, lockfile, font and registry SHA-256 values, Python version and raster library versions. The runner records the installed font hash; it does not pin the Ubuntu package version across runs. Quick CI does not execute this full raster job. A successful artifact upload demonstrates report generation, not a quality or release pass.
+The explicit `workflow_dispatch` `full` path runs the dedicated `template-brand-benchmark` CPU job on the selected revision and uploads the JSON, CSV and `run_identity.txt` as the `template-brand-benchmark` artifact (3-day retention). The identity record includes the exact source commit, lockfile, font and registry SHA-256 values, Python version and raster library versions. The runner records the installed font hash; it does not pin the Ubuntu package version across runs. Quick CI does not execute this full raster job. The CLI exits nonzero if either pipeline does not produce a valid PNG for every case, retaining both reports for diagnosis. Passing this render gate does not establish product quality or authorize release.
 
 Before rendering, the benchmark rejects explicitly empty datasets, duplicate case IDs, briefs without exactly one A and one B variant, unbalanced template counts and unresolved template pins.
 

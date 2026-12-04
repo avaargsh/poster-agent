@@ -12,9 +12,8 @@ import json
 import os
 from pathlib import Path
 
-from app.designs.preview_font import configured_preview_font
-
 from app.designs.brand_registry import load_brand_registry
+from app.designs.preview_font import configured_preview_font
 from app.designs.rasterization import rasterize_svg
 from evals.template_brand_benchmark import run_benchmark, write_report
 
@@ -73,6 +72,12 @@ def main() -> None:
             indent=2,
         )
     )
+    if any(
+        pipeline["render"]["successes"] != report["case_count"]
+        or pipeline["render"]["png_count"] != report["case_count"]
+        for pipeline in report["pipelines"].values()
+    ):
+        parser.exit(1, "benchmark did not render a valid PNG for every case; reports retained\n")
     print(
         "NOTICE: synthetic-only CPU benchmark; manual correction, real OCR/VLM quality "
         "and production latency remain unmeasured."

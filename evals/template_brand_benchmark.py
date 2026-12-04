@@ -30,7 +30,7 @@ from app.designs.brand_kit import (
     validate_brand_document,
 )
 from app.designs.font_profile import FontProfile, FontProfileError
-from app.designs.models import TextNode, format_price_text
+from app.designs.models import AssetRef, DesignDocument, TextNode, format_price_text
 from app.designs.poster_composite import compose_branded_template_png
 from app.designs.rendering import render_svg
 from app.designs.slot_binding import bind_slots
@@ -219,6 +219,19 @@ def _run_baseline(
             price=case.price,
             product_asset_id=case.product_asset_id,
             cta=case.cta,
+        )
+        # A template contains an unbound asset placeholder. Bind the exact PNG
+        # as the production repository does before applying protected brand policy.
+        product_ref = AssetRef(
+            asset_id=case.product_asset_id,
+            sha256=hashlib.sha256(case.product_bytes).hexdigest(),
+            media_type="image/png",
+            byte_size=len(case.product_bytes),
+        )
+        if product_ref.sha256 != case.product_sha256:
+            raise ValueError("synthetic product digest mismatch")
+        document = DesignDocument.model_validate(
+            document.model_dump(mode="json") | {"asset_refs": [product_ref.model_dump(mode="json")]}
         )
         branded = apply_brand_to_new_design(document, policy)
         roles = {node.role for node in branded.nodes}

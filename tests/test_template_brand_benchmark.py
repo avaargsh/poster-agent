@@ -131,7 +131,9 @@ def test_report_writer_emits_machine_readable_summary_and_case_csv(tmp_path, bra
         ("unbalanced", "10 cases per template"),
     ],
 )
-def test_rejects_invalid_case_manifest_before_rendering(brand_face, kit, monkeypatch, defect, message):
+def test_rejects_invalid_case_manifest_before_rendering(
+    brand_face, kit, monkeypatch, defect, message
+):
     cases = list(build_cases())
     if defect == "empty":
         cases = []
