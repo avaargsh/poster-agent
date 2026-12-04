@@ -71,9 +71,7 @@ def test_invalid_http_confirmation_never_initializes_design_storage(confirmed_re
         body = json.dumps(request, ensure_ascii=False)
         duplicate = body.replace('"title":', '"title": "新品 XYZ", "title":', 1)
         assert duplicate != body and duplicate.count('"title":') == 2
-        response = client.post(
-            url, content=duplicate, headers={"content-type": "application/json"}
-        )
+        response = client.post(url, content=duplicate, headers={"content-type": "application/json"})
     else:
         response = client.post(url, json=request, headers=headers)
     assert response.status_code == {
