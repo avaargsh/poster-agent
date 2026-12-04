@@ -1,0 +1,297 @@
+import { useEffect, useRef, useState } from 'react';
+
+import { CanvasError } from './api';
+import {
+    createRestoreCommand,
+    createTitleEditCommand,
+    newCandidateCommandId,
+    postCandidateCommand,
+    readCandidate,
+    readCandidatePreview,
+    readCandidateRevision,
+    readCandidateRevisionPage,
+} from './versionedCandidate';
+import type {
+    CandidateCommand,
+    CandidatePreview,
+    CandidateRevisionPage,
+    VersionedCandidateDocument,
+} from './versionedCandidate';
+
+function titleOf(document: VersionedCandidateDocument): string {
+    const node = document.nodes.find((item) => item.role === 'title');
+    return node?.lines?.map((line) => line.text).join('') ?? '';
+}
+
+export function VersionedCandidatePanel({ documentId }: { documentId: string }) {
+    const [document, setDocument] = useState<VersionedCandidateDocument | null>(null);
+    const [history, setHistory] = useState<CandidateRevisionPage | null>(null);
+    const [preview, setPreview] = useState<CandidatePreview | null>(null);
+    const [previewRevision, setPreviewRevision] = useState<number | null>(null);
+    const [previewUrl, setPreviewUrl] = useState('');
+    const [title, setTitle] = useState('');
+    const [pending, setPending] = useState<CandidateCommand | null>(null);
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState('');
+    const [loading, setLoading] = useState(true);
+    const requestControl = useRef<AbortController | null>(null);
+    const pendingRef = useRef<CandidateCommand | null>(null);
+
+    useEffect(() => {
+        if (!preview) {
+            setPreviewUrl('');
+            return;
+        }
+        const url = URL.createObjectURL(preview.blob);
+        setPreviewUrl(url);
+        return () => URL.revokeObjectURL(url);
+    }, [preview]);
+
+    async function refresh(signal: AbortSignal) {
+        const current = await readCandidate(documentId, signal);
+        const page = await readCandidateRevisionPage(documentId, null, signal);
+        const image = await readCandidatePreview(documentId, current.revision, signal);
+        if (signal.aborted) return;
+        setDocument(current);
+        setHistory(page);
+        setPreview(image);
+        setPreviewRevision(current.revision);
+        setTitle(titleOf(current));
+    }
+
+    useEffect(() => {
+        const controller = new AbortController();
+        requestControl.current = controller;
+        setLoading(true);
+        setError('');
+        void refresh(controller.signal).catch((reason) => {
+            if (!controller.signal.aborted)
+                setError(reason instanceof Error ? reason.message : '候选无法载入。');
+        }).finally(() => {
+            if (!controller.signal.aborted) setLoading(false);
+        });
+        return () => {
+            controller.abort();
+            requestControl.current?.abort();
+        };
+    }, [documentId]);
+
+    function startRequest(): AbortController {
+        requestControl.current?.abort();
+        const controller = new AbortController();
+        requestControl.current = controller;
+        return controller;
+    }
+
+    async function execute(command: CandidateCommand) {
+        const controller = startRequest();
+        setBusy(true);
+        setError('');
+        try {
+            const result = await postCandidateCommand(
+                documentId, command, controller.signal
+            );
+            const image = await readCandidatePreview(
+                documentId, result.document.revision, controller.signal
+            );
+            const page = await readCandidateRevisionPage(
+                documentId, null, controller.signal
+            );
+            if (controller.signal.aborted) return;
+            setDocument(result.document);
+            setHistory(page);
+            setPreview(image);
+            setPreviewRevision(result.document.revision);
+            setTitle(titleOf(result.document));
+            setPending(null);
+            pendingRef.current = null;
+            setError(result.replayed ? '已确认上次提交的同一命令。' : '');
+        } catch (reason) {
+            if (controller.signal.aborted) return;
+            if (reason instanceof CanvasError && reason.code === 'REVISION_CONFLICT') {
+                setPending(null);
+                pendingRef.current = null;
+                try {
+                    await refresh(controller.signal);
+                } catch {
+                    // Preserve the conflict message; the next explicit refresh can recover.
+                }
+            }
+            setError(reason instanceof Error ? reason.message : '编辑结果未知，可重试同一命令。');
+        } finally {
+            if (!controller.signal.aborted) setBusy(false);
+        }
+    }
+
+    async function saveTitle(event: React.FormEvent<HTMLFormElement>) {
+        event.preventDefault();
+        if (!document || busy || loading) return;
+        let command = pendingRef.current;
+        if (!command) {
+            try {
+                command = createTitleEditCommand(
+                    document, title, newCandidateCommandId()
+                );
+            } catch (reason) {
+                setError(reason instanceof Error ? reason.message : '标题无效。');
+                return;
+            }
+            pendingRef.current = command;
+            setPending(command);
+        }
+        await execute(command);
+    }
+
+    async function restore(revision: number) {
+        if (!document || busy || loading) return;
+        let command = pendingRef.current;
+        if (!command) {
+            try {
+                command = createRestoreCommand(
+                    document, revision, newCandidateCommandId()
+                );
+            } catch (reason) {
+                setError(reason instanceof Error ? reason.message : '历史版本无效。');
+                return;
+            }
+            pendingRef.current = command;
+            setPending(command);
+        }
+        await execute(command);
+    }
+
+    async function showRevision(revision: number) {
+        const controller = startRequest();
+        setBusy(true);
+        setError('');
+        try {
+            const [snapshot, image] = await Promise.all([
+                readCandidateRevision(documentId, revision, controller.signal),
+                readCandidatePreview(documentId, revision, controller.signal),
+            ]);
+            if (!controller.signal.aborted) {
+                setPreview(image);
+                setPreviewRevision(snapshot.revision);
+            }
+        } catch (reason) {
+            if (!controller.signal.aborted)
+                setError(reason instanceof Error ? reason.message : '历史版本无法预览。');
+        } finally {
+            if (!controller.signal.aborted) setBusy(false);
+        }
+    }
+
+    async function loadOlder() {
+        if (!history?.next_cursor || busy) return;
+        const controller = startRequest();
+        setBusy(true);
+        setError('');
+        try {
+            const next = await readCandidateRevisionPage(
+                documentId, history.next_cursor, controller.signal
+            );
+            if (!controller.signal.aborted) {
+                const seen = new Set(history.revisions.map((item) => item.revision));
+                setHistory({
+                    ...next,
+                    revisions: [
+                        ...history.revisions,
+                        ...next.revisions.filter((item) => !seen.has(item.revision)),
+                    ],
+                });
+            }
+        } catch (reason) {
+            if (!controller.signal.aborted)
+                setError(reason instanceof Error ? reason.message : '更早历史无法载入。');
+        } finally {
+            if (!controller.signal.aborted) setBusy(false);
+        }
+    }
+
+    return (
+        <section className="canvas-inspector canvas-history canvas-v3-candidate" aria-label="V3 候选编辑与历史">
+            <div className="canvas-history-heading">
+                <h2>已保存的品牌候选</h2>
+                {document && <strong>版本 {document.revision}</strong>}
+            </div>
+            <p>候选 ID：<code>{documentId}</code></p>
+            <p className="canvas-hint">此候选尚未审批。编辑只生成新的 V3 候选版本，不修改当前 V1/V2 画布。</p>
+            {loading && <p role="status">正在校验候选与历史…</p>}
+            {error && <p role="alert">{error}</p>}
+            {preview && previewUrl && (
+                <figure className="canvas-template-image">
+                    <img src={previewUrl} alt={`V3 候选版本 ${previewRevision} 的 PNG`} />
+                    <figcaption>
+                        {previewRevision === document?.revision
+                            ? `当前候选版本 ${previewRevision} · 未审批`
+                            : `只读历史预览 · 版本 ${previewRevision}`}
+                    </figcaption>
+                    <small>PNG SHA-256：{preview.digest}</small>
+                </figure>
+            )}
+            {document && (
+                <form onSubmit={(event) => void saveTitle(event)}>
+                    <label className="canvas-field">
+                        标题文案
+                        <input
+                            value={title}
+                            maxLength={35}
+                            required
+                            disabled={busy || loading || pending !== null}
+                            onChange={(event) => setTitle(event.target.value)}
+                        />
+                    </label>
+                    <button
+                        type="submit"
+                        className="canvas-primary"
+                        disabled={busy || loading || (!pending && title.trim() === titleOf(document))}
+                    >
+                        {busy ? '正在保存…' : pending ? '重试同一命令' : '保存为新版本'}
+                    </button>
+                    {pending && <p role="status">保留原命令 ID；重试不会重复创建版本。</p>}
+                </form>
+            )}
+            <div className="canvas-history-list" aria-busy={busy}>
+                {history?.revisions.map((item) => (
+                    <div key={item.revision}>
+                        <button
+                            type="button"
+                            disabled={busy}
+                            aria-pressed={previewRevision === item.revision}
+                            onClick={() => void showRevision(item.revision)}
+                        >
+                            <strong>版本 {item.revision}{item.revision === document?.revision ? ' · 当前' : ''}</strong>
+                            <span>{item.title}</span>
+                        </button>
+                        {document && item.revision < document.revision && (
+                            <button
+                                type="button"
+                                disabled={busy || pending !== null}
+                                onClick={() => void restore(item.revision)}
+                            >
+                                恢复为新版本
+                            </button>
+                        )}
+                    </div>
+                ))}
+            </div>
+            {history?.next_cursor && (
+                <button type="button" disabled={busy} onClick={() => void loadOlder()}>
+                    更早版本
+                </button>
+            )}
+            <button type="button" disabled={busy} onClick={() => {
+                const controller = startRequest();
+                setBusy(true);
+                void refresh(controller.signal).catch((reason) => {
+                    if (!controller.signal.aborted)
+                        setError(reason instanceof Error ? reason.message : '刷新失败。');
+                }).finally(() => {
+                    if (!controller.signal.aborted) setBusy(false);
+                });
+            }}>
+                刷新候选
+            </button>
+        </section>
+    );
+}
