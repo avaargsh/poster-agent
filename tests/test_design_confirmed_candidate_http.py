@@ -136,3 +136,93 @@ def test_history_reads_the_canonical_edited_revision_without_public_write(confir
     assert client.get(base + "/revisions/3").status_code == 404
     assert client.post(url, json=request).json() == original
     assert client.get(base).json() == current.json()
+
+
+def test_http_copy_edit_replay_conflict_and_restore(confirmed_request):
+    client, db, _, url, request = confirmed_request
+    original = client.post(url, json=request)
+    assert original.status_code == 201, original.text
+    root = original.json()["document"]
+    base = "/api/design-candidates/" + root["document_id"]
+    title = next(node for node in root["nodes"] if node["role"] == "title")
+    command = {
+        "command_id": "http_copy_001",
+        "expected_revision": 1,
+        "actor": "user",
+        "operations": [{"op": "set_text", "node_id": title["node_id"], "text": "新品 XYZ XYZ"}],
+    }
+    edited = client.post(base + "/commands", json=command)
+    assert edited.status_code == 200, edited.text
+    result = edited.json()
+    assert result["document"]["revision"] == 2
+    assert result["replayed"] is False
+    assert result["release_ready"] is False
+    assert len(result["binding_sha256"]) == 64
+    protected = [node for node in root["nodes"] if node["role"] != "title"]
+    assert [node for node in result["document"]["nodes"] if node["role"] != "title"] == protected
+    replay = client.post(base + "/commands", json=command)
+    assert replay.status_code == 200
+    assert replay.json() == result | {"replayed": True}
+    changed = command | {
+        "operations": [{"op": "set_text", "node_id": title["node_id"], "text": "新品 ABC"}]
+    }
+    conflict = client.post(base + "/commands", json=changed)
+    assert conflict.status_code == 409
+    assert conflict.json()["error"]["code"] == "IDEMPOTENCY_CONFLICT"
+    stale = client.post(base + "/commands", json=command | {"command_id": "http_copy_002"})
+    assert stale.status_code == 409
+    assert stale.json()["error"]["code"] == "REVISION_CONFLICT"
+    restored = client.post(
+        base + "/commands",
+        json={
+            "command_id": "http_restore_01",
+            "expected_revision": 2,
+            "actor": "user",
+            "operations": [{"op": "restore_revision", "revision": 1}],
+        },
+    )
+    assert restored.status_code == 200, restored.text
+    assert restored.json()["document"] == root | {"revision": 3}
+    assert restored.json()["restored_from"] == 1
+    assert client.get(base + "/revisions/1").json() == original.json()
+    assert client.get(base).json()["document"] == restored.json()["document"]
+    assert client.get("/api/designs/" + root["document_id"]).status_code == 404
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM design_versioned_edits").fetchone()[0] == 2
+        assert connection.execute("SELECT COUNT(*) FROM designs").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("kind", ["agent", "price", "font", "duplicate", "origin", "oversized"])
+def test_http_copy_rejects_unsupported_or_ambiguous_commands(confirmed_request, kind):
+    client, db, _, url, request = confirmed_request
+    original = client.post(url, json=request)
+    assert original.status_code == 201, original.text
+    root = original.json()["document"]
+    base = "/api/design-candidates/" + root["document_id"]
+    title = next(node for node in root["nodes"] if node["role"] == "title")
+    command = {
+        "command_id": "http_reject_01",
+        "expected_revision": 1,
+        "actor": "user",
+        "operations": [{"op": "set_text", "node_id": title["node_id"], "text": "新品 XYZ"}],
+    }
+    headers = {"content-type": "application/json"}
+    if kind == "agent":
+        command["actor"] = "agent"
+    elif kind == "price":
+        command["operations"] = [{"op": "set_price", "price": "1.00", "source_text": "1"}]
+    elif kind == "font":
+        command["font_fingerprint"] = "0" * 64
+    elif kind == "origin":
+        headers["origin"] = "https://example.com"
+    body = json.dumps(command, ensure_ascii=False)
+    if kind == "duplicate":
+        body = body.replace('"actor":', '"actor": "agent", "actor":', 1)
+        assert body.count('"actor":') == 2
+    elif kind == "oversized":
+        body += " " * 8193
+    result = client.post(base + "/commands", content=body, headers=headers)
+    assert result.status_code == {"origin": 403, "oversized": 413}.get(kind, 422)
+    assert client.get(base).json() == original.json()
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM design_versioned_edits").fetchone()[0] == 0
