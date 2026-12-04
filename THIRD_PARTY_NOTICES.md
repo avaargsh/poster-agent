@@ -43,3 +43,14 @@ The locally served frontend bundles React, React DOM, Scheduler, Lucide icons
 and Tailwind CSS. Their upstream license texts are copied from the locked npm
 packages to `app/static/workbench/THIRD_PARTY_LICENSES.txt` during each build.
 The frontend source and reproducible package lock are in `frontend/`.
+
+## FontTools runtime dependency
+
+FontTools is installed from the pinned 4.69.1 PyPI distribution, not vendored
+source or a font bundle. Its MIT project license and separate third-party
+notices are shipped by the upstream wheel as `LICENSE` and `LICENSE.external`
+under its installed `.dist-info/licenses/` directory. The Compose smoke tests
+verify the contents of both installed files in the default and OCR images.
+See [upstream](https://github.com/fonttools/fonttools/tree/4.69.1) and the
+[PyPI release](https://pypi.org/project/fonttools/4.69.1/) for the pinned source
+and wheels. Font files and their licenses are evaluated separately.
