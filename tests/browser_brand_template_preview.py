@@ -39,6 +39,7 @@ def run(directory: Path):
         POSTER_TEMPLATE_PREVIEW_FONT_WEIGHT="700",
     )
     accepted = []
+    browser_saved = {}
     with local_backend(directory) as client, sync_playwright() as pw:
         origin = str(client.base_url).rstrip("/")
         product = product_png()
@@ -151,17 +152,70 @@ def run(directory: Path):
                 submit.click()
             assert seen.value.status == 200
             expect(image).to_be_visible()
-            assert not errors, errors
+            save = panel.get_by_role("button", name="确认保存此品牌候选", exact=True)
+            expect(save).to_have_count(0)
+            assert asset_snapshot() == before_assets
             print("PASS: six real Noto branded PNG previews, exact pins, explicit default switch")
+
+            # Confirm the exact original preview in the real shipped Canvas, then
+            # read its persisted PNG before the client presents saved status.
+            brand_picker.select_option(label="synthetic-summer v1")
+            for pin, payload, receipt, raw, _, _ in accepted:
+                picker.select_option(pin["template_id"])
+                with page.expect_response(
+                    origin + catalog_url + "/" + pin["template_id"] + "/brand-preview.png"
+                ) as seen:
+                    submit.click()
+                assert seen.value.status == 200
+                assert seen.value.body() == raw
+                assert seen.value.headers["x-preview-candidate-sha256"] == receipt
+                expect(save).to_be_visible()
+                confirm_url = origin + catalog_url + "/" + pin["template_id"] + "/confirm"
+                with (
+                    page.expect_response(confirm_url) as confirmed,
+                    page.expect_response(
+                        lambda response: (
+                            "/api/design-candidates/" in response.url
+                            and response.url.endswith("/revisions/1/preview.png")
+                        )
+                    ) as persisted,
+                ):
+                    save.click()
+                assert confirmed.value.status == 201, confirmed.value.text()
+                assert confirmed.value.request.post_data_json == (
+                    payload | {"expected_preview_sha256": receipt}
+                )
+                envelope = confirmed.value.json()
+                candidate_id = envelope["document"]["document_id"]
+                assert envelope["candidate_status"] == "persisted_unapproved"
+                assert envelope["release_ready"] is False
+                assert persisted.value.status == 200 and persisted.value.body() == raw
+                assert persisted.value.headers["x-design-release-ready"] == "false"
+                expect(panel.get_by_text("品牌 PNG 候选 · 已保存、未审批")).to_be_visible()
+                expect(panel.get_by_text("候选已保存（未审批）：", exact=False)).to_contain_text(
+                    candidate_id
+                )
+                expect(save).to_have_count(0)
+                assert client.get("/api/designs/" + candidate_id).status_code == 404
+                browser_saved[pin["template_id"]] = candidate_id
+                # A form change invalidates the old receipt and prevents saving it.
+                title.fill("合成商品升级款")
+                expect(save).to_have_count(0)
+                expect(image).to_have_count(0)
+                title.fill("合成商品新品")
+            assert len(set(browser_saved.values())) == 6
+            assert not errors, errors
+            print("PASS: six explicit Canvas confirmations with exact persisted PNG bytes")
         finally:
             browser.close()
         assert client.get(doc_url).json() == before
-        assert asset_snapshot() == before_assets
+        after_assets = asset_snapshot()
+        assert all(after_assets.get(path) == digest for path, digest in before_assets.items())
         assert client.get("/api/design-brand-kits").json()["public_create_enabled"] is False
 
-    # The browser remains preview-only. After the service releases its locks,
-    # exercise the trusted local Python confirmation seam using its actual
-    # captured requests and receipts, not a mocked save endpoint.
+    # After the browser confirms candidates and the service releases its locks,
+    # replay those exact requests through the trusted local Python seam and
+    # verify persistence and subsequent command transactions.
     registry = load_brand_registry(Path(os.environ["POSTER_DESIGN_BRAND_REGISTRY_FILE"]))
     profile = configured_preview_font()
     assert profile is not None and profile.fingerprint == brand_catalog["font_fingerprint"]
@@ -197,9 +251,10 @@ def run(directory: Path):
                         connection.execute(
                             "SELECT count(*) FROM design_versioned_candidates"
                         ).fetchone()[0]
-                        == 0
+                        == 6
                     )
             candidate = manager.create_confirmed_template_candidate(**args)
+            assert candidate.document_id == browser_saved[pin["template_id"]]
             assert (
                 candidate.schema_version == 3 and candidate.source.binding == args["template_pin"]
             )

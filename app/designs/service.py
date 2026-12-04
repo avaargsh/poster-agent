@@ -189,9 +189,9 @@ class DesignManager:
         )
 
     def apply_versioned_commands(
-        self, document_id: str, batch: CommandBatch, *, profile: FontProfile
+        self, document_id: str, batch: CommandBatch, *, profile: FontProfile | None
     ) -> VersionedEditResult:
-        """Trusted local V3 copy editing; no HTTP or MCP mutation admission."""
+        """Apply a local V3 copy or restore command; replay does not require the font."""
         # Durable replay validates the committed snapshot independently of the
         # startup registry. An unavailable registry must still reject new writes.
         registry: BrandRegistry | None

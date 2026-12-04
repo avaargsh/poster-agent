@@ -1,4 +1,4 @@
-import { CanvasError, parseBrandPolicy } from './api';
+import { CanvasError, parseBrandPolicy, validId } from './api';
 import type { BrandBindingView } from './api';
 
 export interface TemplatePin {
@@ -90,12 +90,12 @@ export async function loadBrandPreviewCatalog(signal: AbortSignal): Promise<Bran
     return parseBrandPreviewCatalog(await res.json());
 }
 
-export async function requestTemplatePreview(
+export async function requestConfirmablePreview(
     pin: TemplatePin,
     input: PreviewInput,
     signal: AbortSignal,
     fetcher: typeof fetch = fetch,
-): Promise<Blob> {
+): Promise<ConfirmablePreview> {
     if (input.product.size > maxProduct) {
         throw new CanvasError('ASSET_TOO_LARGE', '商品图片不能超过 8 MB。');
     }
@@ -107,11 +107,7 @@ export async function requestTemplatePreview(
     signal.throwIfAborted();
     const brand = input.brand;
     const suffix = brand ? 'brand-preview.png' : 'preview.svg';
-    const res = await fetcher(`${catalogUrl}/${encodeURIComponent(pin.template_id)}/${suffix}`, {
-        method: 'POST',
-        signal,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+    const payload = {
             version: pin.version,
             digest: pin.digest,
             title: input.title,
@@ -126,7 +122,12 @@ export async function requestTemplatePreview(
                 },
                 font_fingerprint: brand.fontFingerprint,
             } : {}),
-        }),
+    };
+    const res = await fetcher(`${catalogUrl}/${encodeURIComponent(pin.template_id)}/${suffix}`, {
+        method: 'POST',
+        signal,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
     });
     if (res.status === 409) {
         throw new CanvasError('TEMPLATE_PIN_MISMATCH', brand ? '模板、品牌或字体版本已变更，请刷新目录并重新选择。' : '模板版本已更新，请刷新目录并重新选择。');
@@ -146,7 +147,81 @@ export async function requestTemplatePreview(
         res.headers.get('x-preview-font-fingerprint') !== brand.fontFingerprint ||
         res.headers.get('x-template-preview-only') !== 'true' ||
         res.headers.get('x-design-release-ready') !== 'false' ||
-        !/^[0-9a-f]{64}$/.test(res.headers.get('x-preview-png-sha256') ?? '')
+        !/^[0-9a-f]{64}$/.test(res.headers.get('x-preview-png-sha256') ?? '') ||
+        !/^[0-9a-f]{64}$/.test(res.headers.get('x-preview-candidate-sha256') ?? '')
     )) throw invalidResponse();
-    return res.blob();
+    const blob = await res.blob();
+    return {
+        blob,
+        confirmation: brand ? Object.freeze({
+            pin: Object.freeze({ ...pin }),
+            brandKey: brandOptionKey(brand.policy),
+            pngDigest: res.headers.get('x-preview-png-sha256')!,
+            body: JSON.stringify({ ...payload, expected_preview_sha256: res.headers.get('x-preview-candidate-sha256') }),
+        }) : null,
+    };
+}
+
+
+export interface ConfirmablePreview {
+    readonly blob: Blob;
+    readonly confirmation: Readonly<{
+        pin: Readonly<TemplatePin>;
+        brandKey: string;
+        pngDigest: string;
+        body: string;
+    }> | null;
+}
+
+export async function requestTemplatePreview(
+    pin: TemplatePin,
+    input: PreviewInput,
+    signal: AbortSignal,
+    fetcher: typeof fetch = fetch,
+): Promise<Blob> {
+    return (await requestConfirmablePreview(pin, input, signal, fetcher)).blob;
+}
+
+export async function confirmTemplatePreview(
+    preview: ConfirmablePreview,
+    signal: AbortSignal,
+    fetcher: typeof fetch = fetch,
+): Promise<string> {
+    const receipt = preview.confirmation;
+    if (!receipt || preview.blob.type !== 'image/png') throw invalidResponse();
+    signal.throwIfAborted();
+    const res = await fetcher(`${catalogUrl}/${encodeURIComponent(receipt.pin.template_id)}/confirm`, {
+        method: 'POST',
+        signal,
+        headers: { 'Content-Type': 'application/json' },
+        body: receipt.body,
+    });
+    if (res.status !== 201) {
+        throw new CanvasError('CONFIRM_FAILED', '保存未确认，请核对输入或使用同一预览重试。');
+    }
+    const value: unknown = await res.json();
+    if (!isRecord(value) || value.candidate_status !== 'persisted_unapproved' ||
+        value.release_ready !== false || !isRecord(value.document)) throw invalidResponse();
+    const doc = value.document;
+    const id = doc.document_id;
+    const pin = receipt.pin;
+    if (doc.schema_version !== 3 || doc.revision !== 1 || typeof id !== 'string' ||
+        !validId(id) || !id.startsWith('doc_') || id.startsWith('doc_v2_') ||
+        !isRecord(doc.source) || doc.source.template_id !== pin.template_id ||
+        doc.source.template_version !== pin.version || doc.source.template_digest !== pin.digest ||
+        !isRecord(doc.page) || doc.page.width !== pin.width || doc.page.height !== pin.height ||
+        brandOptionKey(parseBrandPolicy(doc.brand_policy)) !== receipt.brandKey) throw invalidResponse();
+    const saved = await fetcher(`/api/design-candidates/${id}/revisions/1/preview.png`, { signal });
+    if (!saved.ok || saved.headers.get('content-type') !== 'image/png' ||
+        saved.headers.get('x-design-revision') !== '1' ||
+        saved.headers.get('x-preview-png-sha256') !== receipt.pngDigest ||
+        !/^[0-9a-f]{64}$/.test(saved.headers.get('x-preview-binding-sha256') ?? '') ||
+        saved.headers.get('x-template-preview-only') !== 'true' ||
+        saved.headers.get('x-design-release-ready') !== 'false') throw invalidResponse();
+    const bytes = new Uint8Array(await saved.arrayBuffer());
+    const original = new Uint8Array(await preview.blob.arrayBuffer());
+    if (bytes.length !== original.length || bytes.some((byte, index) => byte !== original[index]))
+        throw invalidResponse();
+    signal.throwIfAborted();
+    return id;
 }

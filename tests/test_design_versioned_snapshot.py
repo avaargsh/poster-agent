@@ -94,6 +94,8 @@ def test_brand_policy_roundtrip_without_legacy_conversion(legacy_snapshot):
     assert VersionedDesignDocument.model_validate_json(doc.model_dump_json()) == doc
     with pytest.raises(ValidationError):
         VersionedDesignDocument.model_validate_json(legacy_snapshot.model_dump_json())
+    with pytest.raises(ValidationError):
+        DesignDocument.model_validate_json(doc.model_dump_json())
 
 
 def test_shared_business_price_invariant():

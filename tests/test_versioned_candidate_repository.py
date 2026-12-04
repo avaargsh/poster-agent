@@ -298,3 +298,15 @@ def test_pre_receipt_v3_schema_migrates_without_fabricating_confirmation(repo):
         candidate(raw), catalog=CATALOG, assets={"product": raw}
     )
     assert second.document_id != stored.document_id
+
+
+def test_asset_read_refuses_forged_v3_snapshot(repo):
+    raw = png_bytes()
+    root = repo.create_versioned_candidate(candidate(raw), catalog=CATALOG, assets={"product": raw})
+    payload = root.model_dump(mode="python")
+    title = next(node for node in payload["nodes"] if node["role"] == "title")
+    title["lines"][0]["text"] = "伪造标题"
+    forged = VersionedDesignDocument.model_validate(payload)
+    with pytest.raises(StorageError):
+        repo.read_versioned_candidate_assets(forged)
+    assert repo.read_versioned_candidate_assets(root) == {"product": raw}

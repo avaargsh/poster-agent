@@ -49,6 +49,10 @@ class BrandPreviewInput(PreviewInput):
     font_fingerprint: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
 
+class ConfirmCandidateInput(BrandPreviewInput):
+    expected_preview_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
 class PreviewRequestError(ValueError):
     def __init__(self, status: int, code: str, message: str):
         super().__init__(message)
@@ -293,3 +297,72 @@ async def preview_branded_template(template_id: str, request: Request) -> Respon
             "X-Design-Release-Ready": "false",
         },
     )
+
+
+def _candidate_design_error(exc: DesignError) -> JSONResponse:
+    status = (
+        409
+        if exc.code in {"PREVIEW_RECEIPT_MISMATCH", "FONT_PIN_MISMATCH", "BRAND_PIN_MISMATCH"}
+        else 503
+        if exc.code
+        in {
+            "BRAND_REGISTRY_UNAVAILABLE",
+            "DESIGN_STORAGE_BUSY",
+            "DESIGN_STORAGE_UNAVAILABLE",
+            "STORAGE_ERROR",
+        }
+        else 422
+    )
+    return _error(PreviewRequestError(status, exc.code, exc.message))
+
+
+@router.post(
+    "/{template_id}/confirm",
+    status_code=201,
+    responses={201: {"description": "Persisted unapproved V3 candidate"}},
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {"application/json": {"schema": ConfirmCandidateInput.model_json_schema()}},
+        },
+    },
+)
+async def confirm_template_candidate(template_id: str, request: Request) -> JSONResponse:
+    """Persist only the exact branded preview candidate the user just confirmed."""
+    try:
+        payload = await _read_payload(request)
+        selection, pin, facts, raw = _parse(template_id, payload, ConfirmCandidateInput)
+        profile = _profile(request)
+        if profile is None:
+            raise PreviewRequestError(503, "BRAND_PREVIEW_UNAVAILABLE", "brand preview unavailable")
+        if selection.font_fingerprint != profile.fingerprint:
+            raise PreviewRequestError(409, "FONT_PIN_MISMATCH", "refresh the brand preview catalog")
+        manager = getattr(request.app.state, "design_manager", None)
+        if not isinstance(manager, DesignManager):
+            raise PreviewRequestError(
+                503, "CANDIDATE_STORAGE_UNAVAILABLE", "candidate storage unavailable"
+            )
+        document = await run_in_threadpool(
+            manager.create_confirmed_template_candidate,
+            template_pin=pin,
+            brand_pin=selection.brand,
+            title=facts.title,
+            price=facts.price,
+            product_bytes=raw,
+            profile=profile,
+            expected_preview_sha256=selection.expected_preview_sha256,
+            cta=facts.cta,
+        )
+        return JSONResponse(
+            status_code=201,
+            content={
+                "document": document.model_dump(mode="json"),
+                "candidate_status": "persisted_unapproved",
+                "release_ready": False,
+            },
+            headers=_NO_STORE,
+        )
+    except PreviewRequestError as exc:
+        return _error(exc)
+    except DesignError as exc:
+        return _candidate_design_error(exc)

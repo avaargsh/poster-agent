@@ -1464,12 +1464,53 @@ class DesignRepository:
         except sqlite3.Error:
             raise StorageError() from None
 
+    def list_versioned_revisions(
+        self, document_id: str, *, limit: int = 20, cursor: int | None = None
+    ) -> dict:
+        """List verified receipt-bound history in one bounded read transaction."""
+        if not _valid_document_id(document_id):
+            raise NotFoundError()
+        if type(limit) is not int or not 1 <= limit <= 50:
+            raise InvalidCommandError("limit must be between 1 and 50")
+        if cursor is not None and (
+            type(cursor) is not int or not 1 <= cursor <= MAX_VERSIONED_REVISIONS
+        ):
+            raise InvalidCommandError("invalid versioned revision cursor")
+        try:
+            with self._connect() as connection:
+                connection.execute("BEGIN")
+                root, catalog, _, head = self._versioned_edit_context(connection, document_id)
+                if cursor is not None and cursor > head:
+                    raise InvalidCommandError("unknown versioned revision cursor")
+                start = head if cursor is None else cursor - 1
+                revisions = []
+                for number in range(start, max(0, start - limit), -1):
+                    revision = self._load_versioned_revision(connection, root, catalog, number)
+                    spec_digest, asset_manifest_digest = snapshot_digests(revision.document)
+                    revisions.append(
+                        {
+                            "revision": number,
+                            "title": title_node(revision.document).plain_text,
+                            "spec_digest": spec_digest,
+                            "asset_manifest_digest": asset_manifest_digest,
+                            "binding_sha256": revision.binding_sha256,
+                        }
+                    )
+                return {
+                    "document_id": document_id,
+                    "head_revision": head,
+                    "revisions": revisions,
+                    "next_cursor": start - limit + 1 if start > limit else None,
+                }
+        except sqlite3.Error:
+            raise StorageError() from None
+
     def apply_versioned_commands(
         self,
         document_id: str,
         batch: CommandBatch,
         *,
-        profile: FontProfile,
+        profile: FontProfile | None,
         brand_registry: BrandRegistry | None,
     ) -> VersionedEditResult:
         """Trusted local, revision-bound copy/restore transaction; never legacy approval."""
@@ -1498,6 +1539,10 @@ class DesignRepository:
                     raise RevisionConflictError()
                 if head >= MAX_VERSIONED_REVISIONS:
                     raise InvalidCommandError("VERSIONED_HISTORY_LIMIT")
+                if profile is None:
+                    raise InvalidCommandError(
+                        "brand preview unavailable", code="BRAND_PREVIEW_UNAVAILABLE"
+                    )
                 if brand_registry is None:
                     raise BrandRegistryUnavailable()
                 policy = root.document.brand_policy
