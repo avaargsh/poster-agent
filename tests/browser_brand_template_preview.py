@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import os
+import re
 import sqlite3
 import tempfile
 from decimal import Decimal
@@ -219,9 +220,16 @@ def run(directory: Path):
                     command_body = edited.value.request.post_data_json
                     assert command_body["expected_revision"] == 1
                     assert command_body["actor"] == "user"
+                    saved_document = client.get(
+                        "/api/design-candidates/" + candidate_id
+                    ).json()["document"]
+                    title_node_id = next(
+                        node["node_id"] for node in saved_document["nodes"]
+                        if node["role"] == "title"
+                    )
                     assert command_body["operations"] == [{
                         "op": "set_text",
-                        "node_id": "title",
+                        "node_id": title_node_id,
                         "text": "V3 界面编辑标题",
                     }]
                     assert edited_png.value.status == 200
