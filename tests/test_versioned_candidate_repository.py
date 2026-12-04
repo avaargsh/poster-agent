@@ -467,3 +467,11 @@ def test_title_revision_reads_the_same_verified_content_addressed_assets(repo):
     historical = repo.get_versioned_revision(root.document_id, revision=1)
     assert repo.read_versioned_candidate_assets(historical) == {"product": raw}
     assert repo.read_versioned_candidate_assets(updated) == {"product": raw}
+
+    forged_payload = updated.model_dump(mode="python")
+    next(node for node in forged_payload["nodes"] if node["role"] == "title")["lines"][0][
+        "text"
+    ] = "伪造标题"
+    forged = VersionedDesignDocument.model_validate(forged_payload)
+    with pytest.raises(StorageError):
+        repo.read_versioned_candidate_assets(forged)
