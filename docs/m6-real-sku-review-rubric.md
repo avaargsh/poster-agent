@@ -231,7 +231,9 @@ uv run --locked python -m scripts.compare_m6_reviewers \
   --output data/eval_runs/m6_validation_manual_001/reviewer_agreement.json
 ```
 
-工具会拒绝审核员代号相同、SKU×版式集合不一致、图片或版本等不可变字段不一致、无效标签、缺少审核时间、M6 报告未绑定两份输入之一或 M6 样本不足 20 个的情况。输出只包含每个字段和整体判断的混淆计数、原始一致率、名义 Cohen's kappa、仅对双方均给出 PASS/FAIL 的决策一致率，以及 UNVERIFIED 和 N/A 适用性分歧数量；不输出 SKU ID、审核员代号、图片路径或自由文本理由。若期望一致率为 1（例如两人对所有样本都给出相同的单一标签），kappa 按定义记为 null，不伪造为 1。
+工具会拒绝审核员代号相同、SKU×版式集合不一致、图片或版本等不可变字段不一致、无效标签、缺少审核时间、M6 报告未绑定两份输入之一或 M6 样本不足 20 个的情况。输出只包含每个字段和整体判断的混淆计数、全状态原始一致率与名义 Cohen's kappa、仅对双方均给出 PASS/FAIL 的决策一致率，以及 UNVERIFIED 和 N/A 分歧数量；不输出 SKU ID、审核员代号、图片路径或自由文本理由。
+
+对可出现 N/A 的字段，报告额外拆分两层统计：`applicability` 把标签归并为 APPLICABLE/N/A，单独计算两名审核员对字段是否适用的一致率；`applicable_label_agreement` 仅保留双方都未标记 N/A 的样本，再计算 PASS/FAIL/UNVERIFIED 标签一致率。N/A/N/A 计入适用性一致，但不进入适用标签分母；N/A 与其他标签构成适用性分歧，并从适用标签分母排除。这样不会把大量共同 N/A 误读为商品质量标签的一致。若某个分母为零，比例和 kappa 返回 null。若期望一致率为 1（例如两人对所有样本都给出相同的单一标签），kappa 按定义记为 null，不伪造为 1。
 
 **一致性不是准确率或质量通过率。** 工具不会把两人的标签合并为共识，不覆盖原始 CSV，也不自动裁决分歧；有分歧的输出必须另行人工复核并保留原始两份标签与独立裁决记录。审核员身份/独立性、素材授权、OCR 真实执行、产品质量和发布许可仍是各自独立的证据门禁。报告状态固定为 `PAIRWISE_AGREEMENT_ONLY_NOT_ADJUDICATED`，不授权修复、导出或发布。
 
