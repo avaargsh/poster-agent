@@ -475,3 +475,44 @@ def test_title_revision_reads_the_same_verified_content_addressed_assets(repo):
     forged = VersionedDesignDocument.model_validate(forged_payload)
     with pytest.raises(StorageError):
         repo.read_versioned_candidate_assets(forged)
+
+
+@pytest.mark.parametrize("tamper", ["missing", "ahead", "behind"])
+def test_title_history_rejects_missing_or_inconsistent_head(repo, tamper):
+    raw = png_bytes()
+    root = repo.create_versioned_candidate(candidate(raw), catalog=CATALOG, assets={"product": raw})
+    repo.set_versioned_title(root.document_id, expected_revision=1, title="新版", catalog=CATALOG)
+    with sqlite3.connect(repo.db_path) as connection:
+        connection.execute("PRAGMA foreign_keys = OFF")
+        if tamper == "missing":
+            connection.execute(
+                "DELETE FROM design_versioned_title_heads WHERE document_id=?",
+                (root.document_id,),
+            )
+        else:
+            revision = 3 if tamper == "ahead" else 1
+            connection.execute(
+                "UPDATE design_versioned_title_heads SET revision=? WHERE document_id=?",
+                (revision, root.document_id),
+            )
+    with pytest.raises(StorageError):
+        repo.get_versioned_revision(root.document_id)
+
+
+def test_title_history_rejects_revision_gap_and_extra_rows(repo):
+    raw = png_bytes()
+    root = repo.create_versioned_candidate(candidate(raw), catalog=CATALOG, assets={"product": raw})
+    repo.set_versioned_title(root.document_id, expected_revision=1, title="第二版", catalog=CATALOG)
+    repo.set_versioned_title(root.document_id, expected_revision=2, title="第三版", catalog=CATALOG)
+    with sqlite3.connect(repo.db_path) as connection:
+        connection.execute(
+            "UPDATE design_versioned_title_revisions SET revision=4 "
+            "WHERE document_id=? AND revision=3",
+            (root.document_id,),
+        )
+        connection.execute(
+            "UPDATE design_versioned_title_heads SET revision=4 WHERE document_id=?",
+            (root.document_id,),
+        )
+    with pytest.raises(StorageError):
+        repo.get_versioned_revision(root.document_id)
