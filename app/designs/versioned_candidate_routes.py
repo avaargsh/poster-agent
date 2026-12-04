@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from .errors import DesignError
 from .models import VersionedDesignDocument
 from .service import DesignManager, DesignStorageUnavailable
+from .versioned_edits import MAX_VERSIONED_REVISIONS
 
 router = APIRouter(prefix="/api/design-candidates", tags=["design candidates"])
 _NO_STORE = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
@@ -54,7 +55,7 @@ async def get_candidate(document_id: str, request: Request):
     try:
         repository = await run_in_threadpool(_manager(request).repository)
         document = await run_in_threadpool(repository.get_versioned_revision, document_id)
-        return JSONResponse(_payload(document), headers=_NO_STORE)
+        return JSONResponse(_payload(document.document), headers=_NO_STORE)
     except DesignError as exc:
         return _design_error(exc)
 
@@ -64,7 +65,7 @@ async def list_candidate_revisions(
     document_id: str,
     request: Request,
     limit: Annotated[int, Query(ge=1, le=50)] = 20,
-    cursor: Annotated[int | None, Query(ge=1, le=128)] = None,
+    cursor: Annotated[int | None, Query(ge=1, le=MAX_VERSIONED_REVISIONS)] = None,
 ):
     try:
         repository = await run_in_threadpool(_manager(request).repository)
@@ -85,7 +86,7 @@ async def list_candidate_revisions(
 @router.get("/{document_id}/revisions/{revision}")
 async def get_candidate_revision(
     document_id: str,
-    revision: Annotated[int, Path(ge=1, le=128)],
+    revision: Annotated[int, Path(ge=1, le=MAX_VERSIONED_REVISIONS)],
     request: Request,
 ):
     try:
@@ -93,6 +94,6 @@ async def get_candidate_revision(
         document = await run_in_threadpool(
             repository.get_versioned_revision, document_id, revision=revision
         )
-        return JSONResponse(_payload(document), headers=_NO_STORE)
+        return JSONResponse(_payload(document.document), headers=_NO_STORE)
     except DesignError as exc:
         return _design_error(exc)

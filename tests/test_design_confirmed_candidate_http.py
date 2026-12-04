@@ -12,6 +12,8 @@ from test_design_branded_composite import brand_face as brand_face
 from test_design_branded_composite import kit as kit
 from test_design_template_preview_api import local_client as local_client
 
+from app.designs.commands import CommandBatch, SetText
+
 
 @pytest.fixture
 def confirmed_request(configured, local_client, product_bytes):
@@ -96,9 +98,41 @@ def test_confirm_replay_uses_one_durable_candidate(confirmed_request):
             connection.execute("SELECT COUNT(*) FROM design_versioned_candidates").fetchone()[0]
             == 1
         )
-        assert (
-            connection.execute(
-                "SELECT COUNT(*) FROM design_versioned_candidate_previews"
-            ).fetchone()[0]
-            == 1
-        )
+        count = connection.execute("SELECT COUNT(*) FROM design_versioned_candidate_previews")
+        assert count.fetchone()[0] == 1
+
+
+def test_history_reads_the_canonical_edited_revision_without_public_write(confirmed_request):
+    client, _, _, url, request = confirmed_request
+    response = client.post(url, json=request)
+    assert response.status_code == 201, response.text
+    original = response.json()
+    document = original["document"]
+    document_id = document["document_id"]
+    title = next(node for node in document["nodes"] if node["role"] == "title")
+    command = CommandBatch(
+        command_id="http_history_01",
+        expected_revision=1,
+        actor="user",
+        operations=[SetText(node_id=title["node_id"], text="新品 XYZ XYZ")],
+    )
+    state = client.app.state
+    result = state.design_manager.apply_versioned_commands(
+        document_id, command, profile=state.template_preview_font
+    ).revision
+    base = "/api/design-candidates/" + document_id
+    current = client.get(base)
+    assert current.status_code == 200
+    assert current.json()["document"] == result.document.model_dump(mode="json")
+    assert current.json()["release_ready"] is False
+    assert client.get(base + "/revisions/1").json() == original
+    first = client.get(base + "/revisions?limit=1").json()
+    assert first["head_revision"] == 2
+    assert first["next_cursor"] == 2
+    assert first["revisions"][0]["binding_sha256"] == result.binding_sha256
+    previous = client.get(base + "/revisions?cursor=2&limit=1").json()
+    assert [item["revision"] for item in previous["revisions"]] == [1]
+    assert previous["next_cursor"] is None
+    assert client.get(base + "/revisions/3").status_code == 404
+    assert client.post(url, json=request).json() == original
+    assert client.get(base).json() == current.json()

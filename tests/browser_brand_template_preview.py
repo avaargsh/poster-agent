@@ -18,7 +18,8 @@ from playwright.sync_api import expect, sync_playwright
 from server_support import local_backend
 
 from app.designs.brand_registry import BrandRegistry, load_brand_registry
-from app.designs.errors import NotFoundError
+from app.designs.commands import CommandBatch, RestoreRevision, SetText
+from app.designs.errors import NotFoundError, RevisionConflictError
 from app.designs.models import BrandKitBinding
 from app.designs.native_template_candidate import NativeCandidateError
 from app.designs.preview_font import configured_preview_font
@@ -110,13 +111,6 @@ def run(directory: Path):
                 assert response.headers["x-design-release-ready"] == "false"
                 raw = response.body()
                 assert response.headers["x-preview-png-sha256"] == hashlib.sha256(raw).hexdigest()
-                accepted.append(
-                    (
-                        pin,
-                        response.request.post_data_json,
-                        response.headers["x-preview-candidate-sha256"],
-                    )
-                )
                 with Image.open(BytesIO(raw)) as raster:
                     assert raster.size == (pin["width"], pin["height"])
                     assert raster.getpixel((0, 0)) == (11, 31, 58, 255)
@@ -125,6 +119,28 @@ def run(directory: Path):
                     "async img => { await img.decode(); return [img.naturalWidth, img.naturalHeight]; }"
                 ) == [pin["width"], pin["height"]]
                 expect(panel.get_by_text("品牌 PNG 候选 · 未保存、未审批")).to_be_visible()
+                initial_payload = response.request.post_data_json
+                initial_receipt = response.headers["x-preview-candidate-sha256"]
+                title.fill("合成商品升级款")
+                with page.expect_response(
+                    origin + catalog_url + "/" + pin["template_id"] + "/brand-preview.png"
+                ) as seen:
+                    submit.click()
+                edited_response = seen.value
+                assert edited_response.status == 200
+                edited_png = edited_response.body()
+                assert edited_png != raw
+                accepted.append(
+                    (
+                        pin,
+                        initial_payload,
+                        initial_receipt,
+                        raw,
+                        edited_png,
+                        edited_response.headers["x-preview-candidate-sha256"],
+                    )
+                )
+                title.fill("合成商品新品")
             # Selecting no brand explicitly removes the PNG, no silent downgrade.
             brand_picker.select_option("")
             expect(image).to_have_count(0)
@@ -152,8 +168,10 @@ def run(directory: Path):
     db = directory / "designs.sqlite3"
     manager = DesignManager(db, assets, brand_registry=registry)
     stored = []
+    confirmed_pngs = {}
+    histories = {}
     try:
-        for index, (pin, payload, receipt) in enumerate(accepted):
+        for index, (pin, payload, receipt, raw, edited_png, edited_receipt) in enumerate(accepted):
             args = dict(
                 template_pin=TemplateBinding(pin["template_id"], pin["version"], pin["digest"]),
                 brand_pin=BrandKitBinding.model_validate(payload["brand"]),
@@ -187,8 +205,69 @@ def run(directory: Path):
             )
             assert candidate.brand_policy.pin == args["brand_pin"]
             assert (candidate.page.width, candidate.page.height) == (pin["width"], pin["height"])
+            assert manager.create_confirmed_template_candidate(**args) == candidate
+            evidence = manager.repository().read_versioned_candidate_preview(candidate.document_id)
+            assert evidence.png == raw
+            assert evidence.receipt.preview_sha256 == receipt
+            assert evidence.receipt.font.fingerprint == profile.fingerprint
+            confirmed_pngs[candidate.document_id] = evidence
+            title_id = next(node.node_id for node in candidate.nodes if node.role == "title")
+            command = CommandBatch(
+                command_id="browser_title_edit",
+                expected_revision=1,
+                actor="user",
+                operations=[SetText(node_id=title_id, text="合成商品升级款")],
+            )
+            result = manager.apply_versioned_commands(
+                candidate.document_id, command, profile=profile
+            )
+            assert not result.replayed and result.revision.document.revision == 2
+            assert result.revision.preview.png == edited_png
+            assert result.revision.preview.receipt.preview_sha256 == edited_receipt
+            assert manager.apply_versioned_commands(
+                candidate.document_id, command, profile=profile
+            ).replayed
+            try:
+                manager.apply_versioned_commands(
+                    candidate.document_id,
+                    command.model_copy(update={"command_id": "stale_browser"}),
+                    profile=profile,
+                )
+            except RevisionConflictError:
+                pass
+            else:
+                raise AssertionError("stale revision accepted")
+            restored = manager.apply_versioned_commands(
+                candidate.document_id,
+                CommandBatch(
+                    command_id="browser_restore",
+                    expected_revision=2,
+                    actor="user",
+                    operations=[RestoreRevision(revision=1)],
+                ),
+                profile=profile,
+            ).revision
+            assert restored.document == candidate.model_copy(update={"revision": 3})
+            assert restored.preview == evidence and restored.restored_from == 1
+            histories[candidate.document_id] = (result.revision, restored)
             stored.append(candidate)
         assert len({item.document_id for item in stored}) == 6
+        with sqlite3.connect(db) as connection:
+            assert (
+                connection.execute(
+                    "SELECT count(*) FROM design_versioned_candidate_previews"
+                ).fetchone()[0]
+                == 6
+            )
+        with sqlite3.connect(db) as connection:
+            assert (
+                connection.execute("SELECT count(*) FROM design_versioned_edits").fetchone()[0]
+                == 12
+            )
+            assert (
+                connection.execute("SELECT count(*) FROM design_versioned_edit_heads").fetchone()[0]
+                == 6
+            )
         assert manager.repository().get(doc).model_dump(mode="json") == before["document"]
     finally:
         manager.close()
@@ -197,6 +276,13 @@ def run(directory: Path):
         repository = reopened.repository()
         for item in stored:
             assert repository.get_versioned_candidate(item.document_id) == item
+            edited, restored = histories[item.document_id]
+            assert repository.get_versioned_revision(item.document_id, 2) == edited
+            assert repository.get_versioned_revision(item.document_id) == restored
+            assert (
+                repository.read_versioned_candidate_preview(item.document_id)
+                == confirmed_pngs[item.document_id]
+            )
             assert repository.read_versioned_candidate_assets(item) == {
                 item.asset_refs[0].asset_id: product
             }
@@ -210,7 +296,7 @@ def run(directory: Path):
     finally:
         reopened.close()
     print(
-        "PASS: six captured Chromium preview receipts → trusted V3 SQLite persistence/restart; legacy approval denied"
+        "PASS: six captured Chromium original/edited PNG previews → trusted V3 title edits, replay, restore, restart; legacy approval denied"
     )
 
 

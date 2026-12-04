@@ -178,23 +178,50 @@ def compose_branded_template_png(
     )
     with Image.open(BytesIO(poster.png), formats=["PNG"]) as bitmap:
         pixel_sha256 = hashlib.sha256(bitmap.tobytes()).hexdigest()
-    payload = {
-        "domain": "poster-agent/branded-composite/candidate-1",
-        "brand": checked.binding.model_dump(mode="json"),
-        "font": profile.fingerprint,
-        "document_id": poster.document_id,
-        "asset_sha256": poster.asset_sha256,
-        "text_raster_sha256": poster.text_raster_sha256,
-        "canvas": [poster.width, poster.height],
-        "product_box": poster.product_box,
-        "png_sha256": poster.png_sha256,
-        "pixel_sha256": pixel_sha256,
-    }
-    receipt = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    receipt = branded_candidate_digest(
+        brand=checked.binding,
+        font_fingerprint=profile.fingerprint,
+        document_id=poster.document_id,
+        asset_sha256=poster.asset_sha256,
+        text_raster_sha256=poster.text_raster_sha256,
+        canvas=(poster.width, poster.height),
+        product_box=poster.product_box,
+        png_sha256=poster.png_sha256,
+        pixel_sha256=pixel_sha256,
+    )
     return BrandedPosterComposite(
         checked.binding,
         profile.fingerprint,
         poster,
         pixel_sha256,
-        hashlib.sha256(receipt.encode()).hexdigest(),
+        receipt,
     )
+
+
+def branded_candidate_digest(
+    *,
+    brand: BrandKitBinding,
+    font_fingerprint: str,
+    document_id: str,
+    asset_sha256: str,
+    text_raster_sha256: str,
+    canvas: tuple[int, int],
+    product_box: tuple[int, int, int, int],
+    png_sha256: str,
+    pixel_sha256: str,
+) -> str:
+    """The unchanged candidate-1 receipt protocol, shared with durable reads."""
+    payload = {
+        "domain": "poster-agent/branded-composite/candidate-1",
+        "brand": brand.model_dump(mode="json"),
+        "font": font_fingerprint,
+        "document_id": document_id,
+        "asset_sha256": asset_sha256,
+        "text_raster_sha256": text_raster_sha256,
+        "canvas": canvas,
+        "product_box": product_box,
+        "png_sha256": png_sha256,
+        "pixel_sha256": pixel_sha256,
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(raw.encode()).hexdigest()
