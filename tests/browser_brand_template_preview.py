@@ -1,10 +1,13 @@
-"""Real Noto PNG brand previews across the six templates; disposable local service."""
+"""Real Noto PNG previews and trusted V3 storage across six templates."""
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import os
+import sqlite3
 import tempfile
+from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
 
@@ -13,6 +16,14 @@ from browser_support import chromium_launch_options
 from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 from server_support import local_backend
+
+from app.designs.brand_registry import BrandRegistry, load_brand_registry
+from app.designs.errors import NotFoundError
+from app.designs.models import BrandKitBinding
+from app.designs.native_template_candidate import NativeCandidateError
+from app.designs.preview_font import configured_preview_font
+from app.designs.service import DesignManager
+from app.designs.template_identity import TemplateBinding
 
 
 def run(directory: Path):
@@ -26,6 +37,7 @@ def run(directory: Path):
         POSTER_TEMPLATE_PREVIEW_FONT_INDEX="2",
         POSTER_TEMPLATE_PREVIEW_FONT_WEIGHT="700",
     )
+    accepted = []
     with local_backend(directory) as client, sync_playwright() as pw:
         origin = str(client.base_url).rstrip("/")
         product = product_png()
@@ -98,6 +110,13 @@ def run(directory: Path):
                 assert response.headers["x-design-release-ready"] == "false"
                 raw = response.body()
                 assert response.headers["x-preview-png-sha256"] == hashlib.sha256(raw).hexdigest()
+                accepted.append(
+                    (
+                        pin,
+                        response.request.post_data_json,
+                        response.headers["x-preview-candidate-sha256"],
+                    )
+                )
                 with Image.open(BytesIO(raw)) as raster:
                     assert raster.size == (pin["width"], pin["height"])
                     assert raster.getpixel((0, 0)) == (11, 31, 58, 255)
@@ -123,6 +142,76 @@ def run(directory: Path):
         assert client.get(doc_url).json() == before
         assert asset_snapshot() == before_assets
         assert client.get("/api/design-brand-kits").json()["public_create_enabled"] is False
+
+    # The browser remains preview-only. After the service releases its locks,
+    # exercise the trusted local Python confirmation seam using its actual
+    # captured requests and receipts, not a mocked save endpoint.
+    registry = load_brand_registry(Path(os.environ["POSTER_DESIGN_BRAND_REGISTRY_FILE"]))
+    profile = configured_preview_font()
+    assert profile is not None and profile.fingerprint == brand_catalog["font_fingerprint"]
+    db = directory / "designs.sqlite3"
+    manager = DesignManager(db, assets, brand_registry=registry)
+    stored = []
+    try:
+        for index, (pin, payload, receipt) in enumerate(accepted):
+            args = dict(
+                template_pin=TemplateBinding(pin["template_id"], pin["version"], pin["digest"]),
+                brand_pin=BrandKitBinding.model_validate(payload["brand"]),
+                title=payload["title"],
+                price=Decimal(payload["price"]),
+                cta=payload["cta"],
+                product_bytes=base64.b64decode(payload["product_base64"], validate=True),
+                profile=profile,
+                expected_preview_sha256=receipt,
+            )
+            assert args["product_bytes"] == product
+            if index == 0:
+                try:
+                    manager.create_confirmed_template_candidate(
+                        **(args | {"price": Decimal("1.00")})
+                    )
+                except NativeCandidateError as exc:
+                    assert exc.code == "PREVIEW_RECEIPT_MISMATCH"
+                else:
+                    raise AssertionError("stale preview accepted")
+                with sqlite3.connect(db) as connection:
+                    assert (
+                        connection.execute(
+                            "SELECT count(*) FROM design_versioned_candidates"
+                        ).fetchone()[0]
+                        == 0
+                    )
+            candidate = manager.create_confirmed_template_candidate(**args)
+            assert (
+                candidate.schema_version == 3 and candidate.source.binding == args["template_pin"]
+            )
+            assert candidate.brand_policy.pin == args["brand_pin"]
+            assert (candidate.page.width, candidate.page.height) == (pin["width"], pin["height"])
+            stored.append(candidate)
+        assert len({item.document_id for item in stored}) == 6
+        assert manager.repository().get(doc).model_dump(mode="json") == before["document"]
+    finally:
+        manager.close()
+    reopened = DesignManager(db, assets, brand_registry=BrandRegistry())
+    try:
+        repository = reopened.repository()
+        for item in stored:
+            assert repository.get_versioned_candidate(item.document_id) == item
+            assert repository.read_versioned_candidate_assets(item) == {
+                item.asset_refs[0].asset_id: product
+            }
+            try:
+                repository.approval_target(item.document_id)
+            except NotFoundError:
+                pass
+            else:
+                raise AssertionError("V3 candidate entered legacy approval")
+        assert repository.get(doc).model_dump(mode="json") == before["document"]
+    finally:
+        reopened.close()
+    print(
+        "PASS: six captured Chromium preview receipts → trusted V3 SQLite persistence/restart; legacy approval denied"
+    )
 
 
 if __name__ == "__main__":

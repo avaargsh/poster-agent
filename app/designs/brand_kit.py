@@ -22,6 +22,7 @@ from .models import (
     ImageNode,
     RectNode,
     TextNode,
+    VersionedDesignDocument,
 )
 
 __all__ = [
@@ -93,8 +94,13 @@ def _trusted_kit(kit: BrandKit, pin: BrandKitBinding) -> BrandKit:
     return checked
 
 
-def _snapshot(document: DesignDocument) -> DesignDocument:
-    return DesignDocument.model_validate(document.model_dump(mode="python"))
+SnapshotDocument = DesignDocument | VersionedDesignDocument
+
+
+def _snapshot(document: SnapshotDocument) -> SnapshotDocument:
+    if type(document) not in (DesignDocument, VersionedDesignDocument):
+        raise BrandPolicyError("BRAND_DOCUMENT_INVALID")
+    return type(document).model_validate(document.model_dump(mode="python"))
 
 
 def _role_color(role: str, palette: BrandPalette) -> str:
@@ -105,7 +111,7 @@ def _role_color(role: str, palette: BrandPalette) -> str:
     return palette.foreground
 
 
-def _check_document(document: DesignDocument, kit: BrandKit) -> None:
+def _check_document(document: SnapshotDocument, kit: BrandKit) -> None:
     if document.brand_policy is not None and (
         document.brand_policy.pin != kit.binding or document.brand_policy.kit != kit
     ):
@@ -169,7 +175,7 @@ def _check_document(document: DesignDocument, kit: BrandKit) -> None:
 
 
 def validate_brand_document(
-    document: DesignDocument, *, kit: BrandKit, pin: BrandKitBinding
+    document: SnapshotDocument, *, kit: BrandKit, pin: BrandKitBinding
 ) -> None:
     """Require structural brand compliance; no I/O, writes or pixel assertions."""
 
@@ -177,7 +183,7 @@ def validate_brand_document(
 
 
 def validate_brand_transition(
-    before: DesignDocument, after: DesignDocument, *, kit: BrandKit, pin: BrandKitBinding
+    before: SnapshotDocument, after: SnapshotDocument, *, kit: BrandKit, pin: BrandKitBinding
 ) -> None:
     """Require both snapshots to comply and preserve protected roles/asset refs.
 
