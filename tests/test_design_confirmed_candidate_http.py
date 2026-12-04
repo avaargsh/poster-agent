@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 
@@ -226,3 +227,57 @@ def test_http_copy_rejects_unsupported_or_ambiguous_commands(confirmed_request, 
     assert client.get(base).json() == original.json()
     with sqlite3.connect(db) as connection:
         assert connection.execute("SELECT COUNT(*) FROM design_versioned_edits").fetchone()[0] == 0
+
+
+def test_http_replay_and_exact_preview_survive_unavailable_font(confirmed_request, monkeypatch):
+    client, db, _, url, request = confirmed_request
+    preview_request = dict(request)
+    del preview_request["expected_preview_sha256"]
+    preview = client.post(url.replace("confirm", "brand-preview.png"), json=preview_request)
+    assert preview.status_code == 200
+    response = client.post(url, json=request)
+    assert response.status_code == 201, response.text
+    root = response.json()["document"]
+    base = "/api/design-candidates/" + root["document_id"]
+    title = next(node for node in root["nodes"] if node["role"] == "title")
+    command = {
+        "command_id": "http_font_replay",
+        "expected_revision": 1,
+        "actor": "user",
+        "operations": [{"op": "set_text", "node_id": title["node_id"], "text": "新品 XYZ XYZ"}],
+    }
+    first = client.post(base + "/commands", json=command)
+    assert first.status_code == 200, first.text
+    result = first.json()
+    # Simulate the startup state when the operator's physical font is unavailable.
+    monkeypatch.setattr(client.app.state, "template_preview_font", None)
+    replay = client.post(base + "/commands", json=command)
+    assert replay.status_code == 200, replay.text
+    assert replay.json() == result | {"replayed": True}
+    changed = command | {
+        "operations": [{"op": "set_text", "node_id": title["node_id"], "text": "新品 ABC"}]
+    }
+    assert client.post(base + "/commands", json=changed).status_code == 409
+    fresh = changed | {"command_id": "http_font_fresh", "expected_revision": 2}
+    rejected = client.post(base + "/commands", json=fresh)
+    assert rejected.status_code == 503
+    assert rejected.json()["error"]["code"] == "BRAND_PREVIEW_UNAVAILABLE"
+    assert client.get(base).json()["document"] == result["document"]
+    original = client.get(base + "/revisions/1/preview.png")
+    assert original.status_code == 200
+    assert original.content == preview.content
+    current = client.get(base + "/revisions/2/preview.png")
+    assert current.status_code == 200
+    assert current.content != original.content
+    assert current.headers["x-preview-binding-sha256"] == result["binding_sha256"]
+    for number, image in [(1, original), (2, current)]:
+        assert image.headers["content-type"] == "image/png"
+        assert image.headers["cache-control"] == "no-store"
+        assert image.headers["x-design-release-ready"] == "false"
+        assert image.headers["x-template-preview-only"] == "true"
+        assert image.headers["x-design-revision"] == str(number)
+        digest = hashlib.sha256(image.content).hexdigest()
+        assert image.headers["x-preview-png-sha256"] == digest
+    assert client.get(base + "/revisions/3/preview.png").status_code == 404
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM design_versioned_edits").fetchone()[0] == 1
