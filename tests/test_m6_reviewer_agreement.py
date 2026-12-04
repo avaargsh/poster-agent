@@ -25,6 +25,7 @@ FIELD_LABELS = (
     "composition",
 )
 VARIANTS = ("square", "feed_4x5_native")
+SKUS = tuple(f"sku-{index:02d}" for index in range(1, 21))
 
 
 def _sha(value: str) -> str:
@@ -71,17 +72,13 @@ def _write_reviews(path: Path, rows: list[dict[str, str]]) -> str:
 
 
 def _bundle(tmp_path, *, conflict: bool = False):
-    rows_a = [
-        _row(sku, variant, "reviewer-a") for sku in ("sku-01", "sku-02") for variant in VARIANTS
-    ]
-    rows_b = [
-        _row(sku, variant, "reviewer-b") for sku in ("sku-01", "sku-02") for variant in VARIANTS
-    ]
+    rows_a = [_row(sku, variant, "reviewer-a") for sku in SKUS for variant in VARIANTS]
+    rows_b = [_row(sku, variant, "reviewer-b") for sku in SKUS for variant in VARIANTS]
     if conflict:
         target = next(
             row
             for row in rows_a
-            if row["sku_id"] == "sku-02" and row["variant_id"] == "feed_4x5_native"
+            if row["sku_id"] == "sku-20" and row["variant_id"] == "feed_4x5_native"
         )
         target["price"] = "FAIL"
         target["overall_accept"] = "FAIL"
@@ -91,6 +88,16 @@ def _bundle(tmp_path, *, conflict: bool = False):
     b_path = tmp_path / "reviewer_b.csv"
     a_sha = _write_reviews(a_path, rows_a)
     b_sha = _write_reviews(b_path, rows_b)
+    counts = {
+        variant: {
+            label: sum(
+                row["variant_id"] == variant and row["overall_accept"] == label
+                for row in rows_a
+            )
+            for label in ("PASS", "FAIL", "UNVERIFIED")
+        }
+        for variant in VARIANTS
+    }
     validation = {
         "schema_version": M6_SCHEMA,
         "status": "PASS",
@@ -98,19 +105,13 @@ def _bundle(tmp_path, *, conflict: bool = False):
         "ocr_source_binding": "SAME_REVIEW_SNAPSHOT",
         "ocr_runtime_attested": False,
         "real_ocr_quality_verified": False,
-        "expected_sku_count": 2,
-        "expected_output_count": 4,
-        "review_row_count": 4,
-        "present_output_count": 4,
+        "minimum_skus_required": 20,
+        "expected_sku_count": len(SKUS),
+        "expected_output_count": len(rows_a),
+        "review_row_count": len(rows_a),
+        "present_output_count": len(rows_a),
         "missing_output_count": 0,
-        "manual_overall_counts": {
-            "square": {"PASS": 2, "FAIL": 0, "UNVERIFIED": 0},
-            "feed_4x5_native": {
-                "PASS": 1 if conflict else 2,
-                "FAIL": 1 if conflict else 0,
-                "UNVERIFIED": 0,
-            },
-        },
+        "manual_overall_counts": counts,
         "input_sha256": {
             "output_reviews": a_sha,
             "ocr_capture": _sha("ocr-capture"),
@@ -127,16 +128,16 @@ def test_pairwise_report_counts_agreement_and_conflicts_without_adjudicating(tmp
     result = compare_review_files(report, reviewer_a, reviewer_b)
 
     assert result["status"] == "PAIRWISE_AGREEMENT_ONLY_NOT_ADJUDICATED"
-    assert result["distinct_sku_count"] == 2
-    assert result["review_row_count"] == 4
-    assert result["minimum_sku_count_met"] is False
+    assert result["distinct_sku_count"] == 20
+    assert result["review_row_count"] == 40
+    assert result["minimum_sku_count_met"] is True
     assert result["requires_adjudication"] is True
     assert result["disagreement_output_count"] == 1
-    assert result["by_field"]["price"]["exact_agreement_count"] == 3
-    assert result["by_field"]["price"]["denominator"] == 4
-    assert result["by_field"]["price"]["raw_agreement_fraction"] == 0.75
+    assert result["by_field"]["price"]["exact_agreement_count"] == 39
+    assert result["by_field"]["price"]["denominator"] == 40
+    assert result["by_field"]["price"]["raw_agreement_fraction"] == 0.975
     assert result["by_field"]["price"]["determinate_decision_conflict_count"] == 1
-    assert result["by_overall"]["exact_agreement_count"] == 3
+    assert result["by_overall"]["exact_agreement_count"] == 39
     assert result["by_overall"]["cohen_kappa"] == 0.0
     assert result["reviewer_identity_verified"] is False
     assert result["reviewer_independence_verified"] is False
