@@ -235,7 +235,9 @@ def run(directory: Path):
                     assert edited_png.value.status == 200
                     assert edited_png.value.headers["x-design-revision"] == "2"
                     expect(candidate_panel.get_by_text("当前候选版本 2 · 未审批")).to_be_visible()
-                    with page.expect_response(candidate_url + "/revisions/1/preview.png") as old_png:
+                    with page.expect_response(
+                        candidate_url + "/revisions/1/preview.png"
+                    ) as old_png:
                         candidate_panel.get_by_role("button", name=re.compile("版本 1")).click()
                     assert old_png.value.status == 200 and old_png.value.body() == raw
                     with (
@@ -362,9 +364,7 @@ def run(directory: Path):
                 ),
                 profile=profile,
             ).revision
-            assert restored.document == candidate.model_copy(
-                update={"revision": head_before + 2}
-            )
+            assert restored.document == candidate.model_copy(update={"revision": head_before + 2})
             assert restored.preview == evidence and restored.restored_from == 1
             histories[candidate.document_id] = (result.revision, restored)
             stored.append(candidate)
