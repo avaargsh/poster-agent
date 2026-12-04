@@ -1271,9 +1271,7 @@ class DesignRepository:
                 selected = eligible[: limit + 1]
                 revisions = []
                 for document in selected[:limit]:
-                    title_node = next(
-                        node for node in document.nodes if node.role == "title"
-                    )
+                    title_node = next(node for node in document.nodes if node.role == "title")
                     spec_digest, asset_manifest_digest = snapshot_digests(document)
                     revisions.append(
                         {
@@ -1287,9 +1285,7 @@ class DesignRepository:
                     "document_id": document_id,
                     "head_revision": head.revision,
                     "revisions": revisions,
-                    "next_cursor": (
-                        revisions[-1]["revision"] if len(selected) > limit else None
-                    ),
+                    "next_cursor": (revisions[-1]["revision"] if len(selected) > limit else None),
                 }
         except sqlite3.Error:
             raise StorageError() from None

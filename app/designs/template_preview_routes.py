@@ -298,6 +298,7 @@ async def preview_branded_template(template_id: str, request: Request) -> Respon
         },
     )
 
+
 def _candidate_design_error(exc: DesignError) -> JSONResponse:
     status = (
         409
