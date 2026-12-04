@@ -455,3 +455,15 @@ def test_title_edit_rejects_corrupt_asset_before_committing(repo):
             root.document_id, expected_revision=1, title="新版", catalog=CATALOG
         )
     assert repo.get_versioned_revision(root.document_id) == root
+
+
+def test_title_revision_reads_the_same_verified_content_addressed_assets(repo):
+    raw = png_bytes()
+    root = repo.create_versioned_candidate(candidate(raw), catalog=CATALOG, assets={"product": raw})
+    updated = repo.set_versioned_title(
+        root.document_id, expected_revision=1, title="新版", catalog=CATALOG
+    )
+
+    historical = repo.get_versioned_revision(root.document_id, revision=1)
+    assert repo.read_versioned_candidate_assets(historical) == {"product": raw}
+    assert repo.read_versioned_candidate_assets(updated) == {"product": raw}
