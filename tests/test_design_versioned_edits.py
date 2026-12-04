@@ -18,7 +18,7 @@ from test_design_native_template_candidate import confirmed_case as confirmed_ca
 from test_design_template_preview_api import _case
 from test_design_template_preview_api import local_client as local_client
 
-from app.designs.brand_registry import BrandRegistry
+from app.designs.brand_registry import BrandRegistry, BrandRegistryUnavailable
 from app.designs.commands import (
     CommandBatch,
     Redo,
@@ -512,3 +512,43 @@ def test_real_http_preview_edit_receipt_and_legacy_write_isolation(
         client.post(legacy + "/commands", json=command.model_dump(mode="json")).status_code == 404
     )
     assert edit_counts(manager) == (1, 1)
+
+
+def test_unavailable_registry_replays_committed_edit_but_rejects_new_write(confirmed_case):
+    manager, args, _, _ = confirmed_case
+    root = manager.create_confirmed_template_candidate(**args)
+    node_id = title_node(root).node_id
+    request = batch("unavailable_01", 1, SetText(node_id=node_id, text="新品 XYZ"))
+    committed = manager.apply_versioned_commands(
+        root.document_id, request, profile=args["profile"]
+    )
+    manager.close()
+
+    # None is the startup state when the configured registry failed to load.
+    # An empty but valid registry is a different condition.
+    reopened = DesignManager(manager.db_path, manager.asset_dir, brand_registry=None)
+    try:
+        with pytest.raises(BrandRegistryUnavailable):
+            reopened.brand_registry()
+        replay = reopened.apply_versioned_commands(
+            root.document_id, request, profile=args["profile"]
+        )
+        assert replay.replayed and replay.revision == committed.revision
+        with pytest.raises(IdempotencyConflictError):
+            reopened.apply_versioned_commands(
+                root.document_id,
+                request.model_copy(
+                    update={"operations": [SetText(node_id=node_id, text="新品 ABC XYZ")]}
+                ),
+                profile=args["profile"],
+            )
+        with pytest.raises(BrandRegistryUnavailable):
+            reopened.apply_versioned_commands(
+                root.document_id,
+                batch("unavailable_02", 2, SetText(node_id=node_id, text="新品 ABC XYZ")),
+                profile=args["profile"],
+            )
+        assert reopened.repository().get_versioned_revision(root.document_id) == committed.revision
+        assert edit_counts(reopened) == (1, 1)
+    finally:
+        reopened.close()
