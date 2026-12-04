@@ -101,12 +101,14 @@ export function parseCandidateRevisionPage(
 ): CandidateRevisionPage {
     if (!isRecord(value) || value.document_id !== expectedId ||
         !isInteger(value.head_revision, 1, 100) || !Array.isArray(value.revisions) ||
-        value.revisions.length > 50 ||
-        !(value.next_cursor === null || isInteger(value.next_cursor, 1, 100))) throw invalid();
+        value.revisions.length > 50) throw invalid();
+    const headRevision = value.head_revision;
+    const nextCursor = value.next_cursor;
+    if (!(nextCursor === null || isInteger(nextCursor, 1, headRevision))) throw invalid();
     const seen = new Set<number>();
-    let previous = value.head_revision + 1;
+    let previous = headRevision + 1;
     const revisions = value.revisions.map((item: unknown) => {
-        if (!isRecord(item) || !isInteger(item.revision, 1, value.head_revision as number) ||
+        if (!isRecord(item) || !isInteger(item.revision, 1, headRevision) ||
             item.revision >= previous || seen.has(item.revision) ||
             typeof item.title !== 'string' || !isDigest(item.spec_digest) ||
             !isDigest(item.asset_manifest_digest) || !isDigest(item.binding_sha256)) throw invalid();
@@ -116,9 +118,9 @@ export function parseCandidateRevisionPage(
     });
     return {
         document_id: expectedId,
-        head_revision: value.head_revision,
+        head_revision: headRevision,
         revisions,
-        next_cursor: value.next_cursor,
+        next_cursor: nextCursor,
     };
 }
 
@@ -222,7 +224,8 @@ export async function readCandidatePreview(
     );
     const pngDigest = response.headers.get('x-preview-png-sha256') ?? '';
     const bindingSha256 = response.headers.get('x-preview-binding-sha256') ?? '';
-    if (!response.ok || response.headers.get('content-type')?.split(';', 1)[0] !== 'image/png' ||
+    if (!response.ok || response.headers.get('cache-control') !== 'no-store' ||
+        response.headers.get('content-type')?.split(';', 1)[0] !== 'image/png' ||
         response.headers.get('x-design-revision') !== String(revision) ||
         !isDigest(pngDigest) || !isDigest(bindingSha256) ||
         response.headers.get('x-template-preview-only') !== 'true' ||
@@ -262,7 +265,11 @@ export async function postCandidateCommand(
         typeof value.replayed !== 'boolean' || !isDigest(value.binding_sha256) ||
         !(value.restored_from === null || isInteger(value.restored_from, 1, 100))) throw invalid();
     const document = parseCandidatePayload(value, documentId);
-    if (document.revision !== command.expected_revision + 1) throw invalid();
+    const isRestore = command.operations[0].op === 'restore_revision';
+    if (document.revision !== command.expected_revision + 1 ||
+        (isRestore ? value.restored_from !== command.operations[0].revision : value.restored_from !== null)) {
+        throw invalid();
+    }
     return {
         document,
         replayed: value.replayed,

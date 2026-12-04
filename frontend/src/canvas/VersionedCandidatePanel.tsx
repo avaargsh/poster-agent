@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { FormEvent } from 'react';
 
 import { CanvasError } from './api';
 import {
@@ -123,7 +124,7 @@ export function VersionedCandidatePanel({ documentId }: { documentId: string }) 
         }
     }
 
-    async function saveTitle(event: React.FormEvent<HTMLFormElement>) {
+    async function saveTitle(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
         if (!document || busy || loading) return;
         let command = pendingRef.current;
