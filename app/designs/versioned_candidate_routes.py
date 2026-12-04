@@ -19,20 +19,11 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .approvals import snapshot_digests
-from .brand_registry import BrandRegistryUnavailable
-from .errors import (
-    AssetInvalidError,
-    DesignError,
-    InvalidCommandError,
-    LockedNodeError,
-    NotFoundError,
-    RevisionConflictError,
-    StorageError,
-)
+from .errors import DesignError
 from .models import VersionedDesignDocument
 from .rendering import DesignRenderError, render_svg
 from .revision_render_target import RevisionRenderTarget
-from .service import DesignManager, DesignStorageBusy, DesignStorageUnavailable
+from .service import DesignManager, DesignStorageUnavailable
 from .slot_binding import MAX_BYTES, BindingError, bind_slots
 from .template_catalog import CatalogError, builtin_catalog
 from .template_identity import TemplateBinding, TemplateInputs
