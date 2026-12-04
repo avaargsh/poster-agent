@@ -4,13 +4,21 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 
 import pytest
 from PIL import Image
 
 from app.designs.brand_registry import BrandRegistry
-from app.designs.errors import AssetInvalidError, InvalidCommandError, NotFoundError, StorageError
+from app.designs.errors import (
+    AssetInvalidError,
+    InvalidCommandError,
+    LockedNodeError,
+    NotFoundError,
+    RevisionConflictError,
+    StorageError,
+)
 from app.designs.models import (
     BrandKit,
     BrandPalette,
@@ -19,16 +27,16 @@ from app.designs.models import (
     VersionedDesignDocument,
 )
 from app.designs.repository import DesignRepository
-from app.designs.template_catalog import builtin_catalog
+from app.designs.template_catalog import Catalog, builtin_catalog
 from app.designs.template_identity import TemplateBinding
 
 CATALOG = builtin_catalog()
 PIN = CATALOG.bindings()[0]
 
 
-def png_bytes(color=(40, 100, 180, 255)) -> bytes:
+def png_bytes() -> bytes:
     buffer = BytesIO()
-    Image.new("RGBA", (32, 24), color).save(buffer, format="PNG")
+    Image.new("RGBA", (32, 24), (40, 100, 180, 255)).save(buffer, format="PNG")
     return buffer.getvalue()
 
 
@@ -131,6 +139,10 @@ def test_v3_candidate_persists_brand_template_and_assets_across_restart(repo):
     assert stored.document_id != document.document_id
     assert stored.revision == 1
     assert stored.source.binding == PIN
+    with sqlite3.connect(repo.db_path) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 0
+        assert connection.execute("SELECT COUNT(*) FROM designs").fetchone()[0] == 0
+        assert connection.execute("SELECT COUNT(*) FROM design_brand_bindings").fetchone()[0] == 0
 
     with sqlite3.connect(repo.db_path) as connection:
         row = connection.execute(
@@ -187,10 +199,10 @@ def test_unknown_template_pin_is_rejected_before_asset_publication(repo):
 def test_asset_bytes_must_match_snapshot_before_publication(repo):
     raw = png_bytes()
     document = candidate(raw)
-    other = png_bytes((180, 100, 40, 255))
-    assert hashlib.sha256(other).hexdigest() != hashlib.sha256(raw).hexdigest()
     with pytest.raises(AssetInvalidError):
-        repo.create_versioned_candidate(document, catalog=CATALOG, assets={"product": other})
+        repo.create_versioned_candidate(
+            document, catalog=CATALOG, assets={"product": raw + b"corrupt"}
+        )
     assert row_count(repo, "design_versioned_candidates") == 0
     assert list(repo.asset_dir.iterdir()) == []
 
@@ -277,3 +289,169 @@ def test_versioned_candidate_is_not_visible_to_legacy_document_apis(repo):
     with pytest.raises(NotFoundError):
         repo.get(stored.document_id)
     assert row_count(repo, "designs") == 0
+
+
+def test_title_edit_preserves_initial_snapshot_and_historical_versions(repo):
+    raw = png_bytes()
+    policy = brand_policy()
+    registry = BrandRegistry((policy,))
+    root = repo.create_versioned_candidate(
+        candidate(raw, branded=True),
+        catalog=CATALOG,
+        assets={"product": raw},
+        brand_registry=registry,
+    )
+    second = repo.set_versioned_title(
+        root.document_id,
+        expected_revision=1,
+        title="第二版",
+        catalog=CATALOG,
+        brand_registry=registry,
+    )
+    third = repo.set_versioned_title(
+        root.document_id,
+        expected_revision=2,
+        title="第三版",
+        catalog=CATALOG,
+        brand_registry=registry,
+    )
+    reopened = DesignRepository(repo.db_path, repo.asset_dir)
+    assert reopened.get_versioned_candidate(root.document_id) == root
+    assert reopened.get_versioned_revision(root.document_id, revision=1) == root
+    assert reopened.get_versioned_revision(root.document_id, revision=2) == second
+    assert reopened.get_versioned_revision(root.document_id) == third
+    assert third.revision == 3
+    assert next(node for node in third.nodes if node.role == "title").plain_text == "第三版"
+    assert third.source == root.source
+    assert third.brand_policy == root.brand_policy
+    assert third.asset_refs == root.asset_refs
+    assert third.facts == root.facts
+    assert [n for n in third.nodes if n.role != "title"] == [
+        n for n in root.nodes if n.role != "title"
+    ]
+    assert row_count(repo, "designs") == 0
+    assert row_count(repo, "design_approvals") == 0
+
+
+def test_concurrent_title_edit_has_exactly_one_cas_winner(repo):
+    raw = png_bytes()
+    root = repo.create_versioned_candidate(candidate(raw), catalog=CATALOG, assets={"product": raw})
+    other = DesignRepository(repo.db_path, repo.asset_dir)
+
+    def write(store, title):
+        try:
+            return store.set_versioned_title(
+                root.document_id, expected_revision=1, title=title, catalog=CATALOG
+            )
+        except RevisionConflictError:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(write, repo, "甲")
+        second = executor.submit(write, other, "乙")
+        results = [first.result(), second.result()]
+    winners = [result for result in results if result is not None]
+    assert len(winners) == 1
+    assert repo.get_versioned_revision(root.document_id) == winners[0]
+    assert winners[0].revision == 2
+    assert row_count(repo, "design_versioned_title_revisions") == 1
+
+
+def test_title_edit_rejects_stale_invalid_or_locked_inputs(repo):
+    raw = png_bytes()
+    payload = candidate(raw).model_dump(mode="python")
+    next(node for node in payload["nodes"] if node["role"] == "title")["locked"] = True
+    root = repo.create_versioned_candidate(
+        VersionedDesignDocument.model_validate(payload),
+        catalog=CATALOG,
+        assets={"product": raw},
+    )
+    with pytest.raises(LockedNodeError):
+        repo.set_versioned_title(
+            root.document_id, expected_revision=1, title="新版", catalog=CATALOG
+        )
+    unlocked = repo.create_versioned_candidate(
+        candidate(raw), catalog=CATALOG, assets={"product": raw}
+    )
+    with pytest.raises(RevisionConflictError):
+        repo.set_versioned_title(
+            unlocked.document_id, expected_revision=2, title="新版", catalog=CATALOG
+        )
+    for title in ("", "\n", "新品"):
+        with pytest.raises(InvalidCommandError):
+            repo.set_versioned_title(
+                unlocked.document_id, expected_revision=1, title=title, catalog=CATALOG
+            )
+    assert row_count(repo, "design_versioned_title_revisions") == 0
+
+
+def test_title_edit_requires_current_exact_template_and_brand_authority(repo):
+    raw = png_bytes()
+    policy = brand_policy()
+    registry = BrandRegistry((policy,))
+    root = repo.create_versioned_candidate(
+        candidate(raw, branded=True),
+        catalog=CATALOG,
+        assets={"product": raw},
+        brand_registry=registry,
+    )
+    other_pin = CATALOG.bindings()[1]
+    other_catalog = Catalog(((other_pin, CATALOG.export_record(other_pin)),))
+    with pytest.raises(InvalidCommandError):
+        repo.set_versioned_title(
+            root.document_id,
+            expected_revision=1,
+            title="新版",
+            catalog=other_catalog,
+            brand_registry=registry,
+        )
+    with pytest.raises(InvalidCommandError):
+        repo.set_versioned_title(
+            root.document_id,
+            expected_revision=1,
+            title="新版",
+            catalog=CATALOG,
+            brand_registry=BrandRegistry(),
+        )
+    assert repo.get_versioned_revision(root.document_id) == root
+
+
+def test_title_edit_rolls_back_if_head_publication_fails(repo):
+    raw = png_bytes()
+    root = repo.create_versioned_candidate(candidate(raw), catalog=CATALOG, assets={"product": raw})
+    with sqlite3.connect(repo.db_path) as connection:
+        connection.execute(
+            """CREATE TRIGGER reject_title_head BEFORE INSERT
+               ON design_versioned_title_heads
+               BEGIN SELECT RAISE(ABORT, 'injected head failure'); END"""
+        )
+    with pytest.raises(StorageError):
+        repo.set_versioned_title(
+            root.document_id, expected_revision=1, title="新版", catalog=CATALOG
+        )
+    assert row_count(repo, "design_versioned_title_revisions") == 0
+    assert repo.get_versioned_revision(root.document_id) == root
+
+
+def test_title_history_detects_tampered_revision(repo):
+    raw = png_bytes()
+    root = repo.create_versioned_candidate(candidate(raw), catalog=CATALOG, assets={"product": raw})
+    repo.set_versioned_title(root.document_id, expected_revision=1, title="新版", catalog=CATALOG)
+    with sqlite3.connect(repo.db_path) as connection:
+        connection.execute(
+            "UPDATE design_versioned_title_revisions SET title=? WHERE document_id=?",
+            ("被篡改", root.document_id),
+        )
+    with pytest.raises(StorageError):
+        repo.get_versioned_revision(root.document_id)
+
+
+def test_title_edit_rejects_corrupt_asset_before_committing(repo):
+    raw = png_bytes()
+    root = repo.create_versioned_candidate(candidate(raw), catalog=CATALOG, assets={"product": raw})
+    repo._asset_path(root.asset_refs[0].sha256).write_bytes(b"corrupt")
+    with pytest.raises(AssetInvalidError):
+        repo.set_versioned_title(
+            root.document_id, expected_revision=1, title="新版", catalog=CATALOG
+        )
+    assert repo.get_versioned_revision(root.document_id) == root

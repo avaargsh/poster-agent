@@ -90,6 +90,7 @@ _DOCUMENT_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _ASSET_FILE_SUFFIX = ".bin"
 # A legacy executable refuses this version before its initialization writes.
 _BRANDED_DB_VERSION = 2
+_MAX_VERSIONED_TITLE_REVISION = 128
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS design_agent_runs (
     request_id TEXT PRIMARY KEY,
@@ -349,6 +350,25 @@ CREATE TABLE IF NOT EXISTS design_versioned_candidate_assets (
     PRIMARY KEY (document_id, asset_id),
     FOREIGN KEY (document_id) REFERENCES design_versioned_candidates(document_id)
         ON DELETE CASCADE
+);
+
+-- Title-only history is separate from the immutable revision-1 root.
+CREATE TABLE IF NOT EXISTS design_versioned_title_revisions (
+    document_id TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision BETWEEN 2 AND 128),
+    title TEXT NOT NULL,
+    parent_spec_digest TEXT NOT NULL CHECK (length(parent_spec_digest) = 64),
+    spec_digest TEXT NOT NULL CHECK (length(spec_digest) = 64),
+    asset_manifest_digest TEXT NOT NULL CHECK (length(asset_manifest_digest) = 64),
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (document_id, revision),
+    FOREIGN KEY (document_id) REFERENCES design_versioned_candidates(document_id)
+);
+CREATE TABLE IF NOT EXISTS design_versioned_title_heads (
+    document_id TEXT PRIMARY KEY,
+    revision INTEGER NOT NULL CHECK (revision BETWEEN 2 AND 128),
+    FOREIGN KEY (document_id, revision)
+        REFERENCES design_versioned_title_revisions(document_id, revision)
 );
 """
 
@@ -1132,6 +1152,171 @@ class DesignRepository:
                     return document
                 except (ValidationError, CatalogError, BrandPolicyError, TypeError, ValueError):
                     raise StorageError("invalid versioned candidate snapshot") from None
+        except sqlite3.Error:
+            raise StorageError() from None
+
+    @staticmethod
+    def _apply_versioned_title(
+        before: VersionedDesignDocument, title: str
+    ) -> VersionedDesignDocument:
+        """Derive the next snapshot without accepting arbitrary client geometry."""
+        if type(title) is not str:
+            raise InvalidCommandError("title must be plain text")
+        node = next((item for item in before.nodes if item.role == "title"), None)
+        if not isinstance(node, TextNode) or len(node.lines) != 1:
+            raise InvalidCommandError("title edit requires a single existing line")
+        if node.locked:
+            raise LockedNodeError()
+        if title == node.plain_text:
+            raise InvalidCommandError("title is unchanged")
+        try:
+            payload = before.model_dump(mode="python")
+            payload["revision"] = before.revision + 1
+            target = next(item for item in payload["nodes"] if item["role"] == "title")
+            target["lines"][0]["text"] = title
+            after = VersionedDesignDocument.model_validate(payload)
+            if before.brand_policy is not None:
+                policy = before.brand_policy
+                validate_brand_transition(before, after, kit=policy.kit, pin=policy.pin)
+        except (ValidationError, BrandPolicyError, ValueError, TypeError):
+            raise InvalidCommandError("invalid title revision") from None
+        return after
+
+    def _replay_versioned_titles(
+        self, connection: sqlite3.Connection, root: VersionedDesignDocument
+    ) -> list[VersionedDesignDocument]:
+        """Replay bounded immutable deltas and verify the head and digest chain."""
+        rows = connection.execute(
+            """SELECT revision, title, parent_spec_digest, spec_digest, asset_manifest_digest
+               FROM design_versioned_title_revisions WHERE document_id=?
+               ORDER BY revision LIMIT ?""",
+            (root.document_id, _MAX_VERSIONED_TITLE_REVISION),
+        ).fetchall()
+        head = connection.execute(
+            "SELECT revision FROM design_versioned_title_heads WHERE document_id=?",
+            (root.document_id,),
+        ).fetchone()
+        if (
+            len(rows) >= _MAX_VERSIONED_TITLE_REVISION
+            or (not rows and head is not None)
+            or (rows and (head is None or head["revision"] != rows[-1]["revision"]))
+        ):
+            raise StorageError("versioned title head mismatch")
+        history = [root]
+        for row in rows:
+            before = history[-1]
+            if row["revision"] != before.revision + 1:
+                raise StorageError("versioned title revision gap")
+            try:
+                parent_digest, _ = snapshot_digests(before)
+                after = self._apply_versioned_title(before, row["title"])
+                spec_digest, manifest_digest = snapshot_digests(after)
+                if not (
+                    hmac.compare_digest(row["parent_spec_digest"], parent_digest)
+                    and hmac.compare_digest(row["spec_digest"], spec_digest)
+                    and hmac.compare_digest(row["asset_manifest_digest"], manifest_digest)
+                ):
+                    raise StorageError("versioned title digest mismatch")
+            except (InvalidCommandError, LockedNodeError, TypeError, ValueError):
+                raise StorageError("invalid versioned title history") from None
+            history.append(after)
+        return history
+
+    def get_versioned_revision(
+        self, document_id: str, *, revision: int | None = None
+    ) -> VersionedDesignDocument:
+        """Read a historical or current title-only snapshot without legacy fallback."""
+        if revision is not None and (
+            type(revision) is not int or not 1 <= revision <= _MAX_VERSIONED_TITLE_REVISION
+        ):
+            raise InvalidCommandError("invalid versioned revision")
+        root = self.get_versioned_candidate(document_id)
+        try:
+            with self._connect() as connection:
+                connection.execute("BEGIN")
+                history = self._replay_versioned_titles(connection, root)
+                if revision is None:
+                    return history[-1]
+                if revision > len(history):
+                    raise NotFoundError()
+                return history[revision - 1]
+        except sqlite3.Error:
+            raise StorageError() from None
+
+    def set_versioned_title(
+        self,
+        document_id: str,
+        *,
+        expected_revision: int,
+        title: str,
+        catalog: Catalog,
+        brand_registry: BrandRegistry | None = None,
+    ) -> VersionedDesignDocument:
+        """Append one title-only revision under a serialized SQLite CAS transaction.
+
+        The root remains immutable. No public edit, render, approval or export
+        authority is granted by this internal operation.
+        """
+        if (
+            type(expected_revision) is not int
+            or not 1 <= expected_revision <= _MAX_VERSIONED_TITLE_REVISION
+            or type(catalog) is not Catalog
+        ):
+            raise InvalidCommandError("invalid versioned edit request")
+        try:
+            with self._write_transaction() as connection:
+                root = self.get_versioned_candidate(document_id)
+                before = self._replay_versioned_titles(connection, root)[-1]
+                if before.revision != expected_revision:
+                    raise RevisionConflictError()
+                if before.revision == _MAX_VERSIONED_TITLE_REVISION:
+                    raise InvalidCommandError("versioned title revision limit reached")
+                try:
+                    verify_initial_geometry(root, root.source, catalog)
+                except CatalogError:
+                    raise InvalidCommandError("template binding invalid") from None
+                if before.brand_policy is not None:
+                    if type(brand_registry) is not BrandRegistry:
+                        raise InvalidCommandError("brand registry required")
+                    policy = brand_registry.resolve(before.brand_policy.pin)
+                    if policy != before.brand_policy:
+                        raise InvalidCommandError("brand binding mismatch")
+                elif brand_registry is not None and type(brand_registry) is not BrandRegistry:
+                    raise InvalidCommandError("brand registry invalid")
+
+                after = self._apply_versioned_title(before, title)
+                self.read_versioned_candidate_assets(root)
+                parent_digest, _ = snapshot_digests(before)
+                spec_digest, manifest_digest = snapshot_digests(after)
+                connection.execute(
+                    """INSERT INTO design_versioned_title_revisions
+                       (document_id, revision, title, parent_spec_digest, spec_digest,
+                        asset_manifest_digest, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        document_id,
+                        after.revision,
+                        title,
+                        parent_digest,
+                        spec_digest,
+                        manifest_digest,
+                        _now(),
+                    ),
+                )
+                if expected_revision == 1:
+                    connection.execute(
+                        "INSERT INTO design_versioned_title_heads VALUES (?, ?)",
+                        (document_id, after.revision),
+                    )
+                else:
+                    updated = connection.execute(
+                        """UPDATE design_versioned_title_heads SET revision=?
+                           WHERE document_id=? AND revision=?""",
+                        (after.revision, document_id, expected_revision),
+                    )
+                    if updated.rowcount != 1:
+                        raise RevisionConflictError()
+                return after
         except sqlite3.Error:
             raise StorageError() from None
 
