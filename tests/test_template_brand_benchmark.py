@@ -6,13 +6,13 @@ from collections import Counter
 from io import BytesIO
 
 import pytest
-from evals.template_brand_benchmark import build_cases, run_benchmark, write_report
 from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 
 from app.designs.brand_kit import BrandKit, BrandPalette
 from app.designs.font_profile import FontProfile
 from app.designs.models import BrandPolicy
+from evals.template_brand_benchmark import build_cases, run_benchmark, write_report
 
 
 @pytest.fixture
