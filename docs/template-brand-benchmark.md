@@ -75,3 +75,7 @@ This benchmark is an engineering contract and deterministic rendering comparison
 - Passing this benchmark does not create an approval, release authorization or production-quality claim.
 
 Do not report synthetic benchmark rates as customer accuracy or commercial performance.
+
+## Paired analysis
+
+The summary includes overall and candidate-template cohort transitions for each engineering check. Both-pass, both-fail, improved, regressed and unknown counts partition each cohort. Delta in percentage points is (improved minus regressed) divided by comparable cases, multiplied by 100; it is null when no pairs are comparable. Unknown text measurement is not treated as a pass. SVG-only baseline runs exclude render-success comparisons. The case CSV lists failed and unverified checks for each pipeline; these are diagnostic contract outcomes, not inferred root causes. Template cohorts describe the cases assigned to each candidate layout, not controlled layout-only experiments.

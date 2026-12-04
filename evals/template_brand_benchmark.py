@@ -37,6 +37,7 @@ from app.designs.slot_binding import bind_slots
 from app.designs.template_catalog import Catalog, builtin_catalog
 from app.designs.template_identity import TemplateBinding, TemplateInputs, document_identity
 from app.designs.templates import create_template
+from evals.template_brand_analysis import case_findings, paired_analysis
 
 DATASET_ID = "poster-agent/template-brand-paired-synthetic-v1"
 _BRIEF_COUNT = 30
@@ -458,6 +459,7 @@ def run_benchmark(
                 "candidate_height": catalog.resolve(case.template_pin).height,
                 **baseline,
                 **candidate,
+                **case_findings(baseline | candidate),
             }
         )
 
@@ -497,6 +499,7 @@ def run_benchmark(
                 rows, "candidate", "pillow_png_composition"
             ),
         },
+        "paired_analysis": paired_analysis(rows, comparable_render=rasterizer is not None),
         "warnings": [
             "Synthetic briefs and generated product PNGs only; no customer data.",
             "No OCR/VLM inference or model calls were made.",
