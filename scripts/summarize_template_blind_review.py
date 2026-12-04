@@ -27,6 +27,9 @@ FIELDS = [
 ]
 
 
+BOUND_FIELDS = ["pack_id", *FIELDS]
+
+
 class InvalidReview(ValueError):
     """A key or ballot is not eligible for a pairwise comparison."""
 
@@ -62,7 +65,29 @@ def _identifier(value):
     return type(value) is str and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}", value)
 
 
-def read_key(path: Path) -> tuple[dict[str, Case], str]:
+def derive_pack_id(payload: dict) -> str:
+    """Commit to the displayed images and hidden mapping using a private nonce."""
+    nonce = payload.get("pack_nonce")
+    source_tree = payload.get("source_tree")
+    if type(nonce) is not str or not re.fullmatch(r"[0-9a-f]{32}", nonce):
+        raise InvalidReview("reveal key has an invalid pack nonce")
+    if type(source_tree) is not str or not re.fullmatch(r"[0-9a-f]{40}", source_tree):
+        raise InvalidReview("reveal key has an invalid source tree")
+    entries = []
+    for case in sorted(payload["cases"], key=lambda r: r["case"]):
+        pair = []
+        for side in SIDES:
+            entry = case["images"][side]
+            digest = entry.get("display_png")
+            if type(digest) is not str or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                raise InvalidReview("reveal key lacks a valid display PNG digest")
+            pair.append([entry["pipeline"], digest])
+        entries.append([case["case"], case["source_case"], case["layout"], pair])
+    canonical = json.dumps([2, nonce, source_tree, entries], separators=(",", ":")).encode()
+    return "PRV2-" + hashlib.sha256(canonical).hexdigest()[:24]
+
+
+def read_key(path: Path) -> tuple[dict[str, Case], str, str | None]:
     raw = _read(path)
     payload = json.loads(raw, object_pairs_hook=_unique_object)
     if not isinstance(payload, dict):
@@ -96,17 +121,34 @@ def read_key(path: Path) -> tuple[dict[str, Case], str]:
             raise InvalidReview("each case must compare one baseline and one candidate")
         cases[case_id] = Case(case_id, source_case, layout, methods)
         source_cases.add(source_case)
-    return cases, hashlib.sha256(raw.encode()).hexdigest()
+    pack_id = payload.get("pack_id")
+    if "pack_id" in payload or "pack_nonce" in payload:
+        if pack_id != derive_pack_id(payload):
+            raise InvalidReview("reveal key does not match the pack commitment")
+    return cases, hashlib.sha256(raw.encode()).hexdigest(), pack_id
 
 
-def read_ballot(path: Path, cases: dict[str, Case]) -> dict[str, dict]:
+def read_ballot(
+    path: Path,
+    cases: dict[str, Case],
+    *,
+    pack_id: str | None = None,
+    allow_legacy_unbound: bool = False,
+) -> dict[str, dict]:
     reader = csv.DictReader(io.StringIO(_read(path), newline=""), strict=True)
-    if reader.fieldnames != FIELDS:
+    bound = reader.fieldnames == BOUND_FIELDS
+    if not bound and reader.fieldnames != FIELDS:
         raise InvalidReview("CSV columns do not match the blank review sheet")
+    if bound and pack_id is None:
+        raise InvalidReview("bound sheet requires its matching committed reveal key")
+    if not bound and not allow_legacy_unbound:
+        raise InvalidReview("unbound sheet requires explicit --allow-legacy-unbound")
     result = {}
     for row in reader:
         if None in row or any(value is None for value in row.values()):
             raise InvalidReview(f"CSV line {reader.line_num}: wrong number of columns")
+        if bound and row["pack_id"].strip() != pack_id:
+            raise InvalidReview(f"CSV line {reader.line_num}: wrong review pack")
         case_id = row["case_id"].strip()
         if case_id not in cases or case_id in result:
             raise InvalidReview(f"CSV line {reader.line_num}: unknown or duplicate case")
@@ -196,17 +238,35 @@ def main() -> None:
     parser.add_argument("--key", type=Path, required=True)
     parser.add_argument("--review", type=Path, action="append", required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--allow-legacy-unbound",
+        action="store_true",
+        help="accept old CSVs only after manually verifying their source pack",
+    )
     args = parser.parse_args()
     try:
         if len(args.review) > MAX_BALLOTS or len({p.resolve() for p in args.review}) != len(
             args.review
         ):
             raise InvalidReview("too many ballots or the same file was supplied twice")
-        cases, key_digest = read_key(args.key)
-        result = summarize(cases, [read_ballot(path, cases) for path in args.review])
+        cases, key_digest, pack_id = read_key(args.key)
+        result = summarize(
+            cases,
+            [
+                read_ballot(
+                    path, cases, pack_id=pack_id, allow_legacy_unbound=args.allow_legacy_unbound
+                )
+                for path in args.review
+            ],
+        )
         body = (
             json.dumps(
-                result | {"reveal_key_sha256": key_digest},
+                result
+                | {
+                    "reveal_key_sha256": key_digest,
+                    "pack_id": pack_id,
+                    "legacy_unbound_allowed": args.allow_legacy_unbound,
+                },
                 ensure_ascii=False,
                 indent=2,
                 sort_keys=True,

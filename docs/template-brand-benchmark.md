@@ -110,3 +110,16 @@ uv run --no-sync python -m evals.template_brand_compare before/challenge after/c
 ```
 
 The comparator checks reported dataset and brand/font identities, timing scopes, unique case coverage and all recorded non-latency case fields (including PNG hashes). It ignores only the two latency columns and rejects missing, duplicate or changed case records. A pass establishes equivalence of the recorded outputs, not comparable timing conditions, artifact authenticity, or general production correctness. Verify the artifact digests, environment and repeated timing protocol independently before claiming a speedup. Full profiling also prints the bounded function summary to its log for diagnosis.
+
+### Review-pack binding
+
+New score sheets carry a `pack_id` on every row. It commits to the case IDs,
+displayed PNG hashes, hidden A/B method mapping and source tree using a nonce
+held only in the private reveal key. A missing or mismatched pack ID is not
+silently accepted. This prevents accidentally applying a different pack's key;
+it does not prove which images a reviewer opened. Keep the original pack and
+key together for version tracking.
+
+For a previously issued, unnumbered CSV, manually verify its pack first and
+then add `--allow-legacy-unbound`. Do not paste unverified old scores into a
+new numbered sheet. A bound sheet always requires its matching key.
