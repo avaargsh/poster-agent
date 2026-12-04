@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections import Counter
 from dataclasses import FrozenInstanceError, replace
 from io import BytesIO
 
@@ -10,6 +11,7 @@ import pytest
 from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 
+from app.designs import measured_layout
 from app.designs.font_profile import FontProfile
 from app.designs.measured_layout import LayoutError, LayoutPolicy, TextBox, fit_text
 
@@ -136,3 +138,26 @@ def test_gap_and_bounds_for_wrapped_lines(face):
         assert b.baseline + font.getbbox(b.text, anchor="ls")[1] >= (
             a.baseline + font.getbbox(a.text, anchor="ls")[3] + 5
         )
+
+
+def test_repeated_prefix_metrics_are_reused_within_one_font_size(face, monkeypatch):
+    box = TextBox(0, 0, 52, 180)
+    policy = LayoutPolicy(24, 24, 6, 2, 3)
+    value = "A新A新A新A新"
+    expected = fit_text(face, value, box, policy)
+    original = measured_layout._bounds
+    calls = Counter()
+
+    def counted(font, text):
+        calls[(font.size, text)] += 1
+        return original(font, text)
+
+    monkeypatch.setattr(measured_layout, "_bounds", counted)
+    assert fit_text(face, value, box, policy) == expected
+    assert len(expected.lines) > 1
+    assert calls and max(calls.values()) == 1
+
+    # The next independent call must remeasure rather than sharing mutable state.
+    before = calls.copy()
+    assert fit_text(face, value, box, policy) == expected
+    assert calls == before + before
