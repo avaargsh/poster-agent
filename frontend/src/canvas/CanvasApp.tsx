@@ -23,6 +23,7 @@ import {
 import type { Design, EditRequest, Operation } from './api';
 import { Inspector } from './Inspector';
 import { Stage } from './Stage';
+import { TemplatePreviewPanel } from './TemplatePreviewPanel';
 import type { InspectorDraft } from './inspectorDraft';
 import { ProposalPanel } from './ProposalPanel';
 import type { ProposalView } from './ProposalPanel';
@@ -745,6 +746,7 @@ export function CanvasApp() {
                             </fieldset>
                         </form>
                     </details>
+                    <TemplatePreviewPanel />
                     <details className="canvas-open">
                         <summary>打开已有设计</summary>
                         <form
