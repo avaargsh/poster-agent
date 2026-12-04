@@ -27,6 +27,12 @@ from PIL import Image, UnidentifiedImageError
 from pydantic import ValidationError
 
 from .approvals import ApprovalRequest, snapshot_digests
+from .brand_kit import (
+    BrandPolicyError,
+    apply_brand_to_new_design,
+    validate_brand_document,
+    validate_brand_transition,
+)
 from .commands import (
     CommandBatch,
     CommandResult,
@@ -58,6 +64,7 @@ from .models import (
     MAX_ASSET_BYTES,
     RENDERER_VERSION,
     AssetRef,
+    BrandPolicy,
     BusinessFacts,
     DesignDocument,
     ImageNode,
@@ -74,6 +81,8 @@ from .text_layout import split_text_chunks
 
 _DOCUMENT_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _ASSET_FILE_SUFFIX = ".bin"
+# A legacy executable refuses this version before its initialization writes.
+_BRANDED_DB_VERSION = 2
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS design_agent_runs (
     request_id TEXT PRIMARY KEY,
@@ -111,6 +120,14 @@ CREATE TABLE IF NOT EXISTS designs (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS designs_created_order ON designs(created_at DESC, document_id DESC);
+
+-- The document-level authority is recorded only when the branded revision 1
+-- is created. No ordinary command, restore or proposal may update it.
+CREATE TABLE IF NOT EXISTS design_brand_bindings (
+    document_id TEXT PRIMARY KEY,
+    policy_json TEXT NOT NULL,
+    FOREIGN KEY (document_id) REFERENCES designs(document_id)
+);
 
 CREATE TABLE IF NOT EXISTS revisions (
     document_id TEXT NOT NULL,
@@ -385,10 +402,30 @@ class DesignRepository:
     def _initialize(self) -> None:
         try:
             with self._connect() as connection:
-                # Legacy storage is unversioned. Refuse an unknown schema before
-                # any initialization DDL or abandoned-run recovery writes.
-                if connection.execute("PRAGMA user_version").fetchone()[0] != 0:
+                # Refuse unknown versions and mismatched v2 markers before
+                # initialization DDL or abandoned-run recovery writes.
+                version = connection.execute("PRAGMA user_version").fetchone()[0]
+                if version not in (0, _BRANDED_DB_VERSION):
                     raise StorageError("unsupported design database schema version")
+                binding_table = connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='design_brand_bindings'"
+                ).fetchone()
+                if version == _BRANDED_DB_VERSION:
+                    if (
+                        not binding_table
+                        or connection.execute(
+                            "SELECT 1 FROM design_brand_bindings b JOIN revisions r "
+                            "ON r.document_id=b.document_id AND r.revision=1 LIMIT 1"
+                        ).fetchone()
+                        is None
+                    ):
+                        raise StorageError("invalid branded design database marker")
+                elif (
+                    binding_table
+                    and connection.execute("SELECT 1 FROM design_brand_bindings LIMIT 1").fetchone()
+                    is not None
+                ):
+                    raise StorageError("brand binding requires branded database version")
                 connection.executescript(_SCHEMA)
                 connection.execute(
                     """
@@ -549,8 +586,9 @@ class DesignRepository:
         price: Decimal,
         product_bytes: bytes,
         cta: str | None = None,
+        brand_policy: BrandPolicy | None = None,
     ) -> DesignDocument:
-        """Validate the product and persist a new unique design at revision 1."""
+        """Persist a unique revision 1; brand_policy is server-owned, never client input."""
 
         if isinstance(product_bytes, (bytearray, memoryview)):
             raw = bytes(product_bytes)
@@ -588,7 +626,13 @@ class DesignRepository:
         payload["asset_refs"] = [asset_ref.model_dump(mode="json")]
         try:
             document = DesignDocument.model_validate(payload)
-        except ValidationError:
+            if brand_policy is not None:
+                if not isinstance(brand_policy, BrandPolicy):
+                    raise InvalidCommandError("BRAND_POLICY_REQUIRED")
+                document = apply_brand_to_new_design(document, brand_policy)
+        except BrandPolicyError as exc:
+            raise InvalidCommandError(exc.code) from None
+        except (ValidationError, TypeError, ValueError):
             raise InvalidCommandError() from None
 
         try:
@@ -605,6 +649,12 @@ class DesignRepository:
                     "INSERT INTO designs (document_id, created_at) VALUES (?, ?)",
                     (document.document_id, created_at),
                 )
+                if document.brand_policy is not None:
+                    connection.execute(
+                        "INSERT INTO design_brand_bindings (document_id, policy_json) VALUES (?, ?)",
+                        (document.document_id, document.brand_policy.model_dump_json()),
+                    )
+                    connection.execute(f"PRAGMA user_version = {_BRANDED_DB_VERSION}")
                 connection.execute(
                     """
                     INSERT INTO revisions
@@ -661,7 +711,7 @@ class DesignRepository:
                         raise InvalidCommandError("unknown design cursor")
                     rows = connection.execute(
                         """SELECT d.document_id, d.created_at, r.created_at AS updated_at,
-                                  r.document_json
+                                  r.document_json, r.revision
                            FROM designs d JOIN heads h ON h.document_id=d.document_id
                            JOIN revisions r ON r.document_id=h.document_id AND r.revision=h.revision
                            WHERE (d.created_at, d.document_id) < (?, ?)
@@ -671,7 +721,7 @@ class DesignRepository:
                 else:
                     rows = connection.execute(
                         """SELECT d.document_id, d.created_at, r.created_at AS updated_at,
-                                  r.document_json
+                                  r.document_json, r.revision
                            FROM designs d JOIN heads h ON h.document_id=d.document_id
                            JOIN revisions r ON r.document_id=h.document_id AND r.revision=h.revision
                            ORDER BY d.created_at DESC, d.document_id DESC LIMIT ?""",
@@ -679,7 +729,9 @@ class DesignRepository:
                     ).fetchall()
                 items = []
                 for row in rows[:limit]:
-                    document = DesignDocument.model_validate_json(row["document_json"])
+                    document = self._decode_snapshot(
+                        connection, row["document_json"], row["document_id"], row["revision"]
+                    )
                     title = next(node for node in document.nodes if node.role == "title")
                     items.append(
                         {
@@ -729,7 +781,9 @@ class DesignRepository:
                 ).fetchall()
                 items = []
                 for row in rows[:limit]:
-                    document = DesignDocument.model_validate_json(row["document_json"])
+                    document = self._decode_snapshot(
+                        connection, row["document_json"], document_id, row["revision"]
+                    )
                     title = next(node for node in document.nodes if node.role == "title")
                     operations = (
                         [op["op"] for op in json.loads(row["request_json"])["operations"]]
@@ -775,7 +829,7 @@ class DesignRepository:
 
         if revision is None:
             query = """
-                SELECT revisions.document_json
+                SELECT revisions.document_json, revisions.revision
                 FROM heads
                 JOIN revisions
                   ON revisions.document_id = heads.document_id
@@ -785,7 +839,7 @@ class DesignRepository:
             parameters: tuple[object, ...] = (document_id,)
         else:
             query = """
-                SELECT document_json
+                SELECT document_json, revision
                 FROM revisions
                 WHERE document_id = ? AND revision = ?
             """
@@ -793,14 +847,14 @@ class DesignRepository:
 
         try:
             with self._connect() as connection:
+                connection.execute("BEGIN")
                 row = connection.execute(query, parameters).fetchone()
+                if row is None:
+                    raise NotFoundError()
+                return self._decode_snapshot(
+                    connection, row["document_json"], document_id, row["revision"]
+                )
         except sqlite3.Error:
-            raise StorageError() from None
-        if row is None:
-            raise NotFoundError()
-        try:
-            return DesignDocument.model_validate_json(row["document_json"])
-        except ValidationError:
             raise StorageError() from None
 
     # ------------------------------------------------------------------- reads
@@ -1449,8 +1503,8 @@ class DesignRepository:
         except sqlite3.Error:
             raise StorageError() from None
 
-    @staticmethod
     def _commit_revision(
+        self,
         connection: sqlite3.Connection,
         candidate: DesignDocument,
         parent_revision: int,
@@ -1466,6 +1520,8 @@ class DesignRepository:
         """Write the snapshot, head and command receipt in the caller's transaction."""
         document_id = candidate.document_id
         revision = candidate.revision
+        source = self._load_revision(connection, document_id, parent_revision)
+        self._assert_brand_transition(source, candidate)
         connection.execute(
             """
             INSERT INTO revisions
@@ -1842,6 +1898,8 @@ class DesignRepository:
                     expected_revision,
                     required_policy_digest=reviewer.policy_digest,
                 )
+                if source.brand_policy is not None:
+                    raise InvalidCommandError("BRAND_BACKGROUND_IMAGE")
                 approval = self._approval_record(connection, document_id, expected_revision)
                 if approval is None or approval["approval_id"] != receipt["approval_id"]:
                     raise ApprovalRequiredError()
@@ -1910,13 +1968,40 @@ class DesignRepository:
             _canonical_json(document.model_dump(mode="json")).encode()
         ).hexdigest()
 
+    @staticmethod
+    def _assert_brand_transition(before: DesignDocument, after: DesignDocument) -> None:
+        if before.brand_policy != after.brand_policy:
+            raise InvalidCommandError("BRAND_BINDING_MISMATCH")
+        if before.brand_policy is None:
+            return
+        try:
+            validate_brand_transition(
+                before, after, kit=before.brand_policy.kit, pin=before.brand_policy.pin
+            )
+        except (BrandPolicyError, ValidationError) as exc:
+            code = exc.code if isinstance(exc, BrandPolicyError) else "BRAND_POLICY_INVALID"
+            raise InvalidCommandError(code) from None
+
     def _project_edits(self, document: DesignDocument, operations) -> DesignDocument:
+        source = document
         try:
             for operation in operations:
                 document = self._apply_operation(document, operation)
-            return DesignDocument.model_validate(document.model_dump(mode="json"))
+                if source.brand_policy is not None:
+                    # Reject even a transient illegal operation that a later
+                    # operation would reverse; the command receipt is immutable.
+                    self._assert_brand_transition(
+                        source, document.model_copy(update={"revision": source.revision + 1})
+                    )
+            candidate = DesignDocument.model_validate(document.model_dump(mode="json"))
         except ValidationError:
             raise InvalidCommandError() from None
+        # Proposal projections keep their source revision until explicit apply.
+        # Check the next-revision form without changing that existing contract.
+        self._assert_brand_transition(
+            source, candidate.model_copy(update={"revision": source.revision + 1})
+        )
+        return candidate
 
     def propose_edit(self, document_id: str, request: EditProposalRequest) -> dict:
         """Store a frozen suggestion without committing a document revision."""
@@ -2105,10 +2190,37 @@ class DesignRepository:
         ).fetchone()
         if row is None:
             raise StorageError()
+        return self._decode_snapshot(connection, row["document_json"], document_id, revision)
+
+    @staticmethod
+    def _decode_snapshot(
+        connection: sqlite3.Connection,
+        raw: str,
+        document_id: str,
+        revision: int | None = None,
+    ) -> DesignDocument:
         try:
-            return DesignDocument.model_validate_json(row["document_json"])
-        except ValidationError:
-            raise StorageError() from None
+            document = DesignDocument.model_validate_json(raw)
+            if document.document_id != document_id or (
+                revision is not None and document.revision != revision
+            ):
+                raise StorageError("design snapshot identity mismatch")
+            anchor = connection.execute(
+                "SELECT policy_json FROM design_brand_bindings WHERE document_id=?",
+                (document_id,),
+            ).fetchone()
+            if (anchor is None) != (document.brand_policy is None):
+                raise StorageError("design brand binding mismatch")
+            if anchor is not None:
+                if connection.execute("PRAGMA user_version").fetchone()[0] != _BRANDED_DB_VERSION:
+                    raise StorageError("brand binding requires branded database version")
+                policy = BrandPolicy.model_validate_json(anchor["policy_json"])
+                if policy != document.brand_policy:
+                    raise StorageError("design brand binding mismatch")
+                validate_brand_document(document, kit=policy.kit, pin=policy.pin)
+            return document
+        except (ValidationError, BrandPolicyError):
+            raise StorageError("invalid design snapshot") from None
 
     @staticmethod
     def _assert_bound_assets(document: DesignDocument) -> None:
