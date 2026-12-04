@@ -10,17 +10,17 @@ from pathlib import Path
 from typing import Any
 
 from scripts.validate_m6_cohort import (
+    _IMMUTABLE_REVIEW_COLUMNS,
     FIELD_LABELS,
     REVIEW_FIELDS,
-    SCHEMA as M6_SCHEMA,
     VARIANTS,
-    _IMMUTABLE_REVIEW_COLUMNS,
     _publish_report,
     _read_csv,
     _read_json,
     _safe_report_destination,
     _utc_timestamp,
 )
+from scripts.validate_m6_cohort import SCHEMA as M6_SCHEMA
 
 SCHEMA = "m6-reviewer-agreement-1"
 MINIMUM_SKUS = 20
