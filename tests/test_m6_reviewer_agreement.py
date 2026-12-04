@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from scripts.compare_m6_reviewers import M6AgreementError, compare_review_files
 from scripts.validate_m6_cohort import REVIEW_FIELDS, SCHEMA as M6_SCHEMA
+from scripts.compare_m6_reviewers import M6AgreementError, compare_review_files
 
 FIELD_LABELS = (
     "sku_integrity",
@@ -87,7 +87,7 @@ def _bundle(tmp_path, *, conflict: bool = False):
     a_path = tmp_path / "reviewer_a.csv"
     b_path = tmp_path / "reviewer_b.csv"
     a_sha = _write_reviews(a_path, rows_a)
-    b_sha = _write_reviews(b_path, rows_b)
+    _write_reviews(b_path, rows_b)
     counts = {
         variant: {
             label: sum(
