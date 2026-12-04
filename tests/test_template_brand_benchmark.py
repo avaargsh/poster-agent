@@ -3,6 +3,7 @@
 import hashlib
 import json
 from collections import Counter
+from dataclasses import replace
 from io import BytesIO
 
 import pytest
@@ -119,3 +120,32 @@ def test_report_writer_emits_machine_readable_summary_and_case_csv(tmp_path, bra
     assert saved["dataset_sha256"] == report["dataset_sha256"]
     assert saved["case_count"] == 60
     assert len(cases_path.read_text(encoding="utf-8").splitlines()) == 61
+
+
+@pytest.mark.parametrize(
+    ("defect", "message"),
+    [
+        ("empty", "exactly 30 briefs"),
+        ("duplicate_id", "unique case IDs"),
+        ("unpaired", "one A and one B"),
+        ("unbalanced", "10 cases per template"),
+    ],
+)
+def test_rejects_invalid_case_manifest_before_rendering(brand_face, kit, monkeypatch, defect, message):
+    cases = list(build_cases())
+    if defect == "empty":
+        cases = []
+    elif defect == "duplicate_id":
+        cases[1] = replace(cases[1], case_id=cases[0].case_id)
+    elif defect == "unpaired":
+        cases[1] = replace(cases[1], variant="A")
+        cases[2] = replace(cases[2], variant="B")
+    else:
+        cases[0] = replace(cases[0], template_pin=cases[1].template_pin)
+
+    def unexpected_render(*args, **kwargs):
+        pytest.fail("invalid case manifest reached the renderer")
+
+    monkeypatch.setattr("evals.template_brand_benchmark._run_baseline", unexpected_render)
+    with pytest.raises(ValueError, match=message):
+        run_benchmark(brand_face, BrandPolicy(kit=kit, pin=kit.binding), cases=tuple(cases))
