@@ -30,7 +30,7 @@ from app.designs.brand_kit import (
     validate_brand_document,
 )
 from app.designs.font_profile import FontProfile, FontProfileError
-from app.designs.models import ImageNode, TextNode, format_price_text
+from app.designs.models import TextNode, format_price_text
 from app.designs.poster_composite import compose_branded_template_png
 from app.designs.rendering import render_svg
 from app.designs.slot_binding import bind_slots
