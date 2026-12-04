@@ -11,6 +11,7 @@ from test_design_brand_preview_api import _request
 from test_design_brand_preview_api import configured as configured
 from test_design_branded_composite import brand_face as brand_face
 from test_design_branded_composite import kit as kit
+from test_design_branded_composite import profile as profile
 from test_design_template_preview_api import local_client as local_client
 
 from app.designs.commands import CommandBatch, SetText
