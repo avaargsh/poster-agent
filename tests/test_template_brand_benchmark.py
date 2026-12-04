@@ -42,9 +42,7 @@ def brand_face():
     stream = BytesIO()
     builder.save(stream)
     raw = stream.getvalue()
-    return FontProfile(
-        raw, hashlib.sha256(raw).hexdigest(), 0, "Noto Sans CJK SC", 700
-    )
+    return FontProfile(raw, hashlib.sha256(raw).hexdigest(), 0, "Noto Sans CJK SC", 700)
 
 
 @pytest.fixture
