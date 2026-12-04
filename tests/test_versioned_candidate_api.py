@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import sqlite3
+from xml.etree import ElementTree
 
 import pytest
 from fastapi.testclient import TestClient
@@ -71,6 +72,24 @@ def test_create_read_title_edit_and_history_are_persisted_separately(
     assert original["asset_refs"][0]["byte_size"] == len(product_bytes)
     assert created["release_ready"] is False
 
+    first_preview = client.get(created["preview_url"])
+    assert first_preview.status_code == 200, first_preview.text
+    assert first_preview.headers["content-type"].startswith("image/svg+xml")
+    assert first_preview.headers["cache-control"] == "no-store"
+    assert first_preview.headers["x-template-preview-only"] == "true"
+    assert first_preview.headers["x-design-release-ready"] == "false"
+    assert len(first_preview.headers["x-preview-svg-sha256"]) == 64
+    assert len(first_preview.headers["x-revision-render-target-sha256"]) == 64
+    svg_root = ElementTree.fromstring(first_preview.content)
+    title_group = next(
+        group for group in svg_root.iter("{http://www.w3.org/2000/svg}g")
+        if group.get("data-node-id") == "headline"
+    )
+    assert "".join(
+        span.text or "" for span in title_group.iter("{http://www.w3.org/2000/svg}tspan")
+    ) == "智能声波电动牙刷"
+    assert svg_root.find(".//{http://www.w3.org/2000/svg}image") is not None
+
     first = client.get(f"{CANDIDATES}/{document_id}")
     assert first.status_code == 200, first.text
     assert first.json()["document"] == original
@@ -91,6 +110,17 @@ def test_create_read_title_edit_and_history_are_persisted_separately(
     assert second["asset_refs"] == original["asset_refs"]
     assert second["facts"] == original["facts"]
     assert edited.json()["release_ready"] is False
+    second_preview = client.get(edited["preview_url"])
+    assert second_preview.status_code == 200, second_preview.text
+    assert second_preview.content != first_preview.content
+    second_svg = ElementTree.fromstring(second_preview.content)
+    second_title = next(
+        group for group in second_svg.iter("{http://www.w3.org/2000/svg}g")
+        if group.get("data-node-id") == "headline"
+    )
+    assert "".join(
+        span.text or "" for span in second_title.iter("{http://www.w3.org/2000/svg}tspan")
+    ) == "双十一限时优惠"
 
     historical = client.get(f"{CANDIDATES}/{document_id}/revisions/1")
     assert historical.status_code == 200
