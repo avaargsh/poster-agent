@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import os
+import re
 import sqlite3
 import tempfile
 from decimal import Decimal
@@ -198,6 +199,167 @@ def run(directory: Path):
                 expect(save).to_have_count(0)
                 assert client.get("/api/designs/" + candidate_id).status_code == 404
                 browser_saved[pin["template_id"]] = candidate_id
+                if pin == pins[0]:
+                    candidate_url = origin + "/api/design-candidates/" + candidate_id
+                    candidate_panel = panel.locator(".canvas-v3-candidate")
+                    expect(candidate_panel).to_be_visible()
+                    expect(candidate_panel.get_by_text("当前候选版本 1 · 未审批")).to_be_visible()
+                    # The inline editor must fit the library, including the long PNG digest.
+                    bounds = candidate_panel.bounding_box()
+                    library = page.locator(".canvas-layout > .canvas-library").bounding_box()
+                    assert bounds is not None and library is not None
+                    assert bounds["x"] >= library["x"]
+                    assert bounds["x"] + bounds["width"] <= library["x"] + library["width"]
+                    edit_title = candidate_panel.get_by_label("标题文案", exact=True)
+                    edit_title.fill("V3 界面编辑标题")
+                    with (
+                        page.expect_response(candidate_url + "/commands") as edited,
+                        page.expect_response(
+                            candidate_url + "/revisions/2/preview.png"
+                        ) as edited_png,
+                    ):
+                        candidate_panel.get_by_role(
+                            "button", name="保存为新版本", exact=True
+                        ).click()
+                    assert edited.value.status == 200, edited.value.text()
+                    command_body = edited.value.request.post_data_json
+                    assert command_body["expected_revision"] == 1
+                    assert command_body["actor"] == "user"
+                    saved_document = client.get(candidate_url).json()["document"]
+                    title_node_id = next(
+                        node["node_id"]
+                        for node in saved_document["nodes"]
+                        if node["role"] == "title"
+                    )
+                    assert command_body["operations"] == [
+                        {
+                            "op": "set_text",
+                            "node_id": title_node_id,
+                            "text": "V3 界面编辑标题",
+                        }
+                    ]
+                    assert edited_png.value.status == 200
+                    assert edited_png.value.headers["x-design-revision"] == "2"
+                    expect(candidate_panel.get_by_text("当前候选版本 2 · 未审批")).to_be_visible()
+                    with page.expect_response(
+                        candidate_url + "/revisions/1/preview.png"
+                    ) as old_png:
+                        candidate_panel.get_by_role("button", name=re.compile("版本 1")).click()
+                    assert old_png.value.status == 200 and old_png.value.body() == raw
+                    with (
+                        page.expect_response(candidate_url + "/commands") as restored,
+                        page.expect_response(
+                            candidate_url + "/revisions/3/preview.png"
+                        ) as restored_png,
+                    ):
+                        candidate_panel.get_by_role(
+                            "button", name="恢复为新版本", exact=True
+                        ).click()
+                    assert restored.value.status == 200
+                    assert restored.value.request.post_data_json["expected_revision"] == 2
+                    assert restored.value.request.post_data_json["operations"] == [
+                        {"op": "restore_revision", "revision": 1}
+                    ]
+                    assert restored_png.value.status == 200
+                    assert restored_png.value.body() == raw
+                    expect(candidate_panel.get_by_text("当前候选版本 3 · 未审批")).to_be_visible()
+
+                    # This browser keeps its unsaved draft while a separate client advances the head.
+                    edit_title.fill("浏览器尚未保存的标题")
+                    other = client.post(
+                        candidate_url + "/commands",
+                        json={
+                            "command_id": "browser_other_client",
+                            "expected_revision": 3,
+                            "actor": "user",
+                            "operations": [
+                                {
+                                    "op": "set_text",
+                                    "node_id": title_node_id,
+                                    "text": "另一个客户端标题",
+                                }
+                            ],
+                        },
+                    )
+                    assert other.status_code == 200, other.text
+                    save_edit = candidate_panel.get_by_role(
+                        "button", name="保存为新版本", exact=True
+                    )
+                    with page.expect_response(candidate_url + "/commands") as stale:
+                        save_edit.click()
+                    assert stale.value.status == 409
+                    # Do not read an error body through CDP. The UI alert below
+                    # is specific to REVISION_CONFLICT; the HTTP suite verifies the code.
+                    expect(candidate_panel.get_by_text("当前候选版本 4 · 未审批")).to_be_visible()
+                    expect(candidate_panel.get_by_role("alert")).to_contain_text("标题草稿已保留")
+                    expect(edit_title).to_have_value("浏览器尚未保存的标题")
+                    assert client.get(candidate_url).json()["document"] == other.json()["document"]
+
+                    refresh = candidate_panel.get_by_role("button", name="刷新候选", exact=True)
+                    with page.expect_response(candidate_url + "/revisions/4/preview.png"):
+                        refresh.click()
+                    expect(edit_title).to_have_value("浏览器尚未保存的标题")
+                    with page.expect_response(candidate_url + "/commands") as saved_draft:
+                        save_edit.click()
+                    assert saved_draft.value.status == 200, saved_draft.value.text()
+                    request = saved_draft.value.request.post_data_json
+                    assert request["expected_revision"] == 4
+                    assert request["command_id"] != stale.value.request.post_data_json["command_id"]
+                    assert request["operations"] == [
+                        {"op": "set_text", "node_id": title_node_id, "text": "浏览器尚未保存的标题"}
+                    ]
+                    expect(candidate_panel.get_by_text("当前候选版本 5 · 未审批")).to_be_visible()
+                    print("PASS: stale browser draft preserved and only reapplied on explicit save")
+
+                    # Persist a command on the real backend, then drop its reply to this browser.
+                    accepted_command = {}
+
+                    def drop_saved_reply(route):
+                        accepted_command.update(route.request.post_data_json)
+                        assert accepted_command["expected_revision"] == 5
+                        written = client.post(candidate_url + "/commands", json=accepted_command)
+                        assert written.status_code == 200, written.text
+                        assert written.json()["document"]["revision"] == 6
+                        route.abort()
+
+                    page.route(candidate_url + "/commands", drop_saved_reply, times=1)
+                    edit_title.fill("回包丢失前保存的标题")
+                    save_edit.click()
+                    retry = candidate_panel.get_by_role("button", name="重试同一命令", exact=True)
+                    expect(retry).to_be_enabled()
+                    assert client.get(candidate_url).json()["document"]["revision"] == 6
+                    newer = client.post(
+                        candidate_url + "/commands",
+                        json={
+                            "command_id": "browser_other_after_drop",
+                            "expected_revision": 6,
+                            "actor": "user",
+                            "operations": [
+                                {
+                                    "op": "set_text",
+                                    "node_id": title_node_id,
+                                    "text": "其他编辑者的新标题",
+                                }
+                            ],
+                        },
+                    )
+                    assert newer.status_code == 200, newer.text
+                    with page.expect_response(candidate_url + "/commands") as retried:
+                        retry.click()
+                    assert retried.value.status == 200
+                    assert retried.value.request.post_data_json == accepted_command
+                    expect(candidate_panel.get_by_text("当前候选版本 7 · 未审批")).to_be_visible()
+                    expect(edit_title).to_have_value("其他编辑者的新标题")
+                    expect(candidate_panel.get_by_role("alert")).to_contain_text(
+                        "当前显示更新的版本"
+                    )
+                    assert client.get(candidate_url).json()["document"] == newer.json()["document"]
+                    history = client.get(candidate_url + "/revisions").json()
+                    assert [item["revision"] for item in history["revisions"]] == list(
+                        range(7, 0, -1)
+                    )
+                    print("PASS: lost reply reuses command ID and shows the newer candidate head")
+                    assert client.get("/api/designs/" + candidate_id).status_code == 404
                 # A form change invalidates the old receipt and prevents saving it.
                 title.fill("合成商品升级款")
                 expect(save).to_have_count(0)
@@ -266,17 +428,19 @@ def run(directory: Path):
             assert evidence.receipt.preview_sha256 == receipt
             assert evidence.receipt.font.fingerprint == profile.fingerprint
             confirmed_pngs[candidate.document_id] = evidence
+            current = manager.repository().get_versioned_revision(candidate.document_id)
+            head_before = current.document.revision
             title_id = next(node.node_id for node in candidate.nodes if node.role == "title")
             command = CommandBatch(
                 command_id="browser_title_edit",
-                expected_revision=1,
+                expected_revision=head_before,
                 actor="user",
                 operations=[SetText(node_id=title_id, text="合成商品升级款")],
             )
             result = manager.apply_versioned_commands(
                 candidate.document_id, command, profile=profile
             )
-            assert not result.replayed and result.revision.document.revision == 2
+            assert not result.replayed and result.revision.document.revision == head_before + 1
             assert result.revision.preview.png == edited_png
             assert result.revision.preview.receipt.preview_sha256 == edited_receipt
             assert manager.apply_versioned_commands(
@@ -296,13 +460,13 @@ def run(directory: Path):
                 candidate.document_id,
                 CommandBatch(
                     command_id="browser_restore",
-                    expected_revision=2,
+                    expected_revision=head_before + 1,
                     actor="user",
                     operations=[RestoreRevision(revision=1)],
                 ),
                 profile=profile,
             ).revision
-            assert restored.document == candidate.model_copy(update={"revision": 3})
+            assert restored.document == candidate.model_copy(update={"revision": head_before + 2})
             assert restored.preview == evidence and restored.restored_from == 1
             histories[candidate.document_id] = (result.revision, restored)
             stored.append(candidate)
@@ -317,7 +481,7 @@ def run(directory: Path):
         with sqlite3.connect(db) as connection:
             assert (
                 connection.execute("SELECT count(*) FROM design_versioned_edits").fetchone()[0]
-                == 12
+                == 18
             )
             assert (
                 connection.execute("SELECT count(*) FROM design_versioned_edit_heads").fetchone()[0]
@@ -332,7 +496,10 @@ def run(directory: Path):
         for item in stored:
             assert repository.get_versioned_candidate(item.document_id) == item
             edited, restored = histories[item.document_id]
-            assert repository.get_versioned_revision(item.document_id, 2) == edited
+            assert (
+                repository.get_versioned_revision(item.document_id, edited.document.revision)
+                == edited
+            )
             assert repository.get_versioned_revision(item.document_id) == restored
             assert (
                 repository.read_versioned_candidate_preview(item.document_id)

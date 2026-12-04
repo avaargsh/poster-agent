@@ -5,6 +5,7 @@ import { LayoutTemplate } from 'lucide-react';
 import { CanvasError } from './api';
 import { brandOptionKey, confirmTemplatePreview, loadBrandPreviewCatalog, loadTemplateCatalog, requestConfirmablePreview } from './templatePreview';
 import type { BrandPreviewCatalog, ConfirmablePreview, TemplatePin } from './templatePreview';
+import { VersionedCandidatePanel } from './VersionedCandidatePanel';
 
 const familyNames: Record<string, string> = {
     hero: '商品主体优先',
@@ -180,7 +181,6 @@ export function TemplatePreviewPanel() {
                     onSubmit={(event) => void submit(event)}
                     onChange={() => {
                         setPreview(null);
-                        setSavedId('');
                         if (!stale) setFailure('');
                     }}
                 >
@@ -266,6 +266,7 @@ export function TemplatePreviewPanel() {
                     {savedId && <p role="status">候选已保存（未审批）：<code>{savedId}</code></p>}
                 </figure>
             )}
+            {savedId && <VersionedCandidatePanel documentId={savedId} />}
         </details>
     );
 }
