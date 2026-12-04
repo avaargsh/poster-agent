@@ -77,6 +77,7 @@ from .models import (
     TextNode,
     VersionedDesignDocument,
     format_price_text,
+    validate_plain_text,
 )
 from .pinned_template_source import verify_initial_geometry
 from .proposals import EditProposalRequest, application_command
@@ -1162,18 +1163,49 @@ class DesignRepository:
         """Derive the next snapshot without accepting arbitrary client geometry."""
         if type(title) is not str:
             raise InvalidCommandError("title must be plain text")
+        try:
+            clean_title = validate_plain_text(title).strip()
+            if not clean_title or len(clean_title) > 35:
+                raise ValueError("title length is invalid")
+        except ValueError:
+            raise InvalidCommandError("invalid title text") from None
         node = next((item for item in before.nodes if item.role == "title"), None)
-        if not isinstance(node, TextNode) or len(node.lines) != 1:
-            raise InvalidCommandError("title edit requires a single existing line")
+        if not isinstance(node, TextNode):
+            raise InvalidCommandError("title edit requires an existing text node")
         if node.locked:
             raise LockedNodeError()
-        if title == node.plain_text:
+        if clean_title == node.plain_text:
             raise InvalidCommandError("title is unchanged")
         try:
+            padding = min(12, node.width // 12, node.height // 12)
+            available_x = node.width - 2 * padding
+            available_y = node.height - 2 * padding
+            capacity = int(available_x * 10 // (node.font_size * 14))
+            if capacity <= 0:
+                raise ValueError("title has no available text width")
+            lines = split_text_chunks(clean_title, capacity)
+            line_height = (node.font_size * 14 + 9) // 10
+            if (
+                not lines
+                or len(lines) > 12
+                or len(lines) * line_height > available_y
+                or any(len(line) > capacity for line in lines)
+            ):
+                raise ValueError("title does not fit its slot")
+            first_baseline = (
+                node.y + (node.height - len(lines) * line_height) // 2 + node.font_size
+            )
             payload = before.model_dump(mode="python")
             payload["revision"] = before.revision + 1
             target = next(item for item in payload["nodes"] if item["role"] == "title")
-            target["lines"][0]["text"] = title
+            target["lines"] = [
+                {
+                    "text": line,
+                    "x": node.x + padding,
+                    "y": first_baseline + index * line_height,
+                }
+                for index, line in enumerate(lines)
+            ]
             after = VersionedDesignDocument.model_validate(payload)
             if before.brand_policy is not None:
                 policy = before.brand_policy
@@ -1240,6 +1272,57 @@ class DesignRepository:
                 if revision > len(history):
                     raise NotFoundError()
                 return history[revision - 1]
+        except sqlite3.Error:
+            raise StorageError() from None
+
+    def list_versioned_revisions(
+        self, document_id: str, *, limit: int = 20, cursor: int | None = None
+    ) -> dict:
+        """List a bounded V3 history page and its current head from one snapshot."""
+        if not _valid_document_id(document_id):
+            raise NotFoundError()
+        if type(limit) is not int or not 1 <= limit <= 50:
+            raise InvalidCommandError("limit must be between 1 and 50")
+        if cursor is not None and (
+            type(cursor) is not int or not 1 <= cursor <= _MAX_VERSIONED_TITLE_REVISION
+        ):
+            raise InvalidCommandError("invalid versioned revision cursor")
+        root = self.get_versioned_candidate(document_id)
+        try:
+            with self._connect() as connection:
+                connection.execute("BEGIN")
+                history = self._replay_versioned_titles(connection, root)
+                head = history[-1]
+                if cursor is not None and cursor > head.revision:
+                    raise InvalidCommandError("unknown versioned revision cursor")
+                eligible = [
+                    document
+                    for document in reversed(history)
+                    if cursor is None or document.revision < cursor
+                ]
+                selected = eligible[: limit + 1]
+                revisions = []
+                for document in selected[:limit]:
+                    title_node = next(
+                        node for node in document.nodes if node.role == "title"
+                    )
+                    spec_digest, asset_manifest_digest = snapshot_digests(document)
+                    revisions.append(
+                        {
+                            "revision": document.revision,
+                            "title": title_node.plain_text,
+                            "spec_digest": spec_digest,
+                            "asset_manifest_digest": asset_manifest_digest,
+                        }
+                    )
+                return {
+                    "document_id": document_id,
+                    "head_revision": head.revision,
+                    "revisions": revisions,
+                    "next_cursor": (
+                        revisions[-1]["revision"] if len(selected) > limit else None
+                    ),
+                }
         except sqlite3.Error:
             raise StorageError() from None
 
@@ -1326,9 +1409,11 @@ class DesignRepository:
         """Read candidate bytes only when snapshot and content-addressed index agree."""
         if type(document) is not VersionedDesignDocument:
             raise AssetInvalidError()
-        stored = self.get_versioned_candidate(document.document_id)
+        stored = self.get_versioned_revision(
+            document.document_id, revision=document.revision
+        )
         if stored != document:
-            raise StorageError("versioned candidate changed")
+            raise StorageError("versioned candidate revision changed")
         try:
             with self._connect() as connection:
                 rows = connection.execute(
