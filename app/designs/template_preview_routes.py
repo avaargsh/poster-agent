@@ -366,4 +366,3 @@ async def confirm_template_candidate(template_id: str, request: Request) -> JSON
         return _error(exc)
     except DesignError as exc:
         return _candidate_design_error(exc)
-
