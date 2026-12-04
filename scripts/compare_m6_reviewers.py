@@ -56,9 +56,7 @@ def _agreement(pairs: list[tuple[str, str]], categories: tuple[str, ...]) -> dic
     exact = sum(left == right for left, right in pairs)
     observed = exact / denominator if denominator else None
     row_totals = {label: sum(matrix[label].values()) for label in categories}
-    column_totals = {
-        label: sum(matrix[row][label] for row in categories) for label in categories
-    }
+    column_totals = {label: sum(matrix[row][label] for row in categories) for label in categories}
     expected = (
         sum(row_totals[label] * column_totals[label] for label in categories)
         / (denominator * denominator)
@@ -80,9 +78,7 @@ def _agreement(pairs: list[tuple[str, str]], categories: tuple[str, ...]) -> dic
     }
 
 
-def _agreement_metrics(
-    pairs: list[tuple[str, str]], categories: tuple[str, ...]
-) -> dict[str, Any]:
+def _agreement_metrics(pairs: list[tuple[str, str]], categories: tuple[str, ...]) -> dict[str, Any]:
     nominal = _agreement(pairs, categories)
     determinate = [
         (left, right)
@@ -273,13 +269,10 @@ def compare_review_files(
         disagreement_by_field[field] = sum(left != right for left, right in pairs)
 
     overall_pairs = [
-        (indexed_a[key]["overall_accept"], indexed_b[key]["overall_accept"])
-        for key in ordered_keys
+        (indexed_a[key]["overall_accept"], indexed_b[key]["overall_accept"]) for key in ordered_keys
     ]
     by_overall = _agreement_metrics(overall_pairs, LABELS)
-    disagreement_by_field["overall_accept"] = sum(
-        left != right for left, right in overall_pairs
-    )
+    disagreement_by_field["overall_accept"] = sum(left != right for left, right in overall_pairs)
 
     disagreement_output_count = sum(
         any(indexed_a[key][field] != indexed_b[key][field] for field in fields)
