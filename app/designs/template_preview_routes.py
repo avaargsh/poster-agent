@@ -334,13 +334,9 @@ async def confirm_template_candidate(template_id: str, request: Request) -> JSON
         selection, pin, facts, raw = _parse(template_id, payload, ConfirmCandidateInput)
         profile = _profile(request)
         if profile is None:
-            raise PreviewRequestError(
-                503, "BRAND_PREVIEW_UNAVAILABLE", "brand preview unavailable"
-            )
+            raise PreviewRequestError(503, "BRAND_PREVIEW_UNAVAILABLE", "brand preview unavailable")
         if selection.font_fingerprint != profile.fingerprint:
-            raise PreviewRequestError(
-                409, "FONT_PIN_MISMATCH", "refresh the brand preview catalog"
-            )
+            raise PreviewRequestError(409, "FONT_PIN_MISMATCH", "refresh the brand preview catalog")
         manager = getattr(request.app.state, "design_manager", None)
         if not isinstance(manager, DesignManager):
             raise PreviewRequestError(
