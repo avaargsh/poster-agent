@@ -12,8 +12,8 @@ import json
 import os
 from pathlib import Path
 
-from app.designs.brand_registry import load_brand_registry
 from app.designs.preview_font import configured_preview_font
+from app.designs.brand_registry import load_brand_registry
 from app.designs.rasterization import rasterize_svg
 from evals.template_brand_benchmark import run_benchmark, write_report
 
