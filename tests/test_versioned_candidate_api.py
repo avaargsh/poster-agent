@@ -33,7 +33,8 @@ def payload(client, product_bytes):
     response = client.get(CATALOG)
     assert response.status_code == 200
     template = next(
-        item for item in response.json()["templates"]
+        item
+        for item in response.json()["templates"]
         if item["template_id"] == "split-portrait-layout2"
     )
     return {
@@ -53,9 +54,7 @@ def create_candidate(client, product_bytes):
     return response.json()
 
 
-def test_create_read_title_edit_and_history_are_persisted_separately(
-    local_client, product_bytes
-):
+def test_create_read_title_edit_and_history_are_persisted_separately(local_client, product_bytes):
     client, db = local_client
     created = create_candidate(client, product_bytes)
     original = created["document"]
@@ -148,9 +147,12 @@ def test_create_read_title_edit_and_history_are_persisted_separately(
 
     with sqlite3.connect(db) as connection:
         assert connection.execute("SELECT COUNT(*) FROM designs").fetchone()[0] == 0
-        assert connection.execute(
-            "SELECT COUNT(*) FROM design_versioned_title_revisions"
-        ).fetchone()[0] == 1
+        assert (
+            connection.execute("SELECT COUNT(*) FROM design_versioned_title_revisions").fetchone()[
+                0
+            ]
+            == 1
+        )
 
 
 @pytest.mark.parametrize(
