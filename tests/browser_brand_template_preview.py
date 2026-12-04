@@ -288,7 +288,8 @@ def run(directory: Path):
                     with page.expect_response(candidate_url + "/commands") as stale:
                         save_edit.click()
                     assert stale.value.status == 409
-                    assert stale.value.json()["error"]["code"] == "REVISION_CONFLICT"
+                    # Do not read an error body through CDP. The UI alert below
+                    # is specific to REVISION_CONFLICT; the HTTP suite verifies the code.
                     expect(candidate_panel.get_by_text("当前候选版本 4 · 未审批")).to_be_visible()
                     expect(candidate_panel.get_by_role("alert")).to_contain_text("标题草稿已保留")
                     expect(edit_title).to_have_value("浏览器尚未保存的标题")
