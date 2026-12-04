@@ -217,6 +217,24 @@ uv run --locked python -m scripts.summarize_m6_operator_quality \
 
 输出文件不包含 SKU ID、路径、商品名称、审核员代号、人工备注或原始 OCR 内容，只包含汇总计数、比例与输入哈希。汇总 `status=OPERATOR_LABELS_ONLY_NOT_ATTESTED`，明确标记未独立验证的人工声明；即使 SKU 数达到 20，也不能自行断言素材确已授权、OCR 真正运行或海报质量合格，更不是投放许可。任一证据不一致或输出文件已存在时会拒绝生成或覆盖，原始数据不变。
 
+### 两名审核员的一致性分析（不合并标签、不自动裁决）
+
+需要双人复核时，从同一份冻结工作表复制两份独立 CSV。两名审核员应在互不查看对方标签的情况下分别完成全部 SKU×版式评审；两份文件必须保留相同的 cohort、SKU、版式、poster/version、源素材/请求/规格摘要、图片路径和图片 SHA-256，仅允许审核员代号、字段标签、整体判断、理由与审核时间不同。审核员代号只用于区分两份输入，不证明真实身份，也不证明评审过程独立。
+
+先按前文流程完成 M6 全量元数据与 OCR 证据校验，得到绑定其中一份审核 CSV 的 `status=PASS` 报告，再运行：
+
+```bash
+uv run --locked python -m scripts.compare_m6_reviewers \
+  --validation-report data/eval_runs/m6_validation_manual_001/report.json \
+  --reviewer-a data/real_trial/reviewer_a.csv \
+  --reviewer-b data/real_trial/reviewer_b.csv \
+  --output data/eval_runs/m6_validation_manual_001/reviewer_agreement.json
+```
+
+工具会拒绝审核员代号相同、SKU×版式集合不一致、图片或版本等不可变字段不一致、无效标签、缺少审核时间、M6 报告未绑定两份输入之一或 M6 样本不足 20 个的情况。输出只包含每个字段和整体判断的混淆计数、原始一致率、名义 Cohen's kappa、仅对双方均给出 PASS/FAIL 的决策一致率，以及 UNVERIFIED 和 N/A 适用性分歧数量；不输出 SKU ID、审核员代号、图片路径或自由文本理由。若期望一致率为 1（例如两人对所有样本都给出相同的单一标签），kappa 按定义记为 null，不伪造为 1。
+
+**一致性不是准确率或质量通过率。** 工具不会把两人的标签合并为共识，不覆盖原始 CSV，也不自动裁决分歧；有分歧的输出必须另行人工复核并保留原始两份标签与独立裁决记录。审核员身份/独立性、素材授权、OCR 真实执行、产品质量和发布许可仍是各自独立的证据门禁。报告状态固定为 `PAIRWISE_AGREEMENT_ONLY_NOT_ADJUDICATED`，不授权修复、导出或发布。
+
 ### 网页逐 SKU OCR 对照检查
 
 当一个已完成的批次已准备 M6 审核包，并且保存了 `m6_paddle_ocr_evidence.json`，可在同一批次点击「查看逐 SKU OCR 核对」。服务器使用已有的 `verify_ocr_capture` 对整个冻结 cohort、评审 CSV 和 OCR 声明执行一致性检查，然后对所选 SKU 的方形/原生 4:5 两张原始 PNG 再做 SHA-256 核验。界面同步展示 CSV 人工标签（标题、价格、价格位置、总体状态）、OCR 文本、置信度和检测框坐标。可以在 SKU 下拉列表中切换；不会向服务发送任意文件路径。
