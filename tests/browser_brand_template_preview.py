@@ -198,6 +198,62 @@ def run(directory: Path):
                 expect(save).to_have_count(0)
                 assert client.get("/api/designs/" + candidate_id).status_code == 404
                 browser_saved[pin["template_id"]] = candidate_id
+                if pin == pins[0]:
+                    candidate_panel = panel.locator(".canvas-v3-candidate")
+                    expect(candidate_panel).to_be_visible()
+                    expect(candidate_panel.get_by_text("当前候选版本 1 · 未审批")).to_be_visible()
+                    edit_title = candidate_panel.get_by_label("标题文案", exact=True)
+                    edit_title.fill("V3 界面编辑标题")
+                    with (
+                        page.expect_response(
+                            origin + "/api/design-candidates/" + candidate_id + "/commands"
+                        ) as edited,
+                        page.expect_response(
+                            origin + "/api/design-candidates/" + candidate_id + "/revisions/2/preview.png"
+                        ) as edited_png,
+                    ):
+                        candidate_panel.get_by_role(
+                            "button", name="保存为新版本", exact=True
+                        ).click()
+                    assert edited.value.status_code == 200
+                    command_body = edited.value.request.post_data_json
+                    assert command_body["expected_revision"] == 1
+                    assert command_body["actor"] == "user"
+                    assert command_body["operations"] == [{
+                        "op": "set_text",
+                        "node_id": "title",
+                        "text": "V3 界面编辑标题",
+                    }]
+                    assert edited_png.value.status == 200
+                    assert edited_png.value.headers["x-design-revision"] == "2"
+                    expect(candidate_panel.get_by_text("当前候选版本 2 · 未审批")).to_be_visible()
+                    with page.expect_response(
+                        origin + "/api/design-candidates/" + candidate_id + "/revisions/1/preview.png"
+                    ) as old_png:
+                        candidate_panel.get_by_role("button", name=re.compile("版本 1")).click()
+                    assert old_png.value.status == 200 and old_png.value.body() == raw
+                    with (
+                        page.expect_response(
+                            origin + "/api/design-candidates/" + candidate_id + "/commands"
+                        ) as restored,
+                        page.expect_response(
+                            origin + "/api/design-candidates/" + candidate_id + "/revisions/3/preview.png"
+                        ) as restored_png,
+                    ):
+                        candidate_panel.get_by_role(
+                            "button", name="恢复为新版本", exact=True
+                        ).click()
+                    assert restored.value.status == 200
+                    assert restored.value.request.post_data_json["expected_revision"] == 2
+                    assert restored.value.request.post_data_json["operations"] == [
+                        {"op": "restore_revision", "revision": 1}
+                    ]
+                    assert restored_png.value.status == 200
+                    assert restored_png.value.body() == raw
+                    expect(candidate_panel.get_by_text("当前候选版本 3 · 未审批")).to_be_visible()
+                    assert client.get(
+                        "/api/designs/" + candidate_id
+                    ).status_code == 404
                 # A form change invalidates the old receipt and prevents saving it.
                 title.fill("合成商品升级款")
                 expect(save).to_have_count(0)
@@ -266,17 +322,19 @@ def run(directory: Path):
             assert evidence.receipt.preview_sha256 == receipt
             assert evidence.receipt.font.fingerprint == profile.fingerprint
             confirmed_pngs[candidate.document_id] = evidence
+            current = manager.repository().get_versioned_revision(candidate.document_id)
+            head_before = current.document.revision
             title_id = next(node.node_id for node in candidate.nodes if node.role == "title")
             command = CommandBatch(
                 command_id="browser_title_edit",
-                expected_revision=1,
+                expected_revision=head_before,
                 actor="user",
                 operations=[SetText(node_id=title_id, text="合成商品升级款")],
             )
             result = manager.apply_versioned_commands(
                 candidate.document_id, command, profile=profile
             )
-            assert not result.replayed and result.revision.document.revision == 2
+            assert not result.replayed and result.revision.document.revision == head_before + 1
             assert result.revision.preview.png == edited_png
             assert result.revision.preview.receipt.preview_sha256 == edited_receipt
             assert manager.apply_versioned_commands(
@@ -296,13 +354,15 @@ def run(directory: Path):
                 candidate.document_id,
                 CommandBatch(
                     command_id="browser_restore",
-                    expected_revision=2,
+                    expected_revision=head_before + 1,
                     actor="user",
                     operations=[RestoreRevision(revision=1)],
                 ),
                 profile=profile,
             ).revision
-            assert restored.document == candidate.model_copy(update={"revision": 3})
+            assert restored.document == candidate.model_copy(
+                update={"revision": head_before + 2}
+            )
             assert restored.preview == evidence and restored.restored_from == 1
             histories[candidate.document_id] = (result.revision, restored)
             stored.append(candidate)
@@ -317,7 +377,7 @@ def run(directory: Path):
         with sqlite3.connect(db) as connection:
             assert (
                 connection.execute("SELECT count(*) FROM design_versioned_edits").fetchone()[0]
-                == 12
+                == 14
             )
             assert (
                 connection.execute("SELECT count(*) FROM design_versioned_edit_heads").fetchone()[0]
@@ -332,7 +392,7 @@ def run(directory: Path):
         for item in stored:
             assert repository.get_versioned_candidate(item.document_id) == item
             edited, restored = histories[item.document_id]
-            assert repository.get_versioned_revision(item.document_id, 2) == edited
+            assert repository.get_versioned_revision(item.document_id, edited.document.revision) == edited
             assert repository.get_versioned_revision(item.document_id) == restored
             assert (
                 repository.read_versioned_candidate_preview(item.document_id)
