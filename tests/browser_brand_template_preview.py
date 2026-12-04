@@ -263,6 +263,52 @@ def run(directory: Path):
                     assert restored_png.value.status == 200
                     assert restored_png.value.body() == raw
                     expect(candidate_panel.get_by_text("当前候选版本 3 · 未审批")).to_be_visible()
+
+                    # This browser keeps its unsaved draft while a separate client advances the head.
+                    edit_title.fill("浏览器尚未保存的标题")
+                    other = client.post(
+                        candidate_url + "/commands",
+                        json={
+                            "command_id": "browser_other_client",
+                            "expected_revision": 3,
+                            "actor": "user",
+                            "operations": [
+                                {
+                                    "op": "set_text",
+                                    "node_id": title_node_id,
+                                    "text": "另一个客户端标题",
+                                }
+                            ],
+                        },
+                    )
+                    assert other.status_code == 200, other.text
+                    save_edit = candidate_panel.get_by_role(
+                        "button", name="保存为新版本", exact=True
+                    )
+                    with page.expect_response(candidate_url + "/commands") as stale:
+                        save_edit.click()
+                    assert stale.value.status == 409
+                    assert stale.value.json()["error"]["code"] == "REVISION_CONFLICT"
+                    expect(candidate_panel.get_by_text("当前候选版本 4 · 未审批")).to_be_visible()
+                    expect(candidate_panel.get_by_role("alert")).to_contain_text("标题草稿已保留")
+                    expect(edit_title).to_have_value("浏览器尚未保存的标题")
+                    assert client.get(candidate_url).json()["document"] == other.json()["document"]
+
+                    refresh = candidate_panel.get_by_role("button", name="刷新候选", exact=True)
+                    with page.expect_response(candidate_url + "/revisions/4/preview.png"):
+                        refresh.click()
+                    expect(edit_title).to_have_value("浏览器尚未保存的标题")
+                    with page.expect_response(candidate_url + "/commands") as saved_draft:
+                        save_edit.click()
+                    assert saved_draft.value.status == 200, saved_draft.value.text()
+                    request = saved_draft.value.request.post_data_json
+                    assert request["expected_revision"] == 4
+                    assert request["command_id"] != stale.value.request.post_data_json["command_id"]
+                    assert request["operations"] == [
+                        {"op": "set_text", "node_id": title_node_id, "text": "浏览器尚未保存的标题"}
+                    ]
+                    expect(candidate_panel.get_by_text("当前候选版本 5 · 未审批")).to_be_visible()
+                    print("PASS: stale browser draft preserved and only reapplied on explicit save")
                     assert client.get("/api/designs/" + candidate_id).status_code == 404
                 # A form change invalidates the old receipt and prevents saving it.
                 title.fill("合成商品升级款")
@@ -385,7 +431,7 @@ def run(directory: Path):
         with sqlite3.connect(db) as connection:
             assert (
                 connection.execute("SELECT count(*) FROM design_versioned_edits").fetchone()[0]
-                == 14
+                == 16
             )
             assert (
                 connection.execute("SELECT count(*) FROM design_versioned_edit_heads").fetchone()[0]

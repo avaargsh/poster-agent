@@ -30,7 +30,10 @@ export function VersionedCandidatePanel({ documentId }: { documentId: string }) 
     const [preview, setPreview] = useState<CandidatePreview | null>(null);
     const [previewRevision, setPreviewRevision] = useState<number | null>(null);
     const [previewUrl, setPreviewUrl] = useState('');
-    const [title, setTitle] = useState('');
+    const [titleDraft, setTitleDraft] = useState<string | null>(null);
+    const [needsRefresh, setNeedsRefresh] = useState(false);
+    const savedTitle = document ? titleOf(document) : '';
+    const title = titleDraft ?? savedTitle;
     const [pending, setPending] = useState<CandidateCommand | null>(null);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
@@ -57,7 +60,7 @@ export function VersionedCandidatePanel({ documentId }: { documentId: string }) 
         setHistory(page);
         setPreview(image);
         setPreviewRevision(current.revision);
-        setTitle(titleOf(current));
+        setNeedsRefresh(false);
     }
 
     useEffect(() => {
@@ -66,6 +69,9 @@ export function VersionedCandidatePanel({ documentId }: { documentId: string }) 
         setLoading(true);
         setError('');
         setDocument(null);
+        setTitleDraft(null);
+        setNeedsRefresh(false);
+        setBusy(false);
         setHistory(null);
         setPreview(null);
         setPreviewRevision(null);
@@ -109,7 +115,7 @@ export function VersionedCandidatePanel({ documentId }: { documentId: string }) 
             setHistory(page);
             setPreview(image);
             setPreviewRevision(result.document.revision);
-            setTitle(titleOf(result.document));
+            if (command.operations[0]?.op === 'set_text') setTitleDraft(null);
             setPending(null);
             pendingRef.current = null;
             setError(result.replayed ? '已确认上次提交的同一命令。' : '');
@@ -118,11 +124,17 @@ export function VersionedCandidatePanel({ documentId }: { documentId: string }) 
             if (reason instanceof CanvasError && reason.code === 'REVISION_CONFLICT') {
                 setPending(null);
                 pendingRef.current = null;
+                setNeedsRefresh(true);
+                const keptDraft = titleDraft !== null ? '你的标题草稿已保留。' : '';
                 try {
                     await refresh(controller.signal);
+                    if (!controller.signal.aborted)
+                        setError(`另一个客户端已经保存了新版本。已显示最新版本。${keptDraft}请核对后再操作。`);
                 } catch {
-                    // Preserve the conflict message; the next explicit refresh can recover.
+                    if (!controller.signal.aborted)
+                        setError(`另一个客户端已经保存了新版本，但刷新失败。${keptDraft}请点击「刷新候选」后再操作。`);
                 }
+                return;
             }
             setError(reason instanceof Error ? reason.message : '编辑结果未知，可重试同一命令。');
         } finally {
@@ -132,7 +144,7 @@ export function VersionedCandidatePanel({ documentId }: { documentId: string }) 
 
     async function saveTitle(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
-        if (!document || busy || loading) return;
+        if (!document || busy || loading || needsRefresh) return;
         let command = pendingRef.current;
         if (!command) {
             try {
@@ -150,7 +162,7 @@ export function VersionedCandidatePanel({ documentId }: { documentId: string }) 
     }
 
     async function restore(revision: number) {
-        if (!document || busy || loading) return;
+        if (!document || busy || loading || needsRefresh) return;
         let command = pendingRef.current;
         if (!command) {
             try {
@@ -245,16 +257,21 @@ export function VersionedCandidatePanel({ documentId }: { documentId: string }) 
                             maxLength={35}
                             required
                             disabled={busy || loading || pending !== null}
-                            onChange={(event) => setTitle(event.target.value)}
+                            onChange={(event) => setTitleDraft(event.target.value)}
                         />
                     </label>
                     <button
                         type="submit"
                         className="canvas-primary"
-                        disabled={busy || loading || (!pending && title.trim() === titleOf(document))}
+                        disabled={busy || loading || needsRefresh || (!pending && title.trim() === savedTitle)}
                     >
                         {busy ? '正在保存…' : pending ? '重试同一命令' : '保存为新版本'}
                     </button>
+                    {titleDraft !== null && title !== savedTitle && (
+                        <button type="button" disabled={busy || pending !== null} onClick={() => setTitleDraft(null)}>
+                            放弃标题草稿
+                        </button>
+                    )}
                     {pending && <p role="status">保留原命令 ID；重试不会重复创建版本。</p>}
                 </form>
             )}
@@ -273,7 +290,7 @@ export function VersionedCandidatePanel({ documentId }: { documentId: string }) 
                         {document && item.revision < document.revision && (
                             <button
                                 type="button"
-                                disabled={busy || pending !== null}
+                                disabled={busy || needsRefresh || pending !== null}
                                 onClick={() => void restore(item.revision)}
                             >
                                 恢复为新版本
@@ -290,6 +307,7 @@ export function VersionedCandidatePanel({ documentId }: { documentId: string }) 
             <button type="button" disabled={busy} onClick={() => {
                 const controller = startRequest();
                 setBusy(true);
+                setError('');
                 void refresh(controller.signal).catch((reason) => {
                     if (!controller.signal.aborted)
                         setError(reason instanceof Error ? reason.message : '刷新失败。');
