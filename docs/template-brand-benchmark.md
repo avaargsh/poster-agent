@@ -1,0 +1,75 @@
+# Template + Brand Kit benchmark v1
+
+## Purpose
+
+This is the P0 synthetic benchmark from issue #238. It compares:
+
+- **Fixed-template baseline:** the existing `create_template` → Brand Kit application and validation → constrained SVG rendering → CairoSVG PNG rasterization path.
+- **Template + Brand candidate:** trusted six-template slot binding → pinned-font text measurement/rasterization → brand-bound Pillow PNG composition.
+
+The candidate cases are evenly distributed over three original layout families and two native sizes:
+
+- Hero: square and portrait
+- Split: square and portrait
+- Offer: square and portrait
+
+The fixed-template baseline remains the existing `square-promo-v1`. The candidate receives the selected version-pinned template for each variant.
+
+## Dataset
+
+- 30 deterministic synthetic briefs.
+- Two copy variants per brief (A/B), 60 paired cases total.
+- 10 candidate cases per built-in template.
+- Generated flat-color product PNGs; no customer assets or external media.
+- The dataset SHA-256 is included in the JSON report.
+
+## Metrics
+
+| Metric | Definition |
+|---|---|
+| Slot validity | Required title, product, price and CTA fields bind to the template/document |
+| Text overflow | Legacy text metrics checked against node bounds; candidate composition must pass its measured ink-bound guard |
+| Brand compliance | Exact selected Brand Kit pin and structural policy validation |
+| Protected invariants | Price remains bound to the brief and the exact synthetic product pixels/digest remain bound |
+| Render success | Output validates and, in the full CLI, a PNG is produced |
+| P50/P95 | Local CPU wall-clock time for the measured pipeline scope |
+| Model calls | Explicitly zero |
+
+The unit-test path does not install the optional CairoSVG extra, so it measures the baseline SVG path and the candidate PNG path. The full CLI requires the raster extra and produces PNGs for both paths.
+
+## Reproduction
+
+Use the same pinned Noto face and synthetic Brand Kit used by the real-browser acceptance:
+
+```bash
+export POSTER_DESIGN_BRAND_REGISTRY_FILE=docs/examples/brand-registry.synthetic.json
+export POSTER_TEMPLATE_PREVIEW_FONT_FILE=/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc
+export POSTER_TEMPLATE_PREVIEW_FONT_SHA256="$(sha256sum "$POSTER_TEMPLATE_PREVIEW_FONT_FILE" | cut -d ' ' -f1)"
+export POSTER_TEMPLATE_PREVIEW_FONT_INDEX=2
+export POSTER_TEMPLATE_PREVIEW_FONT_WEIGHT=700
+
+uv sync --locked --extra mcp --extra raster
+uv run --no-sync python -m scripts.run_template_brand_benchmark \
+  --output-dir data/eval_runs/template_brand_benchmark
+```
+
+The command writes:
+
+- `template_brand_benchmark_summary.json`
+- `template_brand_benchmark_cases.csv`
+
+The full report is also intended to be uploaded as a short-retention CI artifact from the explicit `workflow_dispatch` `full` path.
+
+## Interpretation limits
+
+This benchmark is an engineering contract and deterministic rendering comparison, not a marketing-quality study.
+
+- It uses synthetic briefs and generated product images only.
+- It performs no OCR/VLM inference and makes no external model calls.
+- The legacy SVG/CairoSVG and candidate Pillow renderers are different implementations. Latency is therefore end-to-end pipeline timing, not a controlled renderer-only speed comparison.
+- The local font fingerprint binds the measurement face; it does not establish universal browser/Cairo/Pillow pixel parity.
+- Manual correction steps are **not measured** and remain null. They require a human task study with recorded operator actions.
+- Real OCR/VLM accuracy, customer acceptance, conversion lift, production P50/P95 and deployment readiness remain unknown.
+- Passing this benchmark does not create an approval, release authorization or production-quality claim.
+
+Do not report synthetic benchmark rates as customer accuracy or commercial performance.
