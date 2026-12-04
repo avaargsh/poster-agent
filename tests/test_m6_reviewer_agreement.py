@@ -234,3 +234,27 @@ def test_reports_applicability_agreement_separately_from_applicable_labels(tmp_p
     assert metrics["applicability"]["raw_agreement_fraction"] == 0.975
     assert metrics["applicable_label_agreement"]["denominator"] == 0
     assert metrics["applicable_label_agreement"]["raw_agreement_fraction"] is None
+
+
+def test_excludes_joint_na_from_applicable_labels_but_keeps_it_in_applicability(tmp_path):
+    report, reviewer_a, reviewer_b, rows_a, rows_b = _bundle(tmp_path)
+    rows_a[0]["original_price"] = "N/A"
+    rows_b[0]["original_price"] = "N/A"
+    rows_a[1]["original_price"] = "PASS"
+    rows_b[1]["original_price"] = "PASS"
+    rows_a[2]["original_price"] = "FAIL"
+    rows_b[2]["original_price"] = "PASS"
+    _write_reviews(reviewer_a, rows_a)
+    _write_reviews(reviewer_b, rows_b)
+
+    api = _api()
+    result = api.compare_review_files(report, reviewer_a, reviewer_b)
+
+    metrics = result["by_field"]["original_price"]
+    assert metrics["applicability"]["denominator"] == 40
+    assert metrics["applicability"]["exact_agreement_count"] == 40
+    assert metrics["applicability"]["raw_agreement_fraction"] == 1.0
+    assert metrics["applicable_label_agreement"]["denominator"] == 2
+    assert metrics["applicable_label_agreement"]["exact_agreement_count"] == 1
+    assert metrics["applicable_label_agreement"]["raw_agreement_fraction"] == 0.5
+    assert metrics["applicable_label_agreement"]["confusion_matrix"]["FAIL"]["PASS"] == 1
