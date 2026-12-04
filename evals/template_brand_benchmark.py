@@ -371,16 +371,12 @@ def _pipeline_summary(rows: list[dict], prefix: str, timing_scope: str) -> dict:
             "overflow_cases": sum(value is True for value in checked_overflow),
             "checked_cases": len(checked_overflow),
             "unverified_cases": len(overflow_values) - len(checked_overflow),
-            "rate": _rate(
-                sum(value is True for value in checked_overflow), len(checked_overflow)
-            ),
+            "rate": _rate(sum(value is True for value in checked_overflow), len(checked_overflow)),
         },
         "brand_compliance": {
             "passed": sum(row[f"{prefix}_brand_compliance"] is True for row in rows),
             "total": total,
-            "rate": _rate(
-                sum(row[f"{prefix}_brand_compliance"] is True for row in rows), total
-            ),
+            "rate": _rate(sum(row[f"{prefix}_brand_compliance"] is True for row in rows), total),
         },
         "protected_invariants": {
             "passed": sum(row[f"{prefix}_protected_invariants"] is True for row in rows),
