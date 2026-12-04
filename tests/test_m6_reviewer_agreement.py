@@ -91,8 +91,9 @@ def _bundle(tmp_path, *, conflict: bool = False):
     counts = {
         variant: {
             label: sum(
-                row["variant_id"] == variant and row["overall_accept"] == label
+                1
                 for row in rows_a
+                if row["variant_id"] == variant and row["overall_accept"] == label
             )
             for label in ("PASS", "FAIL", "UNVERIFIED")
         }
