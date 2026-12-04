@@ -876,3 +876,35 @@ textarea {
     border: 1px solid #e0e4ec;
     border-radius: 6px;
 }
+
+/* The inline V3 editor lives in the left library, not the right inspector.
+   Constrain implicit grid tracks and long candidate IDs/receipts so the
+   controls cannot overflow into the adjacent stage at narrow widths. */
+.canvas-layout > .canvas-library {
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.canvas-template-preview {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.canvas-v3-candidate {
+    min-width: 0;
+    margin-top: 16px;
+    padding-top: 12px;
+    border-top: 1px solid #dce1eb;
+}
+
+.canvas-v3-candidate .canvas-history-heading {
+    flex-wrap: wrap;
+}
+
+.canvas-v3-candidate .canvas-history-list {
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.canvas-v3-candidate button {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+}

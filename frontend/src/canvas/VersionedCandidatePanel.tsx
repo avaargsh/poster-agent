@@ -216,7 +216,7 @@ export function VersionedCandidatePanel({ documentId }: { documentId: string }) 
     }
 
     return (
-        <section className="canvas-inspector canvas-history canvas-v3-candidate" aria-label="V3 候选编辑与历史">
+        <section className="canvas-history canvas-v3-candidate" aria-label="V3 候选编辑与历史">
             <div className="canvas-history-heading">
                 <h2>已保存的品牌候选</h2>
                 {document && <strong>版本 {document.revision}</strong>}

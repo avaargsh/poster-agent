@@ -204,6 +204,12 @@ def run(directory: Path):
                     candidate_panel = panel.locator(".canvas-v3-candidate")
                     expect(candidate_panel).to_be_visible()
                     expect(candidate_panel.get_by_text("当前候选版本 1 · 未审批")).to_be_visible()
+                    # The inline editor must fit the library, including the long PNG digest.
+                    bounds = candidate_panel.bounding_box()
+                    library = page.locator(".canvas-layout > .canvas-library").bounding_box()
+                    assert bounds is not None and library is not None
+                    assert bounds["x"] >= library["x"]
+                    assert bounds["x"] + bounds["width"] <= library["x"] + library["width"]
                     edit_title = candidate_panel.get_by_label("标题文案", exact=True)
                     edit_title.fill("V3 界面编辑标题")
                     with (
