@@ -154,10 +154,14 @@ def test_create_rejects_invalid_candidate_inputs_without_persisting(
 def test_create_rejects_duplicate_json_keys(local_client, product_bytes):
     client, _ = local_client
     request = payload(client, product_bytes)
-    body = json.dumps(request).replace(
+    original = json.dumps(request, ensure_ascii=False)
+    body = original.replace(
         '"title": "智能声波电动牙刷"',
         '"title": "智能声波电动牙刷", "title": "覆盖标题"',
+        1,
     )
+    assert body != original
+    assert body.count('"title":') == 2
     response = client.post(
         CANDIDATES,
         content=body,
