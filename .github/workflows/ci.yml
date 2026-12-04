@@ -88,6 +88,10 @@ jobs:
           test -s "$BENCHMARK_DIR/template_brand_benchmark_summary.json"
           test -s "$BENCHMARK_DIR/template_brand_benchmark_cases.csv"
           test "$(wc -l < "$BENCHMARK_DIR/template_brand_benchmark_cases.csv")" -eq 61
+          uv run --no-sync python -m scripts.run_template_brand_benchmark --dataset challenge --output-dir "$BENCHMARK_DIR"
+          test -s "$BENCHMARK_DIR/challenge/template_brand_benchmark_summary.json"
+          test -s "$BENCHMARK_DIR/challenge/template_brand_benchmark_cases.csv"
+          test "$(wc -l < "$BENCHMARK_DIR/challenge/template_brand_benchmark_cases.csv")" -eq 61
       - name: Archive benchmark evidence (synthetic only)
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
