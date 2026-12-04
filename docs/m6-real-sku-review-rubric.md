@@ -118,7 +118,7 @@ M6 准备包现在会额外产生 `m6_cutout_evidence.json`、`m6_cutout_reviews
 - 如果预期尺寸无法生成/导出，仍保留该 SKU×variant 行；`output_image_path` 和 `output_image_sha256` 留空，`overall_accept=UNVERIFIED`，并在 `overall_reason` 写明 `OUTPUT_MISSING` 或 `EXPORT_FAILED`。该缺失输出仍计入应有输出分母，不可删行。
 - `source_product_sha256` 与 `request_sha256` 从 M5g 账本抄录，`spec_sha256` 对应该版本的 `vN.json`。
 - 方形行的 `source_square_image_sha256` 等于该方形输出 SHA；原生 4:5 行填写其源方图 SHA（应与原生导出响应的 `x-source-image-sha256` 一致）。
-- 字段状态使用 `PASS/FAIL/UNVERIFIED`；只有规格中不存在的副标题/原价等可选字段才填 `N/A`，且不进入分母。`overall_accept` 必须由人工明确选择 PASS/FAIL/UNVERIFIED，不得仅由字段状态自动代替；FAIL/UNVERIFIED 必须填写 `overall_reason`。
+- 字段状态使用 `PASS/FAIL/UNVERIFIED`；冻结规格中没有副标题时，`subtitle` 必须填 `N/A`；没有原价时，`original_price` 和 `original_price_position` 都必须填 `N/A`。不适用字段不进入分母；反过来，规格中存在的字段不得填 `N/A`。旧工作表如误填，仅可更正人工表中的不适用标签并重新校验，不得修改冻结的图片或规格。`overall_accept` 必须由人工明确选择 PASS/FAIL/UNVERIFIED，不得仅由字段状态自动代替；FAIL/UNVERIFIED 必须填写 `overall_reason`。
 - 此工作表是 M6 的每输出人工验收与整体放行记录，不是现有 M3c/M5c API schema，也不能直接喂给 M5j。M5c 原生 4:5 标签仍用于既有 OCR 评分；评分前须核对它与工作表中的同一字段/图片哈希一致。
 
 所有模板都只有表头，不能直接作为有效批次执行。填充的 cohort registry、M5g CSV、输出评审表、素材、账本和人工/OCR 证据都应留在本机；仓库只保存无真实数据的 schema 模板。正式评分前冻结 registry 与评审表 CSV，并分别记录 SHA-256。
