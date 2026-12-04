@@ -8,7 +8,6 @@ compositor for the measured six-template candidate path.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
