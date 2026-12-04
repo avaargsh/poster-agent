@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -302,7 +303,7 @@ def compare_review_files(
         "variant_count": len(VARIANTS),
         "minimum_skus_required": minimum,
         "minimum_sku_count_met": len(sku_a) >= minimum,
-        "reviewer_aliases_distinct": True,
+        "reviewer_labels_distinct": True,
         "reviewer_identity_verified": False,
         "reviewer_independence_verified": False,
         "by_field": by_field,
@@ -363,7 +364,7 @@ def main(argv: list[str] | None = None) -> int:
                 "distinct_sku_count": result["distinct_sku_count"],
                 "review_row_count": result["review_row_count"],
                 "disagreement_output_count": result["disagreement_output_count"],
-                "report_sha256": __import__("hashlib").sha256(payload).hexdigest(),
+                "report_sha256": hashlib.sha256(payload).hexdigest(),
             },
             ensure_ascii=False,
         )
