@@ -287,9 +287,7 @@ def _run_candidate(
         )
         bound = bind_slots(catalog, case.template_pin, inputs, case.product_bytes)
         bound_roles = {slot.geometry.role for slot in bound.slots}
-        result["candidate_slot_valid"] = {"title", "price", "product", "cta"}.issubset(
-            bound_roles
-        )
+        result["candidate_slot_valid"] = {"title", "price", "product", "cta"}.issubset(bound_roles)
         composite = compose_branded_template_png(
             catalog,
             case.template_pin,
@@ -314,8 +312,7 @@ def _run_candidate(
                 dimensions_ok
                 and background_ok
                 and product_pixels_ok
-                and hashlib.sha256(composite.poster.png).hexdigest()
-                == composite.poster.png_sha256
+                and hashlib.sha256(composite.poster.png).hexdigest() == composite.poster.png_sha256
             )
         result["candidate_text_overflow"] = False
         result["candidate_brand_compliance"] = (
