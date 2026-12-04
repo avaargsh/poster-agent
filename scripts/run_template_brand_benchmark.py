@@ -16,6 +16,7 @@ from app.designs.brand_registry import load_brand_registry
 from app.designs.preview_font import configured_preview_font
 from app.designs.rasterization import rasterize_svg
 from evals.template_brand_benchmark import run_benchmark, write_report
+from evals.template_brand_profile import deterministic_rows, profile_call
 
 
 def main() -> None:
@@ -28,6 +29,7 @@ def main() -> None:
         default=Path("data/eval_runs/template_brand_benchmark"),
     )
     parser.add_argument("--dataset", choices=("regression", "challenge"), default="regression")
+    parser.add_argument("--profile", action="store_true", help="Run a separate cProfile repeat")
     args = parser.parse_args()
 
     profile = configured_preview_font()
@@ -80,6 +82,22 @@ def main() -> None:
         for pipeline in report["pipelines"].values()
     ):
         parser.exit(1, "benchmark did not render a valid PNG for every case; reports retained\n")
+    if args.profile:
+        repeated, diagnostics = profile_call(
+            lambda: run_benchmark(profile, policy, rasterizer=rasterize_svg, dataset=args.dataset)
+        )
+        diagnostics["dataset_sha256"] = report["dataset_sha256"]
+        diagnostics["repeat_matches"] = (
+            repeated["dataset_sha256"] == report["dataset_sha256"]
+            and deterministic_rows(repeated) == deterministic_rows(report)
+        )
+        profile_path = output_dir / "template_brand_profile.json"
+        profile_path.write_text(
+            json.dumps(diagnostics, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        print(f"Separate profile: {profile_path}")
+        if not diagnostics["repeat_matches"]:
+            parser.exit(1, "profile repeat diverged from ordinary benchmark; reports retained\n")
     if args.dataset == "challenge":
         print(
             "NOTICE: challenge collection is diagnostic; render failures are reported, not waived."
