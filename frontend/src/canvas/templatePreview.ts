@@ -1,4 +1,5 @@
-import { CanvasError } from './api';
+import { CanvasError, parseBrandPolicy } from './api';
+import type { BrandBindingView } from './api';
 
 export interface TemplatePin {
     template_id: string;
@@ -12,6 +13,17 @@ interface PreviewInput {
     title: string;
     price: string;
     cta?: string;
+    brand?: { policy: BrandBindingView; fontFingerprint: string };
+}
+
+export interface BrandPreviewCatalog {
+    entries: BrandBindingView[];
+    fontFingerprint: string | null;
+    fontWeight: number | null;
+}
+
+export function brandOptionKey(brand: BrandBindingView): string {
+    return `${brand.brand_id}@${brand.version}:${brand.digest}`;
 }
 
 const catalogUrl = '/api/design-templates';
@@ -53,6 +65,31 @@ export async function loadTemplateCatalog(signal: AbortSignal): Promise<Template
     return parseTemplates(await res.json());
 }
 
+export function parseBrandPreviewCatalog(data: unknown): BrandPreviewCatalog {
+    if (!isRecord(data) || data.preview_only !== true ||
+        !Array.isArray(data.entries) || data.entries.length > 64) throw invalidResponse();
+    const { font_fingerprint: fontFingerprint, font_weight: fontWeight } = data;
+    if (fontFingerprint === null && fontWeight === null && data.entries.length === 0)
+        return { entries: [], fontFingerprint, fontWeight };
+    if (typeof fontFingerprint !== 'string' || !/^[0-9a-f]{64}$/.test(fontFingerprint) ||
+        (fontWeight !== 400 && fontWeight !== 700)) throw invalidResponse();
+    const entries = data.entries.map(parseBrandPolicy);
+    const identities = new Set<string>();
+    for (const brand of entries) {
+        const identity = `${brand.brand_id}@${brand.version}`;
+        if (identities.has(identity) || brand.has_logo || !brand.font_weights.includes(fontWeight))
+            throw invalidResponse();
+        identities.add(identity);
+    }
+    return { entries, fontFingerprint, fontWeight };
+}
+
+export async function loadBrandPreviewCatalog(signal: AbortSignal): Promise<BrandPreviewCatalog> {
+    const res = await fetch(`${catalogUrl}/brand-preview`, { signal });
+    if (!res.ok) throw new CanvasError('CATALOG_UNAVAILABLE', '品牌预览目录暂不可用。');
+    return parseBrandPreviewCatalog(await res.json());
+}
+
 export async function requestTemplatePreview(
     pin: TemplatePin,
     input: PreviewInput,
@@ -68,7 +105,9 @@ export async function requestTemplatePreview(
         chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + 32768)));
     }
     signal.throwIfAborted();
-    const res = await fetcher(`${catalogUrl}/${encodeURIComponent(pin.template_id)}/preview.svg`, {
+    const brand = input.brand;
+    const suffix = brand ? 'brand-preview.png' : 'preview.svg';
+    const res = await fetcher(`${catalogUrl}/${encodeURIComponent(pin.template_id)}/${suffix}`, {
         method: 'POST',
         signal,
         headers: { 'Content-Type': 'application/json' },
@@ -79,20 +118,35 @@ export async function requestTemplatePreview(
             price: input.price,
             cta: input.cta,
             product_base64: btoa(chunks.join('')),
+            ...(brand ? {
+                brand: {
+                    brand_id: brand.policy.brand_id,
+                    version: brand.policy.version,
+                    digest: brand.policy.digest,
+                },
+                font_fingerprint: brand.fontFingerprint,
+            } : {}),
         }),
     });
     if (res.status === 409) {
-        throw new CanvasError('TEMPLATE_PIN_MISMATCH', '模板版本已更新，请刷新目录并重新选择。');
+        throw new CanvasError('TEMPLATE_PIN_MISMATCH', brand ? '模板、品牌或字体版本已变更，请刷新目录并重新选择。' : '模板版本已更新，请刷新目录并重新选择。');
     }
     if (res.status === 413) throw new CanvasError('ASSET_TOO_LARGE', '商品图片不能超过 8 MB。');
     if (!res.ok) {
-        throw new CanvasError('PREVIEW_FAILED', '无法生成预览，请检查图片、标题和价格。');
+        throw new CanvasError('PREVIEW_FAILED', brand ? '品牌预览失败，请检查字体覆盖、文案、图片或品牌约束。未自动改用默认样式。' : '无法生成预览，请检查图片、标题和价格。');
     }
     if (
-        res.headers.get('content-type')?.split(';', 1)[0].trim() !== 'image/svg+xml' ||
+        res.headers.get('content-type')?.split(';', 1)[0].trim() !== (brand ? 'image/png' : 'image/svg+xml') ||
         res.headers.get('x-template-sha256') !== pin.digest
     ) {
         throw invalidResponse();
     }
+    if (brand && (
+        res.headers.get('x-brand-sha256') !== brand.policy.digest ||
+        res.headers.get('x-preview-font-fingerprint') !== brand.fontFingerprint ||
+        res.headers.get('x-template-preview-only') !== 'true' ||
+        res.headers.get('x-design-release-ready') !== 'false' ||
+        !/^[0-9a-f]{64}$/.test(res.headers.get('x-preview-png-sha256') ?? '')
+    )) throw invalidResponse();
     return res.blob();
 }
