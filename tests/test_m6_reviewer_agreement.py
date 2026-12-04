@@ -165,7 +165,7 @@ def test_rejects_same_reviewer_alias(tmp_path):
 
     api = _api()
     with pytest.raises(api.M6AgreementError, match="审核员代号必须不同"):
-        compare_review_files(report, reviewer_a, reviewer_b)
+        api.compare_review_files(report, reviewer_a, reviewer_b)
 
 
 def test_rejects_changed_artifact_binding_between_reviewers(tmp_path):
@@ -175,7 +175,7 @@ def test_rejects_changed_artifact_binding_between_reviewers(tmp_path):
 
     api = _api()
     with pytest.raises(api.M6AgreementError, match="不可变字段"):
-        compare_review_files(report, reviewer_a, reviewer_b)
+        api.compare_review_files(report, reviewer_a, reviewer_b)
 
 
 def test_rejects_missing_review_row_in_second_snapshot(tmp_path):
@@ -184,7 +184,7 @@ def test_rejects_missing_review_row_in_second_snapshot(tmp_path):
 
     api = _api()
     with pytest.raises(api.M6AgreementError, match="SKU×版式集合"):
-        compare_review_files(report, reviewer_a, reviewer_b)
+        api.compare_review_files(report, reviewer_a, reviewer_b)
 
 
 def test_rejects_validation_report_not_bound_to_either_review_csv(tmp_path):
@@ -195,7 +195,7 @@ def test_rejects_validation_report_not_bound_to_either_review_csv(tmp_path):
 
     api = _api()
     with pytest.raises(api.M6AgreementError, match="M6 PASS 报告必须绑定"):
-        compare_review_files(report, reviewer_a, reviewer_b)
+        api.compare_review_files(report, reviewer_a, reviewer_b)
 
 
 def test_rejects_non_pass_m6_validation_report(tmp_path):
@@ -206,7 +206,7 @@ def test_rejects_non_pass_m6_validation_report(tmp_path):
 
     api = _api()
     with pytest.raises(api.M6AgreementError, match="M6 元数据证据必须先通过"):
-        compare_review_files(report, reviewer_a, reviewer_b)
+        api.compare_review_files(report, reviewer_a, reviewer_b)
 
 
 def test_rejects_invalid_reviewer_label(tmp_path):
@@ -216,4 +216,4 @@ def test_rejects_invalid_reviewer_label(tmp_path):
 
     api = _api()
     with pytest.raises(api.M6AgreementError, match="标签"):
-        compare_review_files(report, reviewer_a, reviewer_b)
+        api.compare_review_files(report, reviewer_a, reviewer_b)
