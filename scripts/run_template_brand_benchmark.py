@@ -27,6 +27,7 @@ def main() -> None:
         type=Path,
         default=Path("data/eval_runs/template_brand_benchmark"),
     )
+    parser.add_argument("--dataset", choices=("regression", "challenge"), default="regression")
     args = parser.parse_args()
 
     profile = configured_preview_font()
@@ -49,8 +50,9 @@ def main() -> None:
         parser.error("benchmark requires exactly one explicit synthetic Brand Kit entry")
 
     policy = registry.entries[0]
-    report = run_benchmark(profile, policy, rasterizer=rasterize_svg)
-    summary_path, cases_path = write_report(report, args.output_dir)
+    report = run_benchmark(profile, policy, rasterizer=rasterize_svg, dataset=args.dataset)
+    output_dir = args.output_dir / "challenge" if args.dataset == "challenge" else args.output_dir
+    summary_path, cases_path = write_report(report, output_dir)
     print(
         json.dumps(
             {
@@ -72,12 +74,14 @@ def main() -> None:
             indent=2,
         )
     )
-    if any(
+    if args.dataset == "regression" and any(
         pipeline["render"]["successes"] != report["case_count"]
         or pipeline["render"]["png_count"] != report["case_count"]
         for pipeline in report["pipelines"].values()
     ):
         parser.exit(1, "benchmark did not render a valid PNG for every case; reports retained\n")
+    if args.dataset == "challenge":
+        print("NOTICE: challenge collection is diagnostic; render failures are reported, not waived.")
     print(
         "NOTICE: synthetic-only CPU benchmark; manual correction, real OCR/VLM quality "
         "and production latency remain unmeasured."

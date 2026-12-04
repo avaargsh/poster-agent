@@ -38,8 +38,10 @@ from app.designs.template_catalog import Catalog, builtin_catalog
 from app.designs.template_identity import TemplateBinding, TemplateInputs, document_identity
 from app.designs.templates import create_template
 from evals.template_brand_analysis import case_findings, paired_analysis
+from evals.template_brand_challenge import challenge_specs
 
 DATASET_ID = "poster-agent/template-brand-paired-synthetic-v1"
+CHALLENGE_DATASET_ID = "poster-agent/template-brand-challenge-v1"
 _BRIEF_COUNT = 30
 _VARIANTS = ("A", "B")
 _PRODUCT_COLORS = (
@@ -89,9 +91,9 @@ class SyntheticCase:
         }
 
 
-def _product_png(color: str) -> bytes:
+def _product_png(color: str, size: tuple[int, int] = (48, 64)) -> bytes:
     stream = BytesIO()
-    with Image.new("RGB", (48, 64), color) as image:
+    with Image.new("RGB", size, color) as image:
         image.save(stream, format="PNG", optimize=False)
     return stream.getvalue()
 
@@ -135,6 +137,32 @@ def build_cases(catalog: Catalog | None = None) -> tuple[SyntheticCase, ...]:
                     template_pin=template_pin,
                 )
             )
+    return tuple(cases)
+
+
+def build_challenge_cases() -> tuple[SyntheticCase, ...]:
+    """Create a fixed, independently identified cohort from valid boundary inputs."""
+    pins = builtin_catalog().bindings()
+    if len(pins) != 6:
+        raise ValueError("challenge requires the six built-in template bindings")
+    cases = []
+    for spec in challenge_specs():
+        color = _PRODUCT_COLORS[spec.template_index]
+        product = _product_png(color, spec.product_size)
+        cases.append(
+            SyntheticCase(
+                case_id=spec.case_id,
+                brief_id=spec.brief_id,
+                variant=spec.variant,
+                title=spec.title,
+                price=spec.price,
+                cta=spec.cta,
+                product_color=color,
+                product_bytes=product,
+                product_sha256=hashlib.sha256(product).hexdigest(),
+                template_pin=pins[spec.template_index],
+            )
+        )
     return tuple(cases)
 
 
@@ -419,6 +447,7 @@ def run_benchmark(
     policy: BrandPolicy,
     *,
     cases: tuple[SyntheticCase, ...] | None = None,
+    dataset: str = "regression",
     rasterizer: Callable[[str], object] | None = None,
 ) -> dict:
     """Run paired legacy and six-template cases with one pinned local font/brand."""
@@ -426,7 +455,15 @@ def run_benchmark(
         raise TypeError("a trusted FontProfile and BrandPolicy are required")
     if profile.family != policy.kit.font_family or profile.weight not in policy.kit.font_weights:
         raise ValueError("font profile does not satisfy the selected Brand Kit")
-    selected = build_cases() if cases is None else cases
+    if dataset not in {"regression", "challenge"}:
+        raise ValueError("unknown benchmark dataset")
+    if dataset == "challenge" and cases is not None:
+        raise ValueError("challenge dataset is frozen")
+    selected = (
+        build_challenge_cases()
+        if dataset == "challenge"
+        else (build_cases() if cases is None else cases)
+    )
     if len(selected) != 60 or len({case.brief_id for case in selected}) != 30:
         raise ValueError("benchmark requires exactly 30 briefs and two variants each")
     if len({case.case_id for case in selected}) != len(selected):
@@ -460,6 +497,11 @@ def run_benchmark(
                 **baseline,
                 **candidate,
                 **case_findings(baseline | candidate),
+                **(
+                    {"challenge_cohort": case.brief_id.split("-")[1]}
+                    if dataset == "challenge"
+                    else {}
+                ),
             }
         )
 
@@ -467,7 +509,7 @@ def run_benchmark(
     baseline_scope = "svg_plus_png_rasterization" if rasterizer else "svg_generation_only"
     return {
         "schema_version": "1.0",
-        "dataset_id": DATASET_ID,
+        "dataset_id": CHALLENGE_DATASET_ID if dataset == "challenge" else DATASET_ID,
         "dataset_kind": "synthetic_only",
         "dataset_sha256": _dataset_digest(selected),
         "case_count": len(selected),
@@ -500,6 +542,19 @@ def run_benchmark(
             ),
         },
         "paired_analysis": paired_analysis(rows, comparable_render=rasterizer is not None),
+        **(
+            {
+                "challenge_cohorts": {
+                    cohort: paired_analysis(
+                        [row for row in rows if row["challenge_cohort"] == cohort],
+                        comparable_render=rasterizer is not None,
+                    )["overall"]
+                    for cohort in sorted({row["challenge_cohort"] for row in rows})
+                }
+            }
+            if dataset == "challenge"
+            else {}
+        ),
         "warnings": [
             "Synthetic briefs and generated product PNGs only; no customer data.",
             "No OCR/VLM inference or model calls were made.",
