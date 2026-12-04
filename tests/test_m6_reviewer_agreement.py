@@ -244,8 +244,11 @@ def test_excludes_joint_na_from_applicable_labels_but_keeps_it_in_applicability(
     rows_b[1]["original_price"] = "PASS"
     rows_a[2]["original_price"] = "FAIL"
     rows_b[2]["original_price"] = "PASS"
-    _write_reviews(reviewer_a, rows_a)
+    a_sha = _write_reviews(reviewer_a, rows_a)
     _write_reviews(reviewer_b, rows_b)
+    validation = json.loads(report.read_text(encoding="utf-8"))
+    validation["input_sha256"]["output_reviews"] = a_sha
+    report.write_text(json.dumps(validation), encoding="utf-8")
 
     api = _api()
     result = api.compare_review_files(report, reviewer_a, reviewer_b)
