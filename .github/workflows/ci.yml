@@ -36,6 +36,61 @@ permissions:
   contents: read
 
 jobs:
+  template-brand-benchmark:
+    # Heavy CPU benchmark remains explicitly opt-in; no model or GPU calls.
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.level == 'full' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout exact dispatch revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Setup pinned uv
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install locked CPU raster dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk fontconfig libcairo2
+          uv python install 3.12
+          uv lock --check
+          uv sync --locked --extra mcp --extra raster
+          uv --offline --no-cache sync --locked --extra mcp --extra raster --check
+      - name: Run paired CPU benchmark with actual PNG rasterization
+        env:
+          POSTER_DESIGN_BRAND_REGISTRY_FILE: docs/examples/brand-registry.synthetic.json
+          POSTER_TEMPLATE_PREVIEW_FONT_FILE: /usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc
+          POSTER_TEMPLATE_PREVIEW_FONT_INDEX: "2"
+          POSTER_TEMPLATE_PREVIEW_FONT_WEIGHT: "700"
+          BENCHMARK_DIR: ${{ runner.temp }}/template-brand-benchmark
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          export POSTER_TEMPLATE_PREVIEW_FONT_SHA256="$(sha256sum "$POSTER_TEMPLATE_PREVIEW_FONT_FILE" | cut -d ' ' -f1)"
+          mkdir -p "$BENCHMARK_DIR"
+          {
+            git rev-parse HEAD
+            sha256sum uv.lock "$POSTER_TEMPLATE_PREVIEW_FONT_FILE" "$POSTER_DESIGN_BRAND_REGISTRY_FILE"
+            uv run --no-sync python --version
+            uv run --no-sync python -c 'import cairosvg, PIL; print("CairoSVG", cairosvg.__version__, "Pillow", PIL.__version__)'
+          } > "$BENCHMARK_DIR/run_identity.txt"
+          uv run --no-sync python -m scripts.run_template_brand_benchmark --output-dir "$BENCHMARK_DIR"
+          test -s "$BENCHMARK_DIR/template_brand_benchmark_summary.json"
+          test -s "$BENCHMARK_DIR/template_brand_benchmark_cases.csv"
+          test "$(wc -l < "$BENCHMARK_DIR/template_brand_benchmark_cases.csv")" -eq 61
+      - name: Archive benchmark evidence (synthetic only)
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: template-brand-benchmark
+          path: ${{ runner.temp }}/template-brand-benchmark/
+          if-no-files-found: error
+          retention-days: 3
+
   python-tests:
     # Other label changes do not allocate a runner. Only ci:run asks for tests.
     if: >-
