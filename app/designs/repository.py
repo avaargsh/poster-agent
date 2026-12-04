@@ -1326,12 +1326,9 @@ class DesignRepository:
         """Read candidate bytes only when snapshot and content-addressed index agree."""
         if type(document) is not VersionedDesignDocument:
             raise AssetInvalidError()
-        # The immutable asset manifest belongs to the candidate root, while
-        # title-only revisions are independently replayed and digest-verified.
-        # Validate the exact requested revision before using that shared manifest.
-        stored = self.get_versioned_revision(document.document_id, revision=document.revision)
+        stored = self.get_versioned_candidate(document.document_id)
         if stored != document:
-            raise StorageError("versioned revision changed")
+            raise StorageError("versioned candidate changed")
         try:
             with self._connect() as connection:
                 rows = connection.execute(
