@@ -217,3 +217,20 @@ def test_rejects_invalid_reviewer_label(tmp_path):
     api = _api()
     with pytest.raises(api.M6AgreementError, match="标签"):
         api.compare_review_files(report, reviewer_a, reviewer_b)
+
+
+def test_reports_applicability_agreement_separately_from_applicable_labels(tmp_path):
+    report, reviewer_a, reviewer_b, _, rows_b = _bundle(tmp_path)
+    rows_b[0]["original_price"] = "PASS"
+    _write_reviews(reviewer_b, rows_b)
+
+    api = _api()
+    result = api.compare_review_files(report, reviewer_a, reviewer_b)
+
+    metrics = result["by_field"]["original_price"]
+    assert metrics["applicability_conflict_count"] == 1
+    assert metrics["applicability"]["denominator"] == 40
+    assert metrics["applicability"]["exact_agreement_count"] == 39
+    assert metrics["applicability"]["raw_agreement_fraction"] == 0.975
+    assert metrics["applicable_label_agreement"]["denominator"] == 0
+    assert metrics["applicable_label_agreement"]["raw_agreement_fraction"] is None
