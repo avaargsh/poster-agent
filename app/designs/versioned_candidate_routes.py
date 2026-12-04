@@ -1,20 +1,26 @@
-"""Read-only HTTP access to persisted, unapproved native V3 candidates."""
+"""Local HTTP access to persisted, unapproved native V3 candidates."""
 
 from __future__ import annotations
 
+import json
 from typing import Annotated
 
 from fastapi import APIRouter, Path, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
+from pydantic import ValidationError
 
+from .commands import CommandBatch
 from .errors import DesignError
+from .font_profile import FontProfile
 from .models import VersionedDesignDocument
 from .service import DesignManager, DesignStorageUnavailable
-from .versioned_edits import MAX_VERSIONED_REVISIONS
+from .template_preview_routes import _reject_json_constant, _unique_json_object
+from .versioned_edits import MAX_VERSIONED_REVISIONS, checked_versioned_batch
 
 router = APIRouter(prefix="/api/design-candidates", tags=["design candidates"])
 _NO_STORE = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+MAX_COMMAND_BODY = 8192
 
 
 def _error(status: int, code: str, message: str) -> JSONResponse:
@@ -28,6 +34,9 @@ def _error(status: int, code: str, message: str) -> JSONResponse:
 def _design_error(exc: DesignError) -> JSONResponse:
     status = {
         "NOT_FOUND": 404,
+        "REVISION_CONFLICT": 409,
+        "IDEMPOTENCY_CONFLICT": 409,
+        "BRAND_REGISTRY_UNAVAILABLE": 503,
         "DESIGN_STORAGE_BUSY": 503,
         "DESIGN_STORAGE_UNAVAILABLE": 503,
         "STORAGE_ERROR": 503,
@@ -95,5 +104,51 @@ async def get_candidate_revision(
             repository.get_versioned_revision, document_id, revision=revision
         )
         return JSONResponse(_payload(document.document), headers=_NO_STORE)
+    except DesignError as exc:
+        return _design_error(exc)
+
+
+@router.post("/{document_id}/commands")
+async def execute_candidate_commands(document_id: str, request: Request) -> JSONResponse:
+    """Apply one explicit local copy/restore command to the receipt-bound store."""
+    media_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    encoding = request.headers.get("content-encoding", "identity").strip().lower()
+    if media_type != "application/json" or encoding != "identity":
+        return _error(415, "UNSUPPORTED_MEDIA_TYPE", "use uncompressed JSON")
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(chunk) > MAX_COMMAND_BODY - len(body):
+            return _error(413, "COMMAND_TOO_LARGE", "command exceeds request limit")
+        body.extend(chunk)
+    try:
+        raw = json.loads(
+            body.decode("utf-8"),
+            object_pairs_hook=_unique_json_object,
+            parse_constant=_reject_json_constant,
+        )
+        batch = checked_versioned_batch(CommandBatch.model_validate(raw, strict=True))
+    except (ValidationError, ValueError, RecursionError):
+        return _error(422, "INVALID_COMMAND", "invalid candidate command")
+    except DesignError as exc:
+        return _design_error(exc)
+
+    profile = getattr(request.app.state, "template_preview_font", None)
+    if not isinstance(profile, FontProfile):
+        return _error(503, "BRAND_PREVIEW_UNAVAILABLE", "brand preview unavailable")
+    try:
+        result = await run_in_threadpool(
+            _manager(request).apply_versioned_commands, document_id, batch, profile=profile
+        )
+        revision = result.revision
+        return JSONResponse(
+            _payload(revision.document)
+            | {
+                "command_id": batch.command_id,
+                "replayed": result.replayed,
+                "binding_sha256": revision.binding_sha256,
+                "restored_from": revision.restored_from,
+            },
+            headers=_NO_STORE,
+        )
     except DesignError as exc:
         return _design_error(exc)
