@@ -14,7 +14,7 @@ import {
 const id = 'doc_' + '1'.repeat(32);
 const digest = 'a'.repeat(64);
 const document = {
-    schema_version: 3,
+    schema_version: 3 as const,
     document_id: id,
     revision: 2,
     source: { template_id: 'hero-square-layout2', template_version: 1, template_digest: digest },
