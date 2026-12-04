@@ -192,8 +192,15 @@ class DesignManager:
         self, document_id: str, batch: CommandBatch, *, profile: FontProfile
     ) -> VersionedEditResult:
         """Trusted local V3 copy editing; no HTTP or MCP mutation admission."""
+        # Durable replay validates the committed snapshot independently of the
+        # startup registry. An unavailable registry must still reject new writes.
+        registry: BrandRegistry | None
+        try:
+            registry = self.brand_registry()
+        except BrandRegistryUnavailable:
+            registry = None
         return self.repository().apply_versioned_commands(
-            document_id, batch, profile=profile, brand_registry=self.brand_registry()
+            document_id, batch, profile=profile, brand_registry=registry
         )
 
     def repository(self) -> DesignRepository:

@@ -34,7 +34,7 @@ from .brand_kit import (
     validate_brand_document,
     validate_brand_transition,
 )
-from .brand_registry import BrandRegistry
+from .brand_registry import BrandRegistry, BrandRegistryUnavailable
 from .commands import (
     CommandBatch,
     CommandResult,
@@ -1470,7 +1470,7 @@ class DesignRepository:
         batch: CommandBatch,
         *,
         profile: FontProfile,
-        brand_registry: BrandRegistry,
+        brand_registry: BrandRegistry | None,
     ) -> VersionedEditResult:
         """Trusted local, revision-bound copy/restore transaction; never legacy approval."""
         if not _valid_document_id(document_id):
@@ -1498,6 +1498,8 @@ class DesignRepository:
                     raise RevisionConflictError()
                 if head >= MAX_VERSIONED_REVISIONS:
                     raise InvalidCommandError("VERSIONED_HISTORY_LIMIT")
+                if brand_registry is None:
+                    raise BrandRegistryUnavailable()
                 policy = root.document.brand_policy
                 if (
                     type(profile) is not FontProfile
