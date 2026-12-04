@@ -519,9 +519,7 @@ def test_unavailable_registry_replays_committed_edit_but_rejects_new_write(confi
     root = manager.create_confirmed_template_candidate(**args)
     node_id = title_node(root).node_id
     request = batch("unavailable_01", 1, SetText(node_id=node_id, text="新品 XYZ"))
-    committed = manager.apply_versioned_commands(
-        root.document_id, request, profile=args["profile"]
-    )
+    committed = manager.apply_versioned_commands(root.document_id, request, profile=args["profile"])
     manager.close()
 
     # None is the startup state when the configured registry failed to load.
