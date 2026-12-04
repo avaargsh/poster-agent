@@ -15,6 +15,8 @@ on:
       - pyproject.toml
       - uv.lock
       - .dockerignore
+      - deploy/ocr-vendor-linux-amd64-cp312.txt
+      - deploy/ocr-pypi-linux-amd64-cp312.txt
       - compose.yaml
       - .github/workflows/container-smoke.yml
       - scripts/verify_fonttools_notices.py
@@ -63,12 +65,76 @@ jobs:
       - name: Verify installed runtime retains the selected locked dependencies
         run: |
           if [ "${POSTER_BUILD_TARGET}" = ocr ]; then
-            # PaddlePaddle is installed separately from the vendor CPU index.
+            # The separate OCR wheel locks supplement the uv project lock.
             docker compose exec -T poster uv --offline --no-cache sync --locked --no-dev --extra ocr --extra raster --inexact --check
           else
             docker compose exec -T poster uv --offline --no-cache sync --locked --no-dev --extra raster --check
           fi
           docker compose exec -T poster uv --offline --no-cache pip check --python /app/.venv/bin/python
+      - name: Verify the installed OCR supplements match both wheel locks
+        if: ${{ matrix.target == 'ocr' }}
+        run: |
+          locks="$(cat deploy/ocr-vendor-linux-amd64-cp312.txt deploy/ocr-pypi-linux-amd64-cp312.txt)"
+          docker compose exec -T -e OCR_LOCK_LINES="$locks" poster python - <<'PY'
+          import importlib.metadata as metadata
+          import os
+          import re
+          import sysconfig
+          import tomllib
+          from pathlib import Path
+
+          expected = {}
+          for line in os.environ["OCR_LOCK_LINES"].splitlines():
+              if not line.strip() or line.startswith("#"):
+                  continue
+              match = re.fullmatch(r"([a-z0-9-]+)==([^ ]+) --hash=sha256:[0-9a-f]{64}", line)
+              assert match, "Invalid wheel lock entry"
+              name, version = match.groups()
+              assert name not in expected, f"Duplicate wheel lock entry: {name}"
+              expected[name] = version
+          assert set(expected) == {"networkx", "opt-einsum", "paddlepaddle", "protobuf", "safetensors"}
+          # Restrict to top-level site-packages: Paddle imports can expose setuptools vendored metadata.
+          installed = {}
+          for dist in metadata.distributions(path=[sysconfig.get_path("purelib")]):
+              name = re.sub(r"[-_.]+", "-", dist.metadata["Name"].lower())
+              assert name not in installed, f"Duplicate top-level distribution: {name}"
+              installed[name] = dist.version
+          locked = {p["name"] for p in tomllib.loads(Path("/app/uv.lock").read_text())["package"]}
+          assert not (set(expected) & locked), "Consolidate overlapping locks before installing"
+          assert {n: v for n, v in installed.items() if n not in locked} == expected
+          assert not Path("/wheelhouse").exists(), "Disposable wheelhouse leaked into runtime"
+          providers = {"opencv-python", "opencv-python-headless", "opencv-contrib-python", "opencv-contrib-python-headless"}
+          assert set(installed) & providers == {"opencv-contrib-python"}
+          print("PASS: exact OCR supplements, single OpenCV provider, no wheelhouse in runtime")
+          PY
+      - name: Verify OpenCV module ownership and native library links (no inference)
+        if: ${{ matrix.target == 'ocr' }}
+        run: |
+          docker compose exec -T poster python - <<'PYCODE'
+          import importlib.metadata as metadata
+          import subprocess
+          from pathlib import Path
+
+          import cv2
+
+          provider = metadata.distribution("opencv-contrib-python")
+          records = {str(entry): entry for entry in provider.files or []}
+          assert "cv2/__init__.py" in records, "OpenCV module absent from provider RECORD"
+          module = Path(cv2.__file__).resolve(strict=True)
+          assert module == Path(provider.locate_file(records["cv2/__init__.py"])).resolve(strict=True), "Unexpected OpenCV module location"
+          assert cv2.__version__ == ".".join(provider.version.split(".")[:3]), "OpenCV module version differs from its distribution"
+          binaries = [
+              entry for entry in records.values()
+              if entry.parent.as_posix() == "cv2" and entry.name.startswith("cv2.") and entry.name.endswith(".so")
+          ]
+          assert len(binaries) == 1, "Expected exactly one OpenCV native extension in provider RECORD"
+          binary = Path(provider.locate_file(binaries[0])).resolve(strict=True)
+          assert binary.parent == module.parent, "Native extension is outside the imported OpenCV package"
+          linked = subprocess.run(["ldd", str(binary)], check=True, capture_output=True, text=True, timeout=15)
+          assert linked.stdout.strip() and "=>" in linked.stdout, "No dynamic library resolution reported"
+          assert "not found" not in linked.stdout + linked.stderr, "Unresolved OpenCV native libraries"
+          print(f"PASS: {provider.metadata['Name']} {provider.version}, cv2 {cv2.__version__}, native libraries resolved")
+          PYCODE
       - name: Check non-root process and persistent volume permissions
         run: |
           docker compose exec -T poster python -c "import os,pathlib; assert os.getuid() == 10001; pathlib.Path('/app/data/.container-smoke').write_text('ok'); pathlib.Path('/home/poster/.paddlex/.container-smoke').write_text('ok')"
@@ -101,7 +167,7 @@ jobs:
           PY
       - name: Verify lightweight runtime does not contain OCR
         if: ${{ matrix.target == 'default' }}
-        run: docker compose exec -T poster python -c "import importlib.util; assert importlib.util.find_spec('paddle') is None; assert importlib.util.find_spec('paddleocr') is None"
+        run: docker compose exec -T poster python -c "import importlib.util; assert importlib.util.find_spec('paddle') is None; assert importlib.util.find_spec('paddleocr') is None; from pathlib import Path; assert not Path('/wheelhouse').exists()"
       - name: Check OCR runtime imports and diagnostic report
         if: ${{ matrix.target == 'ocr' }}
         run: |

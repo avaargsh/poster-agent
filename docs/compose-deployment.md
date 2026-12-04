@@ -13,7 +13,7 @@ curl -fsS http://127.0.0.1:8000/health
 
 打开 http://127.0.0.1:8000，选择本地背景。无需 GPU 或云端 Key。远程服务器仅建议通过 SSH 本地端口转发访问（例如 ssh -L 8000:127.0.0.1:8000 user@server）。
 
-两个应用镜像（`default` / `ocr`）均内置 CairoSVG 2.9.1、系统 Cairo 动态库与 Fontconfig，并沿用 Noto CJK 字体，用于批准版 PNG 导出和画布背景修复的确定性栅格化。两个镜像均通过 `uv sync --locked --no-dev --extra raster` 安装 CairoSVG 及其锁定的传递依赖；OCR 镜像同时选择 `--extra ocr`。宿主机默认 `uv sync` 仍不安装栅格化 extra，可用 `uv sync --locked --extra raster` 显式启用（需系统 Cairo 动态库）。系统软件包、基础镜像摘要与平台专属 PaddlePaddle 引擎仍未完全锁定。默认镜像仍不包含 PaddleOCR/PaddlePaddle，不会启动或下载模型权重。容器冒烟测试会实际渲染 DesignDocument 并校验尺寸与栅格化版本。
+两个应用镜像（`default` / `ocr`）均内置 CairoSVG 2.9.1、系统 Cairo 动态库与 Fontconfig，并沿用 Noto CJK 字体，用于批准版 PNG 导出和画布背景修复的确定性栅格化。两个镜像均通过 `uv sync --locked --no-dev --extra raster` 安装 CairoSVG 及其锁定的传递依赖；OCR 镜像同时选择 `--extra ocr`。宿主机默认 `uv sync` 仍不安装栅格化 extra，可用 `uv sync --locked --extra raster` 显式启用（需系统 Cairo 动态库）。系统软件包和基础镜像摘要仍未完全锁定；OCR 容器平台专属 wheel 使用下文独立哈希锁。默认镜像仍不包含 PaddleOCR/PaddlePaddle，不会启动或下载模型权重。容器冒烟测试会实际渲染 DesignDocument 并校验尺寸与栅格化版本。
 
 ## NVIDIA GPU 模型服务
 
@@ -180,7 +180,9 @@ uv run --locked python -m scripts.local_model_candidate recheck ./source.png \\
 
 ## 可选 PaddleOCR CPU 容器
 
-默认 `POSTER_BUILD_TARGET=default` 不安装 OCR 重依赖。Linux x86_64 主机可显式选择 `ocr` 镜像，沿用现有 PaddleOCR 3.3.0 锁定依赖和官方 CPU 索引的 PaddlePaddle 3.2.0。后者不在 uv.lock 中；构建先同步 `--extra ocr --extra raster` 锁定依赖，再安装平台引擎，并检查其未引起锁定依赖漂移；不一致时构建失败。运行时直接使用镜像内 Python。构建会检查两个包的导入和版本，不加载模型。
+默认 `POSTER_BUILD_TARGET=default` 不安装 OCR 重依赖。Linux x86_64（容器目标 `linux/amd64`、CPython 3.12）主机可显式选择 `ocr` 镜像。该目标依赖 Docker BuildKit；不支持的目标架构会明确失败，而非回退到未锁定安装。宿主机的 macOS/Linux 原生 OCR 安装路径不受影响。
+
+PaddleOCR 3.3.0 等依赖仍由 `uv.lock` 管理。额外的五个 Python wheel 分别由 [PaddlePaddle CPU 索引锁](../deploy/ocr-vendor-linux-amd64-cp312.txt)（PaddlePaddle、NetworkX、opt-einsum、safetensors）和 [PyPI 锁](../deploy/ocr-pypi-linux-amd64-cp312.txt)（protobuf）管理。构建在一次性 wheelhouse 阶段按独立索引下载二进制 wheel，验证 SHA-256，不解析传递依赖；同步 `--extra ocr --extra raster` 后，在禁网步骤中从 wheelhouse 验证哈希并安装，再检查依赖兼容性和 uv 锁不漂移。哈希或平台不匹配即构建失败；wheelhouse 不进入最终镜像。构建断网导入 CairoSVG、PaddlePaddle、PaddleOCR，不加载模型。更新这五个制品时应重新核实来源、版本、hash、依赖和完整容器测试；哈希锁不等于供应商签名、完整镜像可重复构建或漏洞清除。
 
 ```bash
 POSTER_BUILD_TARGET=ocr python3 -m scripts.posterctl install
@@ -197,7 +199,7 @@ docker compose exec -T poster python -m scripts.ocr_probe --infer --image data/e
 
 ### 容器验证 CI
 
-新增 [Container smoke](../.github/workflows/container-smoke.yml)，仅显式 Ready for review、添加 `ci:container` 标签或手动运行触发。针对 default/ocr 两种 CPU 镜像分别验证构建、Compose 启动、HTTP 健康、工作台入口、非 root UID 和两个命名卷在容器重建后仍可读写。同时离线检查镜像内选定的锁定依赖仍一致（OCR 镜像允许额外的 vendor 引擎包），并检查安装后的依赖兼容性；默认验证 OCR 包版本及 NOT_RUN 诊断，不运行真实模型。手动 workflow_dispatch 可选 real_ocr，使用合成图片执行真实 OCR 与证据检查。测试使用独立 GitHub-hosted runner 和临时项目卷，清理命令只用于该 CI 环境，用户部署仍不得随意删除数据卷。
+新增 [Container smoke](../.github/workflows/container-smoke.yml)，仅显式 Ready for review、添加 `ci:container` 标签或手动运行触发。针对 default/ocr 两种 CPU 镜像分别验证构建、Compose 启动、HTTP 健康、工作台入口、非 root UID 和两个命名卷在容器重建后仍可读写。同时离线检查镜像内选定的锁定依赖仍一致（OCR 镜像核对独立哈希锁的额外包版本及顶层安装清单），并检查安装后的依赖兼容性；OCR 镜像额外验证实际导入的 OpenCV 模块归属、版本、原生扩展和 ELF 动态库解析。默认验证 OCR 包版本及 NOT_RUN 诊断，不运行真实模型。手动 workflow_dispatch 可选 real_ocr，使用合成图片执行真实 OCR 与证据检查。测试使用独立 GitHub-hosted runner 和临时项目卷，清理命令只用于该 CI 环境，用户部署仍不得随意删除数据卷。
 
 
 
