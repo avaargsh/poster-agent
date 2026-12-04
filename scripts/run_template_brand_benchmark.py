@@ -63,9 +63,7 @@ def main() -> None:
                 "fixed_template_baseline": report["pipelines"]["fixed_template_baseline"],
                 "template_brand_candidate": report["pipelines"]["template_brand_candidate"],
                 "model_calls": report["model_calls"],
-                "manual_correction_steps": report["measurement_limits"][
-                    "manual_correction_steps"
-                ],
+                "manual_correction_steps": report["measurement_limits"]["manual_correction_steps"],
                 "real_ocr_accuracy": report["measurement_limits"]["real_ocr_accuracy"],
                 "summary_path": str(summary_path),
                 "cases_path": str(cases_path),
