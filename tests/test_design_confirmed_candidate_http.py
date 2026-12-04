@@ -47,9 +47,10 @@ def test_confirmed_http_snapshot_is_isolated_from_legacy_designs(confirmed_reque
     assert client.get("/api/designs/" + document["document_id"]).status_code == 404
     with sqlite3.connect(db) as connection:
         assert connection.execute("SELECT COUNT(*) FROM designs").fetchone()[0] == 0
-        assert connection.execute(
-            "SELECT COUNT(*) FROM design_versioned_candidates"
-        ).fetchone()[0] == 1
+        assert (
+            connection.execute("SELECT COUNT(*) FROM design_versioned_candidates").fetchone()[0]
+            == 1
+        )
 
 
 @pytest.mark.parametrize("kind", ["receipt", "missing", "price", "font", "origin", "duplicate"])
