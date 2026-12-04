@@ -243,11 +243,16 @@ def test_excludes_joint_na_from_applicable_labels_but_keeps_it_in_applicability(
     rows_a[1]["original_price"] = "PASS"
     rows_b[1]["original_price"] = "PASS"
     rows_a[2]["original_price"] = "FAIL"
+    rows_a[2]["overall_accept"] = "FAIL"
+    rows_a[2]["overall_reason"] = "ORIGINAL_PRICE_MISMATCH"
     rows_b[2]["original_price"] = "PASS"
     a_sha = _write_reviews(reviewer_a, rows_a)
     _write_reviews(reviewer_b, rows_b)
     validation = json.loads(report.read_text(encoding="utf-8"))
     validation["input_sha256"]["output_reviews"] = a_sha
+    verdicts = validation["manual_overall_counts"][rows_a[2]["variant_id"]]
+    verdicts["PASS"] -= 1
+    verdicts["FAIL"] += 1
     report.write_text(json.dumps(validation), encoding="utf-8")
 
     api = _api()
