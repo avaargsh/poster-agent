@@ -37,12 +37,17 @@ permissions:
 
 jobs:
   template-brand-benchmark:
-    # Heavy CPU benchmark remains explicitly opt-in; no model or GPU calls.
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.level == 'full' }}
+    # Only an explicit full dispatch or maintainer label on a same-repo PR.
+    # No model calls, GPUs, credential persistence or write permissions.
+    if: >-
+      ${{ (github.event_name == 'workflow_dispatch' && inputs.level == 'full') ||
+          (github.event_name == 'pull_request' && github.event.action == 'labeled' &&
+           github.event.label.name == 'ci:benchmark' &&
+           github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Checkout exact dispatch revision
+      - name: Checkout exact merge ref or dispatch revision
         uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
@@ -68,12 +73,13 @@ jobs:
           POSTER_TEMPLATE_PREVIEW_FONT_INDEX: "2"
           POSTER_TEMPLATE_PREVIEW_FONT_WEIGHT: "700"
           BENCHMARK_DIR: ${{ runner.temp }}/template-brand-benchmark
+          BENCHMARK_PR_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           export POSTER_TEMPLATE_PREVIEW_FONT_SHA256="$(sha256sum "$POSTER_TEMPLATE_PREVIEW_FONT_FILE" | cut -d ' ' -f1)"
           mkdir -p "$BENCHMARK_DIR"
           {
-            git rev-parse HEAD
+            printf 'checked_out=%s\nsource=%s\n' "$(git rev-parse HEAD)" "$BENCHMARK_PR_HEAD"
             sha256sum uv.lock "$POSTER_TEMPLATE_PREVIEW_FONT_FILE" "$POSTER_DESIGN_BRAND_REGISTRY_FILE"
             uv run --no-sync python --version
             uv run --no-sync python -c 'import cairosvg, PIL; print("CairoSVG", cairosvg.__version__, "Pillow", PIL.__version__)'
