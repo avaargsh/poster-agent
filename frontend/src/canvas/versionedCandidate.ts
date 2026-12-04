@@ -265,9 +265,11 @@ export async function postCandidateCommand(
         typeof value.replayed !== 'boolean' || !isDigest(value.binding_sha256) ||
         !(value.restored_from === null || isInteger(value.restored_from, 1, 100))) throw invalid();
     const document = parseCandidatePayload(value, documentId);
-    const isRestore = command.operations[0].op === 'restore_revision';
+    const operation = command.operations[0];
     if (document.revision !== command.expected_revision + 1 ||
-        (isRestore ? value.restored_from !== command.operations[0].revision : value.restored_from !== null)) {
+        (operation.op === 'restore_revision'
+            ? value.restored_from !== operation.revision
+            : value.restored_from !== null)) {
         throw invalid();
     }
     return {

@@ -65,6 +65,12 @@ export function VersionedCandidatePanel({ documentId }: { documentId: string }) 
         requestControl.current = controller;
         setLoading(true);
         setError('');
+        setDocument(null);
+        setHistory(null);
+        setPreview(null);
+        setPreviewRevision(null);
+        setPending(null);
+        pendingRef.current = null;
         void refresh(controller.signal).catch((reason) => {
             if (!controller.signal.aborted)
                 setError(reason instanceof Error ? reason.message : '候选无法载入。');
