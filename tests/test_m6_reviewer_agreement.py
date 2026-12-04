@@ -1,0 +1,219 @@
+"""Pairwise M6 reviewer agreement: deterministic fixtures only."""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+
+from scripts.compare_m6_reviewers import M6AgreementError, compare_review_files
+from scripts.validate_m6_cohort import REVIEW_FIELDS, SCHEMA as M6_SCHEMA
+
+FIELD_LABELS = (
+    "sku_integrity",
+    "text_legibility",
+    "title",
+    "subtitle",
+    "price",
+    "original_price",
+    "price_position",
+    "original_price_position",
+    "cta",
+    "composition",
+)
+VARIANTS = ("square", "feed_4x5_native")
+
+
+def _sha(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _row(sku: str, variant: str, reviewer: str) -> dict[str, str]:
+    row = {
+        "cohort_id": "m6-test-cohort",
+        "sku_id": sku,
+        "poster_id": f"poster-{sku}",
+        "source_version": "1",
+        "variant_id": variant,
+        "output_image_path": f"{sku}-{variant}.png",
+        "source_product_sha256": _sha(f"source-{sku}"),
+        "request_sha256": _sha(f"request-{sku}"),
+        "spec_sha256": _sha(f"spec-{sku}"),
+        "output_image_sha256": _sha(f"output-{sku}-{variant}"),
+        "source_square_image_sha256": _sha(f"square-{sku}"),
+        "reviewer_alias": reviewer,
+        "sku_integrity": "PASS",
+        "text_legibility": "PASS",
+        "title": "PASS",
+        "subtitle": "N/A",
+        "price": "PASS",
+        "original_price": "N/A",
+        "price_position": "PASS",
+        "original_price_position": "N/A",
+        "cta": "PASS",
+        "composition": "PASS",
+        "overall_accept": "PASS",
+        "overall_reason": "",
+        "reviewed_at_utc": "2026-12-04T08:00:00Z",
+    }
+    return row
+
+
+def _write_reviews(path: Path, rows: list[dict[str, str]]) -> str:
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=REVIEW_FIELDS)
+        writer.writeheader()
+        writer.writerows(rows)
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _bundle(tmp_path, *, conflict: bool = False):
+    rows_a = [
+        _row(sku, variant, "reviewer-a")
+        for sku in ("sku-01", "sku-02")
+        for variant in VARIANTS
+    ]
+    rows_b = [
+        _row(sku, variant, "reviewer-b")
+        for sku in ("sku-01", "sku-02")
+        for variant in VARIANTS
+    ]
+    if conflict:
+        target = next(
+            row
+            for row in rows_a
+            if row["sku_id"] == "sku-02" and row["variant_id"] == "feed_4x5_native"
+        )
+        target["price"] = "FAIL"
+        target["overall_accept"] = "FAIL"
+        target["overall_reason"] = "PRICE_TEXT_MISMATCH"
+
+    a_path = tmp_path / "reviewer_a.csv"
+    b_path = tmp_path / "reviewer_b.csv"
+    a_sha = _write_reviews(a_path, rows_a)
+    b_sha = _write_reviews(b_path, rows_b)
+    validation = {
+        "schema_version": M6_SCHEMA,
+        "status": "PASS",
+        "ocr_capture_consistency": "MATCHED_DECLARED_REAL",
+        "ocr_source_binding": "SAME_REVIEW_SNAPSHOT",
+        "ocr_runtime_attested": False,
+        "real_ocr_quality_verified": False,
+        "expected_sku_count": 2,
+        "expected_output_count": 4,
+        "review_row_count": 4,
+        "present_output_count": 4,
+        "missing_output_count": 0,
+        "manual_overall_counts": {
+            "square": {"PASS": 2, "FAIL": 0, "UNVERIFIED": 0},
+            "feed_4x5_native": {
+                "PASS": 1 if conflict else 2,
+                "FAIL": 1 if conflict else 0,
+                "UNVERIFIED": 0,
+            },
+        },
+        "input_sha256": {
+            "output_reviews": a_sha,
+            "ocr_capture": _sha("ocr-capture"),
+        },
+    }
+    report_path = tmp_path / "m6-validation.json"
+    report_path.write_text(json.dumps(validation), encoding="utf-8")
+    return report_path, a_path, b_path, rows_a, rows_b
+
+
+def test_pairwise_report_counts_agreement_and_conflicts_without_adjudicating(tmp_path):
+    report, reviewer_a, reviewer_b, _, _ = _bundle(tmp_path, conflict=True)
+
+    result = compare_review_files(report, reviewer_a, reviewer_b)
+
+    assert result["status"] == "PAIRWISE_AGREEMENT_ONLY_NOT_ADJUDICATED"
+    assert result["distinct_sku_count"] == 2
+    assert result["review_row_count"] == 4
+    assert result["minimum_sku_count_met"] is False
+    assert result["requires_adjudication"] is True
+    assert result["disagreement_output_count"] == 1
+    assert result["by_field"]["price"]["exact_agreement_count"] == 3
+    assert result["by_field"]["price"]["denominator"] == 4
+    assert result["by_field"]["price"]["raw_agreement_fraction"] == 0.75
+    assert result["by_field"]["price"]["determinate_decision_conflict_count"] == 1
+    assert result["by_overall"]["exact_agreement_count"] == 3
+    assert result["by_overall"]["cohen_kappa"] == 0.0
+    assert result["reviewer_identity_verified"] is False
+    assert result["reviewer_independence_verified"] is False
+    assert result["quality_verified"] is False
+    assert result["approved_for_publication"] is False
+    assert result["model_calls"] == 0
+    assert "sku_id" not in json.dumps(result)
+    assert "reviewer_alias" not in json.dumps(result)
+
+
+def test_perfect_constant_labels_report_observed_agreement_and_undefined_kappa(tmp_path):
+    report, reviewer_a, reviewer_b, _, _ = _bundle(tmp_path)
+
+    result = compare_review_files(report, reviewer_a, reviewer_b)
+
+    assert result["requires_adjudication"] is False
+    assert result["disagreement_output_count"] == 0
+    assert result["by_field"]["title"]["raw_agreement_fraction"] == 1.0
+    assert result["by_field"]["title"]["cohen_kappa"] is None
+    assert result["by_overall"]["cohen_kappa"] is None
+
+
+def test_rejects_same_reviewer_alias(tmp_path):
+    report, reviewer_a, reviewer_b, _, rows_b = _bundle(tmp_path)
+    for row in rows_b:
+        row["reviewer_alias"] = "reviewer-a"
+    _write_reviews(reviewer_b, rows_b)
+
+    with pytest.raises(M6AgreementError, match="审核员代号必须不同"):
+        compare_review_files(report, reviewer_a, reviewer_b)
+
+
+def test_rejects_changed_artifact_binding_between_reviewers(tmp_path):
+    report, reviewer_a, reviewer_b, _, rows_b = _bundle(tmp_path)
+    rows_b[0]["output_image_sha256"] = "0" * 64
+    _write_reviews(reviewer_b, rows_b)
+
+    with pytest.raises(M6AgreementError, match="不可变字段"):
+        compare_review_files(report, reviewer_a, reviewer_b)
+
+
+def test_rejects_missing_review_row_in_second_snapshot(tmp_path):
+    report, reviewer_a, reviewer_b, _, rows_b = _bundle(tmp_path)
+    _write_reviews(reviewer_b, rows_b[:-1])
+
+    with pytest.raises(M6AgreementError, match="SKU×版式集合"):
+        compare_review_files(report, reviewer_a, reviewer_b)
+
+
+def test_rejects_validation_report_not_bound_to_either_review_csv(tmp_path):
+    report, reviewer_a, reviewer_b, _, _ = _bundle(tmp_path)
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    payload["input_sha256"]["output_reviews"] = "0" * 64
+    report.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(M6AgreementError, match="M6 PASS 报告必须绑定"):
+        compare_review_files(report, reviewer_a, reviewer_b)
+
+
+def test_rejects_non_pass_m6_validation_report(tmp_path):
+    report, reviewer_a, reviewer_b, _, _ = _bundle(tmp_path)
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    payload["status"] = "BLOCKED"
+    report.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(M6AgreementError, match="M6 元数据证据必须先通过"):
+        compare_review_files(report, reviewer_a, reviewer_b)
+
+
+def test_rejects_invalid_reviewer_label(tmp_path):
+    report, reviewer_a, reviewer_b, _, rows_b = _bundle(tmp_path)
+    rows_b[0]["title"] = "MAYBE"
+    _write_reviews(reviewer_b, rows_b)
+
+    with pytest.raises(M6AgreementError, match="标签"):
+        compare_review_files(report, reviewer_a, reviewer_b)
