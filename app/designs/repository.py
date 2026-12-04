@@ -1510,7 +1510,7 @@ class DesignRepository:
         document_id: str,
         batch: CommandBatch,
         *,
-        profile: FontProfile,
+        profile: FontProfile | None,
         brand_registry: BrandRegistry | None,
     ) -> VersionedEditResult:
         """Trusted local, revision-bound copy/restore transaction; never legacy approval."""
@@ -1539,6 +1539,10 @@ class DesignRepository:
                     raise RevisionConflictError()
                 if head >= MAX_VERSIONED_REVISIONS:
                     raise InvalidCommandError("VERSIONED_HISTORY_LIMIT")
+                if profile is None:
+                    raise InvalidCommandError(
+                        "brand preview unavailable", code="BRAND_PREVIEW_UNAVAILABLE"
+                    )
                 if brand_registry is None:
                     raise BrandRegistryUnavailable()
                 policy = root.document.brand_policy

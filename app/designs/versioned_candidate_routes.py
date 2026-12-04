@@ -7,7 +7,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Path, Query, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import ValidationError
 
 from .commands import CommandBatch
@@ -37,6 +37,7 @@ def _design_error(exc: DesignError) -> JSONResponse:
         "REVISION_CONFLICT": 409,
         "IDEMPOTENCY_CONFLICT": 409,
         "BRAND_REGISTRY_UNAVAILABLE": 503,
+        "BRAND_PREVIEW_UNAVAILABLE": 503,
         "DESIGN_STORAGE_BUSY": 503,
         "DESIGN_STORAGE_UNAVAILABLE": 503,
         "STORAGE_ERROR": 503,
@@ -134,7 +135,7 @@ async def execute_candidate_commands(document_id: str, request: Request) -> JSON
 
     profile = getattr(request.app.state, "template_preview_font", None)
     if not isinstance(profile, FontProfile):
-        return _error(503, "BRAND_PREVIEW_UNAVAILABLE", "brand preview unavailable")
+        profile = None
     try:
         result = await run_in_threadpool(
             _manager(request).apply_versioned_commands, document_id, batch, profile=profile
@@ -149,6 +150,35 @@ async def execute_candidate_commands(document_id: str, request: Request) -> JSON
                 "restored_from": revision.restored_from,
             },
             headers=_NO_STORE,
+        )
+    except DesignError as exc:
+        return _design_error(exc)
+
+
+@router.get("/{document_id}/revisions/{revision}/preview.png")
+async def get_candidate_preview(
+    document_id: str,
+    revision: Annotated[int, Path(ge=1, le=MAX_VERSIONED_REVISIONS)],
+    request: Request,
+) -> Response:
+    """Serve only the verified PNG of an exact, still-unapproved V3 revision."""
+    try:
+        repository = await run_in_threadpool(_manager(request).repository)
+        snapshot = await run_in_threadpool(
+            repository.get_versioned_revision, document_id, revision=revision
+        )
+        receipt = snapshot.preview.receipt
+        return Response(
+            snapshot.preview.png,
+            media_type="image/png",
+            headers=_NO_STORE
+            | {
+                "X-Design-Revision": str(snapshot.document.revision),
+                "X-Preview-Binding-Sha256": snapshot.binding_sha256,
+                "X-Preview-Png-Sha256": receipt.png_sha256,
+                "X-Template-Preview-Only": "true",
+                "X-Design-Release-Ready": "false",
+            },
         )
     except DesignError as exc:
         return _design_error(exc)
