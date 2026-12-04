@@ -87,3 +87,16 @@ Run the same command with `--dataset challenge` to collect a separate diagnostic
 ## CPU profiling
 
 Use `--profile` to perform a separate instrumented repeat after the ordinary benchmark. The optional JSON records the 30 highest self-time and cumulative-time functions, call counts and repeatability against non-latency case results. It is not a stage-exclusive time breakdown: cumulative times overlap, and instrumentation and warmed caches affect the repeat. Ordinary P50/P95 do not include this repeat. Explicit Full CI collects the profile for the challenge only and fails if non-latency case results diverge. No model calls or production rendering changes.
+
+## Optional human visual comparison
+
+The technical benchmark is not a human quality score. Use the separate visual review pack (same input per pair, standardized display size, shuffled A/B) and collect sheets independently before revealing the method. Keep the private reveal key separate from the images and do not reuse one pack's key for another pack.
+
+After collecting one UTF-8 CSV per reviewer, privately run:
+
+```bash
+python -m scripts.summarize_template_blind_review --key private-key.json \
+  --review reviewer-1.csv --review reviewer-2.csv --output private-summary.json
+```
+
+The tool strictly verifies case IDs, score ranges and A/B assignments. Leave the entire scoring section blank and choose `SKIP` for unreviewable cases; `TIE` is a preference, not a skip. Estimated edits may be blank; they are compared only when both sides have an estimate. Results show preference counts and paired differences, with aggregate deltas weighting eligible cases equally rather than pooling all ballots as independent samples. Scores are descriptive only. Free-text notes are not exported. Output is local and will not overwrite an existing report. Never commit completed rating sheets or reveal keys.
