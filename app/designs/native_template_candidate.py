@@ -66,11 +66,46 @@ def build_native_template_candidate(
     """Require the exact preview receipt; never accept a caller-supplied node or kit."""
 
     if (
+        type(expected_preview_sha256) is not str
+        or re.fullmatch(r"[0-9a-f]{64}", expected_preview_sha256) is None
+    ):
+        raise NativeCandidateError()
+    result = compose_native_template_candidate(
+        catalog,
+        pin,
+        title=title,
+        price=price,
+        product=product,
+        profile=profile,
+        registry=registry,
+        brand_pin=brand_pin,
+        cta=cta,
+    )
+    if not hmac.compare_digest(expected_preview_sha256, result.preview.receipt_sha256):
+        raise NativeCandidateError(
+            "preview inputs or render profile changed; regenerate the preview",
+            code="PREVIEW_RECEIPT_MISMATCH",
+        )
+    return result
+
+
+def compose_native_template_candidate(
+    catalog: Catalog,
+    pin: TemplateBinding,
+    *,
+    title: str,
+    price: Decimal,
+    product: bytes,
+    profile: FontProfile,
+    registry: BrandRegistry,
+    brand_pin: BrandKitBinding,
+    cta: str | None = None,
+) -> NativeTemplateCandidate:
+    """Trusted internal measured projection, never confirmation or approval."""
+    if (
         type(catalog) is not Catalog
         or type(registry) is not BrandRegistry
         or type(profile) is not FontProfile
-        or type(expected_preview_sha256) is not str
-        or re.fullmatch(r"[0-9a-f]{64}", expected_preview_sha256) is None
     ):
         raise NativeCandidateError()
     try:
@@ -81,11 +116,6 @@ def build_native_template_candidate(
         )
     except (ValueError, DesignError) as exc:
         raise NativeCandidateError() from exc
-    if not hmac.compare_digest(expected_preview_sha256, preview.receipt_sha256):
-        raise NativeCandidateError(
-            "preview inputs or render profile changed; regenerate the preview",
-            code="PREVIEW_RECEIPT_MISMATCH",
-        )
 
     # Use the very plan that produced the PNG, rather than a second layout pass.
     # Its text raster hash binds the plan, measured glyph ink and colors.

@@ -28,6 +28,7 @@ from .brand_registry import (
     BrandRegistryUnavailable,
     load_brand_registry,
 )
+from .commands import CommandBatch
 from .errors import DesignError
 from .font_profile import FontProfile
 from .models import BrandKitBinding, DesignDocument, VersionedDesignDocument
@@ -36,6 +37,7 @@ from .native_template_candidate import build_native_template_candidate
 from .repository import DesignRepository
 from .template_catalog import builtin_catalog
 from .template_identity import TemplateBinding
+from .versioned_edits import VersionedEditResult
 
 DEFAULT_DESIGN_DB = "data/designs.sqlite3"
 DEFAULT_DESIGN_ASSET_DIR = "data/design-assets"
@@ -184,6 +186,21 @@ class DesignManager:
             assets={candidate.document.asset_refs[0].asset_id: product_bytes},
             brand_registry=registry,
             preview=NativePreviewArtifact.from_candidate(candidate, profile),
+        )
+
+    def apply_versioned_commands(
+        self, document_id: str, batch: CommandBatch, *, profile: FontProfile
+    ) -> VersionedEditResult:
+        """Trusted local V3 copy editing; no HTTP or MCP mutation admission."""
+        # Durable replay validates the committed snapshot independently of the
+        # startup registry. An unavailable registry must still reject new writes.
+        registry: BrandRegistry | None
+        try:
+            registry = self.brand_registry()
+        except BrandRegistryUnavailable:
+            registry = None
+        return self.repository().apply_versioned_commands(
+            document_id, batch, profile=profile, brand_registry=registry
         )
 
     def repository(self) -> DesignRepository:
