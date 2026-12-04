@@ -3,13 +3,11 @@
 import hashlib
 import json
 from collections import Counter
-from decimal import Decimal
 from io import BytesIO
 
 import pytest
 from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.ttGlyphPen import TTGlyphPen
-from PIL import Image
 
 from app.designs.brand_kit import BrandKit, BrandPalette
 from app.designs.font_profile import FontProfile
