@@ -86,7 +86,7 @@ def _agreement_metrics(pairs: list[tuple[str, str]], categories: tuple[str, ...]
         if left in {"PASS", "FAIL"} and right in {"PASS", "FAIL"}
     ]
     binary = _agreement(determinate, ("PASS", "FAIL"))
-    return {
+    metrics: dict[str, Any] = {
         **nominal,
         "determinate_decision_denominator": binary["denominator"],
         "determinate_decision_agreement_count": binary["exact_agreement_count"],
@@ -102,6 +102,24 @@ def _agreement_metrics(pairs: list[tuple[str, str]], categories: tuple[str, ...]
             (left == "N/A") != (right == "N/A") for left, right in pairs
         ),
     }
+    if "N/A" in categories:
+        applicability_pairs = [
+            (
+                "N/A" if left == "N/A" else "APPLICABLE",
+                "N/A" if right == "N/A" else "APPLICABLE",
+            )
+            for left, right in pairs
+        ]
+        applicable_label_pairs = [
+            (left, right) for left, right in pairs if left != "N/A" and right != "N/A"
+        ]
+        metrics["applicability"] = _agreement(
+            applicability_pairs, ("APPLICABLE", "N/A")
+        )
+        metrics["applicable_label_agreement"] = _agreement(
+            applicable_label_pairs, LABELS
+        )
+    return metrics
 
 
 def _reviewer_snapshot(
