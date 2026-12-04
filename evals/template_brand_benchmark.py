@@ -412,14 +412,25 @@ def run_benchmark(
         raise TypeError("a trusted FontProfile and BrandPolicy are required")
     if profile.family != policy.kit.font_family or profile.weight not in policy.kit.font_weights:
         raise ValueError("font profile does not satisfy the selected Brand Kit")
-    selected = cases or build_cases()
+    selected = build_cases() if cases is None else cases
     if len(selected) != 60 or len({case.brief_id for case in selected}) != 30:
         raise ValueError("benchmark requires exactly 30 briefs and two variants each")
+    if len({case.case_id for case in selected}) != len(selected):
+        raise ValueError("benchmark requires unique case IDs")
     variants = Counter(case.variant for case in selected)
     if variants != Counter({"A": 30, "B": 30}):
         raise ValueError("benchmark requires exactly 30 A and 30 B variants")
+    paired = Counter((case.brief_id, case.variant) for case in selected)
+    if any(count != 1 for count in paired.values()):
+        raise ValueError("each brief requires one A and one B variant")
 
     catalog = builtin_catalog()
+    expected_distribution = Counter({pin.template_id: 10 for pin in catalog.bindings()})
+    distribution = Counter(case.template_pin.template_id for case in selected)
+    if distribution != expected_distribution:
+        raise ValueError("benchmark requires exactly 10 cases per template")
+    for case in selected:
+        catalog.resolve(case.template_pin)
     rows = []
     for case in selected:
         baseline = _run_baseline(case, profile, policy, rasterizer)
