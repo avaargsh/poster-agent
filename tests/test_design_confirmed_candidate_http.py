@@ -81,3 +81,24 @@ def test_invalid_http_confirmation_never_initializes_design_storage(confirmed_re
         "duplicate": 422,
     }.get(kind, 409)
     assert not db.exists() and not assets.exists()
+
+
+def test_confirm_replay_uses_one_durable_candidate(confirmed_request):
+    client, db, _, url, request = confirmed_request
+    first = client.post(url, json=request)
+    second = client.post(url, json=request)
+    assert first.status_code == second.status_code == 201
+    assert second.json() == first.json()
+    document_id = first.json()["document"]["document_id"]
+    assert client.get("/api/design-candidates/" + document_id).json() == first.json()
+    with sqlite3.connect(db) as connection:
+        assert (
+            connection.execute("SELECT COUNT(*) FROM design_versioned_candidates").fetchone()[0]
+            == 1
+        )
+        assert (
+            connection.execute(
+                "SELECT COUNT(*) FROM design_versioned_candidate_previews"
+            ).fetchone()[0]
+            == 1
+        )
