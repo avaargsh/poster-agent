@@ -1243,6 +1243,57 @@ class DesignRepository:
         except sqlite3.Error:
             raise StorageError() from None
 
+    def list_versioned_revisions(
+        self, document_id: str, *, limit: int = 20, cursor: int | None = None
+    ) -> dict:
+        """List a bounded V3 history page and its current head from one snapshot."""
+        if not _valid_document_id(document_id):
+            raise NotFoundError()
+        if type(limit) is not int or not 1 <= limit <= 50:
+            raise InvalidCommandError("limit must be between 1 and 50")
+        if cursor is not None and (
+            type(cursor) is not int or not 1 <= cursor <= _MAX_VERSIONED_TITLE_REVISION
+        ):
+            raise InvalidCommandError("invalid versioned revision cursor")
+        root = self.get_versioned_candidate(document_id)
+        try:
+            with self._connect() as connection:
+                connection.execute("BEGIN")
+                history = self._replay_versioned_titles(connection, root)
+                head = history[-1]
+                if cursor is not None and cursor > head.revision:
+                    raise InvalidCommandError("unknown versioned revision cursor")
+                eligible = [
+                    document
+                    for document in reversed(history)
+                    if cursor is None or document.revision < cursor
+                ]
+                selected = eligible[: limit + 1]
+                revisions = []
+                for document in selected[:limit]:
+                    title_node = next(
+                        node for node in document.nodes if node.role == "title"
+                    )
+                    spec_digest, asset_manifest_digest = snapshot_digests(document)
+                    revisions.append(
+                        {
+                            "revision": document.revision,
+                            "title": title_node.plain_text,
+                            "spec_digest": spec_digest,
+                            "asset_manifest_digest": asset_manifest_digest,
+                        }
+                    )
+                return {
+                    "document_id": document_id,
+                    "head_revision": head.revision,
+                    "revisions": revisions,
+                    "next_cursor": (
+                        revisions[-1]["revision"] if len(selected) > limit else None
+                    ),
+                }
+        except sqlite3.Error:
+            raise StorageError() from None
+
     def set_versioned_title(
         self,
         document_id: str,
@@ -1326,9 +1377,12 @@ class DesignRepository:
         """Read candidate bytes only when snapshot and content-addressed index agree."""
         if type(document) is not VersionedDesignDocument:
             raise AssetInvalidError()
-        stored = self.get_versioned_candidate(document.document_id)
+        # The immutable asset manifest belongs to the candidate root, while
+        # title-only revisions are independently replayed and digest-verified.
+        # Validate the exact requested revision before using that shared manifest.
+        stored = self.get_versioned_revision(document.document_id, revision=document.revision)
         if stored != document:
-            raise StorageError("versioned candidate changed")
+            raise StorageError("versioned revision changed")
         try:
             with self._connect() as connection:
                 rows = connection.execute(
