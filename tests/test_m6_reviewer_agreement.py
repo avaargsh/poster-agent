@@ -72,14 +72,10 @@ def _write_reviews(path: Path, rows: list[dict[str, str]]) -> str:
 
 def _bundle(tmp_path, *, conflict: bool = False):
     rows_a = [
-        _row(sku, variant, "reviewer-a")
-        for sku in ("sku-01", "sku-02")
-        for variant in VARIANTS
+        _row(sku, variant, "reviewer-a") for sku in ("sku-01", "sku-02") for variant in VARIANTS
     ]
     rows_b = [
-        _row(sku, variant, "reviewer-b")
-        for sku in ("sku-01", "sku-02")
-        for variant in VARIANTS
+        _row(sku, variant, "reviewer-b") for sku in ("sku-01", "sku-02") for variant in VARIANTS
     ]
     if conflict:
         target = next(
