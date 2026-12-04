@@ -174,8 +174,10 @@ def run(directory: Path):
                 with (
                     page.expect_response(confirm_url) as confirmed,
                     page.expect_response(
-                        lambda response: "/api/design-candidates/" in response.url
-                        and response.url.endswith("/revisions/1/preview.png")
+                        lambda response: (
+                            "/api/design-candidates/" in response.url
+                            and response.url.endswith("/revisions/1/preview.png")
+                        )
                     ) as persisted,
                 ):
                     save.click()
