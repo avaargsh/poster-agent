@@ -9,23 +9,17 @@ from pathlib import Path
 
 import pytest
 
-from scripts.validate_m6_cohort import REVIEW_FIELDS, SCHEMA as M6_SCHEMA
-from scripts.compare_m6_reviewers import M6AgreementError, compare_review_files
+from scripts.validate_m6_cohort import REVIEW_FIELDS
+from scripts.validate_m6_cohort import SCHEMA as M6_SCHEMA
 
-FIELD_LABELS = (
-    "sku_integrity",
-    "text_legibility",
-    "title",
-    "subtitle",
-    "price",
-    "original_price",
-    "price_position",
-    "original_price_position",
-    "cta",
-    "composition",
-)
 VARIANTS = ("square", "feed_4x5_native")
 SKUS = tuple(f"sku-{index:02d}" for index in range(1, 21))
+
+
+def _api():
+    import importlib
+
+    return importlib.import_module("scripts.compare_m6_reviewers")
 
 
 def _sha(value: str) -> str:
@@ -126,7 +120,8 @@ def _bundle(tmp_path, *, conflict: bool = False):
 def test_pairwise_report_counts_agreement_and_conflicts_without_adjudicating(tmp_path):
     report, reviewer_a, reviewer_b, _, _ = _bundle(tmp_path, conflict=True)
 
-    result = compare_review_files(report, reviewer_a, reviewer_b)
+    api = _api()
+    result = api.compare_review_files(report, reviewer_a, reviewer_b)
 
     assert result["status"] == "PAIRWISE_AGREEMENT_ONLY_NOT_ADJUDICATED"
     assert result["distinct_sku_count"] == 20
@@ -152,7 +147,8 @@ def test_pairwise_report_counts_agreement_and_conflicts_without_adjudicating(tmp
 def test_perfect_constant_labels_report_observed_agreement_and_undefined_kappa(tmp_path):
     report, reviewer_a, reviewer_b, _, _ = _bundle(tmp_path)
 
-    result = compare_review_files(report, reviewer_a, reviewer_b)
+    api = _api()
+    result = api.compare_review_files(report, reviewer_a, reviewer_b)
 
     assert result["requires_adjudication"] is False
     assert result["disagreement_output_count"] == 0
@@ -167,7 +163,8 @@ def test_rejects_same_reviewer_alias(tmp_path):
         row["reviewer_alias"] = "reviewer-a"
     _write_reviews(reviewer_b, rows_b)
 
-    with pytest.raises(M6AgreementError, match="审核员代号必须不同"):
+    api = _api()
+    with pytest.raises(api.M6AgreementError, match="审核员代号必须不同"):
         compare_review_files(report, reviewer_a, reviewer_b)
 
 
@@ -176,7 +173,8 @@ def test_rejects_changed_artifact_binding_between_reviewers(tmp_path):
     rows_b[0]["output_image_sha256"] = "0" * 64
     _write_reviews(reviewer_b, rows_b)
 
-    with pytest.raises(M6AgreementError, match="不可变字段"):
+    api = _api()
+    with pytest.raises(api.M6AgreementError, match="不可变字段"):
         compare_review_files(report, reviewer_a, reviewer_b)
 
 
@@ -184,7 +182,8 @@ def test_rejects_missing_review_row_in_second_snapshot(tmp_path):
     report, reviewer_a, reviewer_b, _, rows_b = _bundle(tmp_path)
     _write_reviews(reviewer_b, rows_b[:-1])
 
-    with pytest.raises(M6AgreementError, match="SKU×版式集合"):
+    api = _api()
+    with pytest.raises(api.M6AgreementError, match="SKU×版式集合"):
         compare_review_files(report, reviewer_a, reviewer_b)
 
 
@@ -194,7 +193,8 @@ def test_rejects_validation_report_not_bound_to_either_review_csv(tmp_path):
     payload["input_sha256"]["output_reviews"] = "0" * 64
     report.write_text(json.dumps(payload), encoding="utf-8")
 
-    with pytest.raises(M6AgreementError, match="M6 PASS 报告必须绑定"):
+    api = _api()
+    with pytest.raises(api.M6AgreementError, match="M6 PASS 报告必须绑定"):
         compare_review_files(report, reviewer_a, reviewer_b)
 
 
@@ -204,7 +204,8 @@ def test_rejects_non_pass_m6_validation_report(tmp_path):
     payload["status"] = "BLOCKED"
     report.write_text(json.dumps(payload), encoding="utf-8")
 
-    with pytest.raises(M6AgreementError, match="M6 元数据证据必须先通过"):
+    api = _api()
+    with pytest.raises(api.M6AgreementError, match="M6 元数据证据必须先通过"):
         compare_review_files(report, reviewer_a, reviewer_b)
 
 
@@ -213,5 +214,6 @@ def test_rejects_invalid_reviewer_label(tmp_path):
     rows_b[0]["title"] = "MAYBE"
     _write_reviews(reviewer_b, rows_b)
 
-    with pytest.raises(M6AgreementError, match="标签"):
+    api = _api()
+    with pytest.raises(api.M6AgreementError, match="标签"):
         compare_review_files(report, reviewer_a, reviewer_b)
