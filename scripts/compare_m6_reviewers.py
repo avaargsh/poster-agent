@@ -113,12 +113,8 @@ def _agreement_metrics(pairs: list[tuple[str, str]], categories: tuple[str, ...]
         applicable_label_pairs = [
             (left, right) for left, right in pairs if left != "N/A" and right != "N/A"
         ]
-        metrics["applicability"] = _agreement(
-            applicability_pairs, ("APPLICABLE", "N/A")
-        )
-        metrics["applicable_label_agreement"] = _agreement(
-            applicable_label_pairs, LABELS
-        )
+        metrics["applicability"] = _agreement(applicability_pairs, ("APPLICABLE", "N/A"))
+        metrics["applicable_label_agreement"] = _agreement(applicable_label_pairs, LABELS)
     return metrics
 
 
