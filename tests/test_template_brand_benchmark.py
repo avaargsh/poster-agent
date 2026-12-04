@@ -1,7 +1,7 @@
 """Paired synthetic evaluation for the fixed-template and brand-template paths."""
 
-from collections import Counter
 import json
+from collections import Counter
 
 import test_design_branded_composite as brand_fixtures
 
