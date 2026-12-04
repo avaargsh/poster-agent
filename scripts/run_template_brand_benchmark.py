@@ -81,7 +81,9 @@ def main() -> None:
     ):
         parser.exit(1, "benchmark did not render a valid PNG for every case; reports retained\n")
     if args.dataset == "challenge":
-        print("NOTICE: challenge collection is diagnostic; render failures are reported, not waived.")
+        print(
+            "NOTICE: challenge collection is diagnostic; render failures are reported, not waived."
+        )
     print(
         "NOTICE: synthetic-only CPU benchmark; manual correction, real OCR/VLM quality "
         "and production latency remain unmeasured."
