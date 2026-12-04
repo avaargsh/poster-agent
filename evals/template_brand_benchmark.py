@@ -468,9 +468,7 @@ def run_benchmark(
             ),
         },
         "pipelines": {
-            "fixed_template_baseline": _pipeline_summary(
-                rows, "baseline", baseline_scope
-            ),
+            "fixed_template_baseline": _pipeline_summary(rows, "baseline", baseline_scope),
             "template_brand_candidate": _pipeline_summary(
                 rows, "candidate", "pillow_png_composition"
             ),
