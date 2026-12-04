@@ -104,21 +104,27 @@ export function VersionedCandidatePanel({ documentId }: { documentId: string }) 
             const result = await postCandidateCommand(
                 documentId, command, controller.signal
             );
-            const image = await readCandidatePreview(
-                documentId, result.document.revision, controller.signal
-            );
-            const page = await readCandidateRevisionPage(
-                documentId, null, controller.signal
-            );
+            const page = await readCandidateRevisionPage(documentId, null, controller.signal);
+            if (page.head_revision < result.document.revision)
+                throw new Error('暂时无法确认当前候选版本，请重试同一命令。');
+            // A receipt confirms an old command, not necessarily the current head.
+            const head = page.head_revision === result.document.revision
+                ? result.document
+                : await readCandidateRevision(documentId, page.head_revision, controller.signal);
+            const image = await readCandidatePreview(documentId, head.revision, controller.signal);
             if (controller.signal.aborted) return;
-            setDocument(result.document);
+            setDocument(head);
             setHistory(page);
             setPreview(image);
-            setPreviewRevision(result.document.revision);
+            setPreviewRevision(head.revision);
             if (command.operations[0]?.op === 'set_text') setTitleDraft(null);
             setPending(null);
             pendingRef.current = null;
-            setError(result.replayed ? '已确认上次提交的同一命令。' : '');
+            setError(result.replayed
+                ? head.revision > result.document.revision
+                    ? '已确认上次提交，当前显示更新的版本。'
+                    : '已确认上次提交的同一命令。'
+                : '');
         } catch (reason) {
             if (controller.signal.aborted) return;
             if (reason instanceof CanvasError && reason.code === 'REVISION_CONFLICT') {

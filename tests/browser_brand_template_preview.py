@@ -310,6 +310,55 @@ def run(directory: Path):
                     ]
                     expect(candidate_panel.get_by_text("当前候选版本 5 · 未审批")).to_be_visible()
                     print("PASS: stale browser draft preserved and only reapplied on explicit save")
+
+                    # Persist a command on the real backend, then drop its reply to this browser.
+                    accepted_command = {}
+
+                    def drop_saved_reply(route):
+                        accepted_command.update(route.request.post_data_json)
+                        assert accepted_command["expected_revision"] == 5
+                        written = client.post(candidate_url + "/commands", json=accepted_command)
+                        assert written.status_code == 200, written.text
+                        assert written.json()["document"]["revision"] == 6
+                        route.abort()
+
+                    page.route(candidate_url + "/commands", drop_saved_reply, times=1)
+                    edit_title.fill("回包丢失前保存的标题")
+                    save_edit.click()
+                    retry = candidate_panel.get_by_role("button", name="重试同一命令", exact=True)
+                    expect(retry).to_be_enabled()
+                    assert client.get(candidate_url).json()["document"]["revision"] == 6
+                    newer = client.post(
+                        candidate_url + "/commands",
+                        json={
+                            "command_id": "browser_other_after_drop",
+                            "expected_revision": 6,
+                            "actor": "user",
+                            "operations": [
+                                {
+                                    "op": "set_text",
+                                    "node_id": title_node_id,
+                                    "text": "其他编辑者的新标题",
+                                }
+                            ],
+                        },
+                    )
+                    assert newer.status_code == 200, newer.text
+                    with page.expect_response(candidate_url + "/commands") as retried:
+                        retry.click()
+                    assert retried.value.status == 200
+                    assert retried.value.request.post_data_json == accepted_command
+                    expect(candidate_panel.get_by_text("当前候选版本 7 · 未审批")).to_be_visible()
+                    expect(edit_title).to_have_value("其他编辑者的新标题")
+                    expect(candidate_panel.get_by_role("alert")).to_contain_text(
+                        "当前显示更新的版本"
+                    )
+                    assert client.get(candidate_url).json()["document"] == newer.json()["document"]
+                    history = client.get(candidate_url + "/revisions").json()
+                    assert [item["revision"] for item in history["revisions"]] == list(
+                        range(7, 0, -1)
+                    )
+                    print("PASS: lost reply reuses command ID and shows the newer candidate head")
                     assert client.get("/api/designs/" + candidate_id).status_code == 404
                 # A form change invalidates the old receipt and prevents saving it.
                 title.fill("合成商品升级款")
@@ -432,7 +481,7 @@ def run(directory: Path):
         with sqlite3.connect(db) as connection:
             assert (
                 connection.execute("SELECT count(*) FROM design_versioned_edits").fetchone()[0]
-                == 16
+                == 18
             )
             assert (
                 connection.execute("SELECT count(*) FROM design_versioned_edit_heads").fetchone()[0]
