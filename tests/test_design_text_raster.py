@@ -91,10 +91,11 @@ def test_unclipped_negative_position_rejected(profile, monkeypatch):
     geom = next(s for s in catalog.resolve(pin).slots if s.slot_id == slot.slot_id)
     line = replace(slot.layout.lines[0], x=geom.x - 5)
     damaged = replace(slot, layout=replace(slot.layout, lines=(line,)))
+    fonts = tuple(profile.font(item.layout.font_size) for item in plan.text)
     monkeypatch.setattr(
         text_raster,
-        "plan_template_layout",
-        lambda *args: replace(plan, text=(damaged, *plan.text[1:])),
+        "_plan_template_layout_with_fonts",
+        lambda *args: (replace(plan, text=(damaged, *plan.text[1:])), fonts),
     )
     with pytest.raises(TextRasterError, match="ink outside"):
         render_text_layers(catalog, pin, inputs, raw, profile)

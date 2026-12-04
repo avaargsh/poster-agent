@@ -105,6 +105,14 @@ def _wrap(
 
 def fit_text(profile: FontProfile, text: str, box: TextBox, policy: LayoutPolicy) -> MeasuredLayout:
     """Return measured baseline placement or reject; never clip or drop text."""
+    layout, _ = _fit_text_with_font(profile, text, box, policy)
+    return layout
+
+
+def _fit_text_with_font(
+    profile: FontProfile, text: str, box: TextBox, policy: LayoutPolicy
+) -> tuple[MeasuredLayout, ImageFont.FreeTypeFont]:
+    """Retain only the selected face for immediate internal rasterization."""
     if (
         type(profile) is not FontProfile
         or type(box) is not TextBox
@@ -145,9 +153,10 @@ def fit_text(profile: FontProfile, text: str, box: TextBox, policy: LayoutPolicy
                 "lines": [asdict(line) for line in placed],
             }
             raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-            return MeasuredLayout(
+            layout = MeasuredLayout(
                 profile.fingerprint, size, tuple(placed), hashlib.sha256(raw.encode()).hexdigest()
             )
+            return layout, font
     except FontProfileError as exc:
         raise LayoutError("unsupported measurement profile or text") from exc
     raise LayoutError("text cannot fit within policy")
