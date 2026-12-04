@@ -17,8 +17,10 @@ from .models import (
     FontRef,
     ImageNode,
     Page,
+    PinnedTemplateSource,
     TextLine,
     TextNode,
+    VersionedDesignDocument,
 )
 from .rendering import render_svg
 from .slot_binding import BoundInstance, BoundSlot, bind_slots
@@ -125,6 +127,20 @@ def _renderer_input(bound: BoundInstance) -> DesignDocument:
         facts=BusinessFacts(price=bound.price, currency=bound.currency),
         source=DocumentSource(template_id=bound.template.binding.template_id),
     )
+
+
+def versioned_document_from_bound(bound: BoundInstance) -> VersionedDesignDocument:
+    """Build a V3 revision-1 candidate from validated server-owned slot bindings."""
+    if type(bound) is not BoundInstance:
+        raise ValueError("validated template binding required")
+    payload = _renderer_input(bound).model_dump(mode="python")
+    payload["schema_version"] = 3
+    # The repository assigns the durable identity only after validating the candidate.
+    payload["document_id"] = "candidate_pending"
+    payload["source"] = PinnedTemplateSource.from_binding(bound.template.binding).model_dump(
+        mode="python"
+    )
+    return VersionedDesignDocument.model_validate(payload)
 
 
 def _clip_text_slots(svg: str, bound: BoundInstance) -> str:
