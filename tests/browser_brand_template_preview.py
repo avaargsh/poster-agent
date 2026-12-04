@@ -200,52 +200,48 @@ def run(directory: Path):
                 assert client.get("/api/designs/" + candidate_id).status_code == 404
                 browser_saved[pin["template_id"]] = candidate_id
                 if pin == pins[0]:
+                    candidate_url = origin + "/api/design-candidates/" + candidate_id
                     candidate_panel = panel.locator(".canvas-v3-candidate")
                     expect(candidate_panel).to_be_visible()
                     expect(candidate_panel.get_by_text("当前候选版本 1 · 未审批")).to_be_visible()
                     edit_title = candidate_panel.get_by_label("标题文案", exact=True)
                     edit_title.fill("V3 界面编辑标题")
                     with (
+                        page.expect_response(candidate_url + "/commands") as edited,
                         page.expect_response(
-                            origin + "/api/design-candidates/" + candidate_id + "/commands"
-                        ) as edited,
-                        page.expect_response(
-                            origin + "/api/design-candidates/" + candidate_id + "/revisions/2/preview.png"
+                            candidate_url + "/revisions/2/preview.png"
                         ) as edited_png,
                     ):
                         candidate_panel.get_by_role(
                             "button", name="保存为新版本", exact=True
                         ).click()
-                    assert edited.value.status_code == 200
+                    assert edited.value.status == 200, edited.value.text()
                     command_body = edited.value.request.post_data_json
                     assert command_body["expected_revision"] == 1
                     assert command_body["actor"] == "user"
-                    saved_document = client.get(
-                        "/api/design-candidates/" + candidate_id
-                    ).json()["document"]
+                    saved_document = client.get(candidate_url).json()["document"]
                     title_node_id = next(
-                        node["node_id"] for node in saved_document["nodes"]
+                        node["node_id"]
+                        for node in saved_document["nodes"]
                         if node["role"] == "title"
                     )
-                    assert command_body["operations"] == [{
-                        "op": "set_text",
-                        "node_id": title_node_id,
-                        "text": "V3 界面编辑标题",
-                    }]
+                    assert command_body["operations"] == [
+                        {
+                            "op": "set_text",
+                            "node_id": title_node_id,
+                            "text": "V3 界面编辑标题",
+                        }
+                    ]
                     assert edited_png.value.status == 200
                     assert edited_png.value.headers["x-design-revision"] == "2"
                     expect(candidate_panel.get_by_text("当前候选版本 2 · 未审批")).to_be_visible()
-                    with page.expect_response(
-                        origin + "/api/design-candidates/" + candidate_id + "/revisions/1/preview.png"
-                    ) as old_png:
+                    with page.expect_response(candidate_url + "/revisions/1/preview.png") as old_png:
                         candidate_panel.get_by_role("button", name=re.compile("版本 1")).click()
                     assert old_png.value.status == 200 and old_png.value.body() == raw
                     with (
+                        page.expect_response(candidate_url + "/commands") as restored,
                         page.expect_response(
-                            origin + "/api/design-candidates/" + candidate_id + "/commands"
-                        ) as restored,
-                        page.expect_response(
-                            origin + "/api/design-candidates/" + candidate_id + "/revisions/3/preview.png"
+                            candidate_url + "/revisions/3/preview.png"
                         ) as restored_png,
                     ):
                         candidate_panel.get_by_role(
@@ -259,9 +255,7 @@ def run(directory: Path):
                     assert restored_png.value.status == 200
                     assert restored_png.value.body() == raw
                     expect(candidate_panel.get_by_text("当前候选版本 3 · 未审批")).to_be_visible()
-                    assert client.get(
-                        "/api/designs/" + candidate_id
-                    ).status_code == 404
+                    assert client.get("/api/designs/" + candidate_id).status_code == 404
                 # A form change invalidates the old receipt and prevents saving it.
                 title.fill("合成商品升级款")
                 expect(save).to_have_count(0)
@@ -400,7 +394,10 @@ def run(directory: Path):
         for item in stored:
             assert repository.get_versioned_candidate(item.document_id) == item
             edited, restored = histories[item.document_id]
-            assert repository.get_versioned_revision(item.document_id, edited.document.revision) == edited
+            assert (
+                repository.get_versioned_revision(item.document_id, edited.document.revision)
+                == edited
+            )
             assert repository.get_versioned_revision(item.document_id) == restored
             assert (
                 repository.read_versioned_candidate_preview(item.document_id)
