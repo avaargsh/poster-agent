@@ -87,15 +87,15 @@ def main() -> None:
             lambda: run_benchmark(profile, policy, rasterizer=rasterize_svg, dataset=args.dataset)
         )
         diagnostics["dataset_sha256"] = report["dataset_sha256"]
-        diagnostics["repeat_matches"] = (
-            repeated["dataset_sha256"] == report["dataset_sha256"]
-            and deterministic_rows(repeated) == deterministic_rows(report)
-        )
+        same_dataset = repeated["dataset_sha256"] == report["dataset_sha256"]
+        same_rows = deterministic_rows(repeated) == deterministic_rows(report)
+        diagnostics["repeat_matches"] = same_dataset and same_rows
         profile_path = output_dir / "template_brand_profile.json"
         profile_path.write_text(
             json.dumps(diagnostics, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
         print(f"Separate profile: {profile_path}")
+        print(json.dumps(diagnostics, ensure_ascii=False, indent=2))
         if not diagnostics["repeat_matches"]:
             parser.exit(1, "profile repeat diverged from ordinary benchmark; reports retained\n")
     if args.dataset == "challenge":

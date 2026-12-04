@@ -100,3 +100,13 @@ python -m scripts.summarize_template_blind_review --key private-key.json \
 ```
 
 The tool strictly verifies case IDs, score ranges and A/B assignments. Leave the entire scoring section blank and choose `SKIP` for unreviewable cases; `TIE` is a preference, not a skip. Estimated edits may be blank; they are compared only when both sides have an estimate. Results show preference counts and paired differences, with aggregate deltas weighting eligible cases equally rather than pooling all ballots as independent samples. Scores are descriptive only. Free-text notes are not exported. Output is local and will not overwrite an existing report. Never commit completed rating sheets or reveal keys.
+
+## Cross-version output equivalence
+
+Extract the before and after benchmark artifacts and run:
+
+```bash
+uv run --no-sync python -m evals.template_brand_compare before/challenge after/challenge
+```
+
+The comparator checks reported dataset and brand/font identities, timing scopes, unique case coverage and all recorded non-latency case fields (including PNG hashes). It ignores only the two latency columns and rejects missing, duplicate or changed case records. A pass establishes equivalence of the recorded outputs, not comparable timing conditions, artifact authenticity, or general production correctness. Verify the artifact digests, environment and repeated timing protocol independently before claiming a speedup. Full profiling also prints the bounded function summary to its log for diagnosis.
