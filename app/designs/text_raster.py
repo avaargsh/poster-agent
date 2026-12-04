@@ -7,12 +7,17 @@ import json
 from dataclasses import dataclass
 from io import BytesIO
 
-from PIL import Image, ImageChops, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 from .font_profile import FontProfile, FontProfileError
 from .template_catalog import Catalog, GeometrySlot
 from .template_identity import TemplateBinding, TemplateInputs
-from .template_layout_plan import PlanError, SlotLayout, TemplateLayoutPlan, plan_template_layout
+from .template_layout_plan import (
+    PlanError,
+    SlotLayout,
+    TemplateLayoutPlan,
+    _plan_template_layout_with_fonts,
+)
 
 _GUARD = 256
 _MAX_WORK_PIXELS = 8_000_000
@@ -45,7 +50,9 @@ class TextRasterPlan:
     raster_sha256: str
 
 
-def _layer(profile: FontProfile, item: SlotLayout, geom: GeometrySlot, color: str) -> TextLayer:
+def _layer(
+    font: ImageFont.FreeTypeFont, item: SlotLayout, geom: GeometrySlot, color: str
+) -> TextLayer:
     # Validate each line on an expanded canvas, before cropping to the slot.
     # Reject bounds outside the guard as well as actual ink outside the slot.
     w, h = geom.width, geom.height
@@ -54,7 +61,8 @@ def _layer(profile: FontProfile, item: SlotLayout, geom: GeometrySlot, color: st
     if work_size[0] * work_size[1] > _MAX_WORK_PIXELS:
         raise TextRasterError("text raster work area exceeds limit")
     combined = Image.new("L", work_size)
-    font = profile.font(item.layout.font_size)
+    if font.size != item.layout.font_size:
+        raise TextRasterError("selected font size does not match layout")
     padding = min(12, w // 12, h // 12)
     previous_bottom = None
     for line in item.layout.lines:
@@ -120,11 +128,12 @@ def _render_text_layers(
     colors: dict[str, str],
 ) -> TextRasterPlan:
     try:
-        plan = plan_template_layout(catalog, pin, inputs, product, profile)
+        plan, fonts = _plan_template_layout_with_fonts(catalog, pin, inputs, product, profile)
         record = catalog.resolve(pin)
         slots = {slot.slot_id: slot for slot in record.slots}
         layers = tuple(
-            _layer(profile, item, slots[item.slot_id], colors[item.role]) for item in plan.text
+            _layer(font, item, slots[item.slot_id], colors[item.role])
+            for item, font in zip(plan.text, fonts, strict=True)
         )
     except (PlanError, FontProfileError, OSError) as exc:
         raise TextRasterError("text raster cannot be produced") from exc

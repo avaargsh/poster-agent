@@ -9,7 +9,9 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
+from functools import cache, partial
 
 from PIL import ImageFont
 
@@ -76,7 +78,9 @@ def _bounds(font: ImageFont.FreeTypeFont, value: str) -> tuple[int, int, int, in
     return min(0, left), top, max(right, math.ceil(font.getlength(value))), bottom
 
 
-def _wrap(font: ImageFont.FreeTypeFont, text: str, width: int, limit: int) -> list[str] | None:
+def _wrap(
+    bounds_for: Callable[[str], tuple[int, int, int, int]], text: str, width: int, limit: int
+) -> list[str] | None:
     lines = []
     while text:
         if len(lines) >= limit:
@@ -84,7 +88,7 @@ def _wrap(font: ImageFont.FreeTypeFont, text: str, width: int, limit: int) -> li
         best = boundary = 0
         for end in range(1, len(text) + 1):
             prefix = text[:end]
-            left, _, right, _ = _bounds(font, prefix)
+            left, _, right, _ = bounds_for(prefix)
             if right - left > width:
                 break
             if prefix.strip() and (end == len(text) or text[end:].strip()):
@@ -101,6 +105,14 @@ def _wrap(font: ImageFont.FreeTypeFont, text: str, width: int, limit: int) -> li
 
 def fit_text(profile: FontProfile, text: str, box: TextBox, policy: LayoutPolicy) -> MeasuredLayout:
     """Return measured baseline placement or reject; never clip or drop text."""
+    layout, _ = _fit_text_with_font(profile, text, box, policy)
+    return layout
+
+
+def _fit_text_with_font(
+    profile: FontProfile, text: str, box: TextBox, policy: LayoutPolicy
+) -> tuple[MeasuredLayout, ImageFont.FreeTypeFont]:
+    """Retain only the selected face for immediate internal rasterization."""
     if (
         type(profile) is not FontProfile
         or type(box) is not TextBox
@@ -117,10 +129,12 @@ def fit_text(profile: FontProfile, text: str, box: TextBox, policy: LayoutPolicy
             raise LayoutError("no usable text area")
         for size in range(policy.max_size, policy.min_size - 1, -1):
             font = profile.font(size)
-            lines = _wrap(font, text, width, policy.max_lines)
+            # Cache only within this font size and layout attempt; no shared font state.
+            bounds_for = cache(partial(_bounds, font))
+            lines = _wrap(bounds_for, text, width, policy.max_lines)
             if not lines:
                 continue
-            bounds = [_bounds(font, line) for line in lines]
+            bounds = [bounds_for(line) for line in lines]
             total = sum(b - t for _, t, _, b in bounds) + policy.line_gap * (len(lines) - 1)
             if total > height:
                 continue
@@ -139,9 +153,10 @@ def fit_text(profile: FontProfile, text: str, box: TextBox, policy: LayoutPolicy
                 "lines": [asdict(line) for line in placed],
             }
             raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-            return MeasuredLayout(
+            layout = MeasuredLayout(
                 profile.fingerprint, size, tuple(placed), hashlib.sha256(raw.encode()).hexdigest()
             )
+            return layout, font
     except FontProfileError as exc:
         raise LayoutError("unsupported measurement profile or text") from exc
     raise LayoutError("text cannot fit within policy")
