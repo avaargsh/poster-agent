@@ -47,6 +47,7 @@ from .designs.preview_font import configured_preview_font
 from .designs.routes import router as design_router
 from .designs.service import create_design_manager
 from .designs.template_preview_routes import router as design_template_preview_router
+from .designs.versioned_candidate_routes import router as versioned_candidate_router
 from .generation_metrics import GenerationMetrics
 from .human_review_routes import router as human_review_router
 from .image_provider import ImageProviderError, generate_ai_background
@@ -268,6 +269,7 @@ app.include_router(review_draft_router)
 app.include_router(m6_ocr_capture_router)
 app.include_router(design_router)
 app.include_router(design_template_preview_router)
+app.include_router(versioned_candidate_router)
 app.include_router(design_agent_router)
 MAX_UPLOAD = 10 * 1024 * 1024
 # These limits apply to the *decoded* image, not the compressed upload size.
