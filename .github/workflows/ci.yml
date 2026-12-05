@@ -46,6 +46,9 @@ jobs:
            github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    concurrency:
+      group: template-brand-benchmark-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
     steps:
       - name: Checkout exact merge ref or dispatch revision
         uses: actions/checkout@v4
