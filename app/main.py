@@ -43,9 +43,11 @@ from .cutout_service import (
 )
 from .designs.agent_routes import router as design_agent_router
 from .designs.agent_runs import DesignAgentManager
+from .designs.preview_font import configured_preview_font
 from .designs.routes import router as design_router
 from .designs.service import create_design_manager
 from .designs.template_preview_routes import router as design_template_preview_router
+from .designs.versioned_candidate_routes import router as versioned_candidate_router
 from .generation_metrics import GenerationMetrics
 from .human_review_routes import router as human_review_router
 from .image_provider import ImageProviderError, generate_ai_background
@@ -93,6 +95,7 @@ async def lifespan(app: FastAPI):
             "POSTER_DESIGN_VLM_MODEL_CONFIG_JSON"
         )
         app.state.design_manager = design_manager
+        app.state.template_preview_font = configured_preview_font()
         app.state.design_agent = DesignAgentManager(
             design_manager,
             enabled=os.environ.get("POSTER_DESIGN_AGENT_ENABLED") == "1",
@@ -106,6 +109,7 @@ async def lifespan(app: FastAPI):
             finally:
                 design_manager.close()
             app.state.design_manager = None
+            app.state.template_preview_font = None
             app.state.design_reviewer_policy_raw = None
             app.state.design_ocr_runs_enabled = False
             app.state.design_ocr_model_profile_raw = None
@@ -265,6 +269,7 @@ app.include_router(review_draft_router)
 app.include_router(m6_ocr_capture_router)
 app.include_router(design_router)
 app.include_router(design_template_preview_router)
+app.include_router(versioned_candidate_router)
 app.include_router(design_agent_router)
 MAX_UPLOAD = 10 * 1024 * 1024
 # These limits apply to the *decoded* image, not the compressed upload size.

@@ -28,9 +28,16 @@ from .brand_registry import (
     BrandRegistryUnavailable,
     load_brand_registry,
 )
+from .commands import CommandBatch
 from .errors import DesignError
-from .models import BrandKitBinding, DesignDocument
+from .font_profile import FontProfile
+from .models import BrandKitBinding, DesignDocument, VersionedDesignDocument
+from .native_preview_receipt import NativePreviewArtifact
+from .native_template_candidate import build_native_template_candidate
 from .repository import DesignRepository
+from .template_catalog import builtin_catalog
+from .template_identity import TemplateBinding
+from .versioned_edits import VersionedEditResult
 
 DEFAULT_DESIGN_DB = "data/designs.sqlite3"
 DEFAULT_DESIGN_ASSET_DIR = "data/design-assets"
@@ -136,6 +143,64 @@ class DesignManager:
         policy = self.brand_registry().resolve(brand_pin)
         return self.repository().create(
             title=title, price=price, product_bytes=product_bytes, cta=cta, brand_policy=policy
+        )
+
+    def create_confirmed_template_candidate(
+        self,
+        *,
+        template_pin: TemplateBinding,
+        brand_pin: BrandKitBinding,
+        title: str,
+        price: Decimal,
+        product_bytes: bytes,
+        profile: FontProfile,
+        expected_preview_sha256: str,
+        cta: str | None = None,
+    ) -> VersionedDesignDocument:
+        """Trusted local V3 storage seam, deliberately distinct from legacy create.
+
+        The caller provides the lifespan's trusted physical font profile, not
+        uploaded fonts. Recompute/compare before taking storage ownership.
+        The result is an isolated immutable candidate with an exact durable
+        preview receipt. An identical confirmation reuses its durable ID;
+        neither the receipt nor the candidate is approval or authorization.
+        """
+
+        registry = self.brand_registry()
+        catalog = builtin_catalog()
+        candidate = build_native_template_candidate(
+            catalog,
+            template_pin,
+            title=title,
+            price=price,
+            product=product_bytes,
+            cta=cta,
+            profile=profile,
+            registry=registry,
+            brand_pin=brand_pin,
+            expected_preview_sha256=expected_preview_sha256,
+        )
+        return self.repository().create_versioned_candidate(
+            candidate.document,
+            catalog=catalog,
+            assets={candidate.document.asset_refs[0].asset_id: product_bytes},
+            brand_registry=registry,
+            preview=NativePreviewArtifact.from_candidate(candidate, profile),
+        )
+
+    def apply_versioned_commands(
+        self, document_id: str, batch: CommandBatch, *, profile: FontProfile | None
+    ) -> VersionedEditResult:
+        """Apply a local V3 copy or restore command; replay does not require the font."""
+        # Durable replay validates the committed snapshot independently of the
+        # startup registry. An unavailable registry must still reject new writes.
+        registry: BrandRegistry | None
+        try:
+            registry = self.brand_registry()
+        except BrandRegistryUnavailable:
+            registry = None
+        return self.repository().apply_versioned_commands(
+            document_id, batch, profile=profile, brand_registry=registry
         )
 
     def repository(self) -> DesignRepository:

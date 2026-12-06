@@ -3,8 +3,9 @@ import type { FormEvent } from 'react';
 import { LayoutTemplate } from 'lucide-react';
 
 import { CanvasError } from './api';
-import { loadTemplateCatalog, requestTemplatePreview } from './templatePreview';
-import type { TemplatePin } from './templatePreview';
+import { brandOptionKey, confirmTemplatePreview, loadBrandPreviewCatalog, loadTemplateCatalog, requestConfirmablePreview } from './templatePreview';
+import type { BrandPreviewCatalog, ConfirmablePreview, TemplatePin } from './templatePreview';
+import { VersionedCandidatePanel } from './VersionedCandidatePanel';
 
 const familyNames: Record<string, string> = {
     hero: '商品主体优先',
@@ -23,11 +24,17 @@ export function TemplatePreviewPanel() {
     const [catalog, setCatalog] = useState<TemplatePin[] | null>(null);
     const [loading, setLoading] = useState(false);
     const [selected, setSelected] = useState('');
+    const [brands, setBrands] = useState<BrandPreviewCatalog | null>(null);
+    const [brandLoading, setBrandLoading] = useState(false);
+    const [brandFailed, setBrandFailed] = useState(false);
+    const [selectedBrand, setSelectedBrand] = useState('');
     const [failure, setFailure] = useState('');
     const [busy, setBusy] = useState(false);
     const [stale, setStale] = useState(false);
-    const [preview, setPreview] = useState<Blob | null>(null);
+    const [preview, setPreview] = useState<ConfirmablePreview | null>(null);
     const [url, setUrl] = useState('');
+    const [savedId, setSavedId] = useState('');
+    const [saving, setSaving] = useState(false);
     const [controller, setController] = useState<AbortController | null>(null);
 
     useEffect(() => {
@@ -35,8 +42,25 @@ export function TemplatePreviewPanel() {
         const read = new AbortController();
         setLoading(true);
         setSelected('');
+        setSelectedBrand('');
+        setBrands(null);
+        setBrandLoading(true);
+        setBrandFailed(false);
+        void loadBrandPreviewCatalog(read.signal).then(
+            (result) => {
+                if (read.signal.aborted) return;
+                setBrands(result);
+                setBrandLoading(false);
+            },
+            () => {
+                if (read.signal.aborted) return;
+                setBrandFailed(true);
+                setBrandLoading(false);
+            },
+        );
         setFailure('');
         setPreview(null);
+        setSavedId('');
         void loadTemplateCatalog(read.signal).then(
             (templates) => {
                 if (read.signal.aborted) return;
@@ -64,16 +88,18 @@ export function TemplatePreviewPanel() {
             setUrl('');
             return;
         }
-        const next = URL.createObjectURL(preview);
+        const next = URL.createObjectURL(preview.blob);
         setUrl(next);
         return () => URL.revokeObjectURL(next);
     }, [preview]);
 
     async function submit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
-        if (busy || stale || loading) return;
+        if (busy || saving || stale || loading) return;
         const pin = catalog?.find((row) => row.template_id === selected);
         if (!pin) return;
+        const brand = brands?.entries.find(row => brandOptionKey(row) === selectedBrand);
+        if (selectedBrand && (!brand || !brands?.fontFingerprint)) return;
         const data = new FormData(event.currentTarget);
         const product = data.get('product');
         if (!(product instanceof File) || !product.size) return;
@@ -82,24 +108,44 @@ export function TemplatePreviewPanel() {
         setBusy(true);
         setFailure('');
         setPreview(null);
+        setSavedId('');
         try {
-            const svg = await requestTemplatePreview(
+            const rendered = await requestConfirmablePreview(
                 pin,
                 {
                     product,
                     title: String(data.get('title')).trim(),
                     price: String(data.get('price')).trim(),
                     cta: String(data.get('cta') ?? '').trim() || undefined,
+                    ...(brand && brands?.fontFingerprint ?
+                        { brand: { policy: brand, fontFingerprint: brands.fontFingerprint } } : {}),
                 },
                 read.signal,
             );
-            if (!read.signal.aborted) setPreview(svg);
+            if (!read.signal.aborted) setPreview(rendered);
         } catch (error) {
             if (read.signal.aborted) return;
             setStale(error instanceof CanvasError && error.code === 'TEMPLATE_PIN_MISMATCH');
             setFailure(error instanceof CanvasError ? error.message : '预览失败，请重试。');
         } finally {
             if (!read.signal.aborted) setBusy(false);
+        }
+    }
+
+    async function confirm() {
+        if (!preview?.confirmation || saving || busy || savedId || stale) return;
+        const read = new AbortController();
+        setController(read);
+        setSaving(true);
+        setFailure('');
+        try {
+            const id = await confirmTemplatePreview(preview, read.signal);
+            if (!read.signal.aborted) setSavedId(id);
+        } catch (error) {
+            if (!read.signal.aborted)
+                setFailure(error instanceof CanvasError ? error.message : '保存结果未知，可使用同一预览重试。');
+        } finally {
+            if (!read.signal.aborted) setSaving(false);
         }
     }
 
@@ -112,6 +158,8 @@ export function TemplatePreviewPanel() {
                     controller?.abort();
                     setBusy(false);
                     setPreview(null);
+                    setSavedId('');
+                    setSaving(false);
                 }
                 setOpen(next);
             }}
@@ -120,10 +168,10 @@ export function TemplatePreviewPanel() {
                 <LayoutTemplate size={18} aria-hidden="true" />
                 模板预览
             </summary>
-            <p>先试布局，不会保存商品图，也不会修改当前画布。</p>
+            <p>先试布局；生成预览不会保存商品图。品牌候选可单独确认保存，不修改当前画布。</p>
             {open && loading && <p role="status">正在加载模板…</p>}
             {failure && <p role="alert">{failure}</p>}
-            {!loading && (stale || catalog?.length === 0) && (
+            {!loading && !busy && !saving && (stale || catalog?.length === 0 || brandFailed) && (
                 <button type="button" onClick={() => setReload((value) => value + 1)}>
                     刷新模板目录
                 </button>
@@ -136,7 +184,7 @@ export function TemplatePreviewPanel() {
                         if (!stale) setFailure('');
                     }}
                 >
-                    <fieldset disabled={busy || stale || loading}>
+                    <fieldset disabled={busy || saving || stale || loading}>
                         <label className="canvas-field">
                             选择模板
                             <select
@@ -152,6 +200,25 @@ export function TemplatePreviewPanel() {
                                 ))}
                             </select>
                         </label>
+                        {brandLoading && <p role="status">正在加载可用品牌…</p>}
+                        {brandFailed && <p>品牌预览目录暂不可用，仍可试用默认样式。</p>}
+                        {!brandLoading && !brandFailed && brands?.entries.length === 0 && (
+                            <p>尚无兼容的注册品牌与固定字体，可使用默认模板预览。</p>
+                        )}
+                        {!!brands?.entries.length && (
+                            <label className="canvas-field">
+                                选择品牌（可选）
+                                <select value={selectedBrand} onChange={event => setSelectedBrand(event.target.value)}>
+                                    <option value="">默认样式（SVG）</option>
+                                    {brands.entries.map(brand => (
+                                        <option key={brandOptionKey(brand)} value={brandOptionKey(brand)}>
+                                            {brand.brand_id} v{brand.version}
+                                        </option>
+                                    ))}
+                                </select>
+                            </label>
+                        )}
+                        {selectedBrand && <small>使用固定字体 {brands?.fontWeight} 的测量 PNG 候选；确认前不保存，保存后仍未审批。</small>}
                         <label className="canvas-upload">
                             预览商品图片
                             <input
@@ -189,9 +256,17 @@ export function TemplatePreviewPanel() {
             {preview && url && (
                 <figure className="canvas-template-image">
                     <img src={url} alt="模板海报预览" />
-                    <figcaption>仅预览，未保存到设计库</figcaption>
+                    <figcaption>{preview.confirmation ? (savedId ? "品牌 PNG 候选 · 已保存、未审批" : "品牌 PNG 候选 · 未保存、未审批") : "仅预览，未保存到设计库"}</figcaption>
+                    {preview.confirmation && !savedId && (
+                        <button type="button" disabled={saving || busy || stale} onClick={() => void confirm()}>
+                            确认保存此品牌候选
+                        </button>
+                    )}
+                    {saving && <p role="status">正在确认保存并核对原始图片…</p>}
+                    {savedId && <p role="status">候选已保存（未审批）：<code>{savedId}</code></p>}
                 </figure>
             )}
+            {savedId && <VersionedCandidatePanel documentId={savedId} />}
         </details>
     );
 }
