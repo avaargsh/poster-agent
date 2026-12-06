@@ -91,10 +91,37 @@ def test_unclipped_negative_position_rejected(profile, monkeypatch):
     geom = next(s for s in catalog.resolve(pin).slots if s.slot_id == slot.slot_id)
     line = replace(slot.layout.lines[0], x=geom.x - 5)
     damaged = replace(slot, layout=replace(slot.layout, lines=(line,)))
+    fonts = tuple(profile.font(item.layout.font_size) for item in plan.text)
     monkeypatch.setattr(
         text_raster,
-        "plan_template_layout",
-        lambda *args: replace(plan, text=(damaged, *plan.text[1:])),
+        "_plan_template_layout_with_fonts",
+        lambda *args: (replace(plan, text=(damaged, *plan.text[1:])), fonts),
     )
     with pytest.raises(TextRasterError, match="ink outside"):
         render_text_layers(catalog, pin, inputs, raw, profile)
+
+
+def test_raster_reuses_selected_layout_fonts(profile, monkeypatch):
+    catalog = builtin_catalog()
+    pin = catalog.bindings()[0]
+    raw, inputs = product()
+    expected = render_text_layers(catalog, pin, inputs, raw, profile)
+    original = type(profile).font
+    loads = []
+
+    def counted(self, size):
+        loads.append(size)
+        return original(self, size)
+
+    monkeypatch.setattr(type(profile), "font", counted)
+    plan = plan_template_layout(catalog, pin, inputs, raw, profile)
+    plan_loads = loads.copy()
+    loads.clear()
+    result = render_text_layers(catalog, pin, inputs, raw, profile)
+    assert result == expected
+    assert result.plan == plan
+    assert plan_loads
+    assert loads == plan_loads
+    loads.clear()
+    assert render_text_layers(catalog, pin, inputs, raw, profile) == expected
+    assert loads == plan_loads

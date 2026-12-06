@@ -1,0 +1,125 @@
+# Template + Brand Kit benchmark v1
+
+## Purpose
+
+This is the P0 synthetic benchmark from issue #238. It compares:
+
+- **Fixed-template baseline:** the existing `create_template` → Brand Kit application and validation → constrained SVG rendering → CairoSVG PNG rasterization path.
+- **Template + Brand candidate:** trusted six-template slot binding → pinned-font text measurement/rasterization → brand-bound Pillow PNG composition.
+
+The candidate cases are evenly distributed over three original layout families and two native sizes:
+
+- Hero: square and portrait
+- Split: square and portrait
+- Offer: square and portrait
+
+The fixed-template baseline remains the existing `square-promo-v1`. The candidate receives the selected version-pinned template for each variant.
+
+## Dataset
+
+- 30 deterministic synthetic briefs.
+- Two copy variants per brief (A/B), 60 paired cases total.
+- 10 candidate cases per built-in template.
+- Generated flat-color product PNGs; no customer assets or external media.
+- The dataset SHA-256 is included in the JSON report.
+
+## Metrics
+
+| Metric | Definition |
+|---|---|
+| Slot validity | Required title, product, price and CTA fields bind to the template/document |
+| Text overflow | Legacy text metrics checked against node bounds; candidate composition must pass its measured ink-bound guard |
+| Brand compliance | Exact selected Brand Kit pin and structural policy validation |
+| Protected invariants | Price remains bound to the brief and the exact synthetic product pixels/digest remain bound |
+| Render success | Output validates and, in the full CLI, a PNG is produced |
+| P50/P95 | Local CPU wall-clock time for the measured pipeline scope |
+| Model calls | Explicitly zero |
+
+The unit-test path does not install the optional CairoSVG extra, so it measures the baseline SVG path and the candidate PNG path. The full CLI requires the raster extra and produces PNGs for both paths.
+
+## Reproduction
+
+Use the same pinned Noto face and synthetic Brand Kit used by the real-browser acceptance:
+
+```bash
+export POSTER_DESIGN_BRAND_REGISTRY_FILE=docs/examples/brand-registry.synthetic.json
+export POSTER_TEMPLATE_PREVIEW_FONT_FILE=/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc
+export POSTER_TEMPLATE_PREVIEW_FONT_SHA256="$(sha256sum "$POSTER_TEMPLATE_PREVIEW_FONT_FILE" | cut -d ' ' -f1)"
+export POSTER_TEMPLATE_PREVIEW_FONT_INDEX=2
+export POSTER_TEMPLATE_PREVIEW_FONT_WEIGHT=700
+
+uv sync --locked --extra mcp --extra raster
+uv run --no-sync python -m scripts.run_template_brand_benchmark \
+  --output-dir data/eval_runs/template_brand_benchmark
+```
+
+The command writes:
+
+- `template_brand_benchmark_summary.json`
+- `template_brand_benchmark_cases.csv`
+
+Run the dedicated CPU job by applying `ci:benchmark` to a pull request from a branch in this repository, or by dispatching `CI` with `level=full` on the selected branch. Reapply the label explicitly after changes. The label does not run on a push or on pull-request synchronization and does not start the ordinary Quick jobs. The job uploads JSON, CSV and `run_identity.txt` as the `template-brand-benchmark` artifact (3-day retention). The identity record includes the exact checkout and source commits, lockfile, font and registry SHA-256 values, Python version and raster library versions. The runner records the installed font hash; it does not pin the Ubuntu package version across runs. Quick CI does not execute this full raster job. The CLI exits nonzero if either pipeline does not produce a valid PNG for every case, retaining both reports for diagnosis. Passing this render gate does not establish product quality or authorize release.
+
+Before rendering, the benchmark rejects explicitly empty datasets, duplicate case IDs, briefs without exactly one A and one B variant, unbalanced template counts and unresolved template pins.
+
+## Interpretation limits
+
+This benchmark is an engineering contract and deterministic rendering comparison, not a marketing-quality study.
+
+- It uses synthetic briefs and generated product images only.
+- It performs no OCR/VLM inference and makes no external model calls.
+- The legacy SVG/CairoSVG and candidate Pillow renderers are different implementations. Latency is therefore end-to-end pipeline timing, not a controlled renderer-only speed comparison.
+- The local font fingerprint binds the measurement face; it does not establish universal browser/Cairo/Pillow pixel parity.
+- Manual correction steps are **not measured** and remain null. They require a human task study with recorded operator actions.
+- Real OCR/VLM accuracy, customer acceptance, conversion lift, production P50/P95 and deployment readiness remain unknown.
+- Passing this benchmark does not create an approval, release authorization or production-quality claim.
+
+Do not report synthetic benchmark rates as customer accuracy or commercial performance.
+
+## Paired analysis
+
+The summary includes overall and candidate-template cohort transitions for each engineering check. Both-pass, both-fail, improved, regressed and unknown counts partition each cohort. Delta in percentage points is (improved minus regressed) divided by comparable cases, multiplied by 100; it is null when no pairs are comparable. Unknown text measurement is not treated as a pass. SVG-only baseline runs exclude render-success comparisons. The case CSV lists failed and unverified checks for each pipeline; these are diagnostic contract outcomes, not inferred root causes. Template cohorts describe the cases assigned to each candidate layout, not controlled layout-only experiments.
+
+## Independent challenge dataset (v1)
+
+Run the same command with `--dataset challenge` to collect a separate diagnostic report under the output directory's `challenge/` child. The existing regression dataset and strict render-success gate are unchanged. Challenge inputs consist of 30 briefs / 60 cases, with five cohorts (long CJK, wide Latin, mixed copy, price/CTA bounds, and extreme flat-color product aspect ratios), each crossed with six templates and two variants. There are 12 cases per cohort and 10 per template; both variants of each challenge brief use the same candidate template. These are valid-boundary inputs, not customer images. The challenge mode records failures as outcomes rather than asserting all cases render successfully; a successful diagnostic collection does not certify quality. Product-center and source digest checks do not establish complete product visibility or pixel fidelity. The challenge has its own dataset ID and digest; do not pool its rates with the regression suite.
+
+## CPU profiling
+
+Use `--profile` to perform a separate instrumented repeat after the ordinary benchmark. The optional JSON records the 30 highest self-time and cumulative-time functions, call counts and repeatability against non-latency case results. It is not a stage-exclusive time breakdown: cumulative times overlap, and instrumentation and warmed caches affect the repeat. Ordinary P50/P95 do not include this repeat. Explicit Full CI collects the profile for the challenge only and fails if non-latency case results diverge. No model calls or production rendering changes.
+
+## Optional human visual comparison
+
+The technical benchmark is not a human quality score. Use the separate visual review pack (same input per pair, standardized display size, shuffled A/B) and collect sheets independently before revealing the method. Keep the private reveal key separate from the images and do not reuse one pack's key for another pack.
+
+After collecting one UTF-8 CSV per reviewer, privately run:
+
+```bash
+python -m scripts.summarize_template_blind_review --key private-key.json \
+  --review reviewer-1.csv --review reviewer-2.csv --output private-summary.json
+```
+
+The tool strictly verifies case IDs, score ranges and A/B assignments. Leave the entire scoring section blank and choose `SKIP` for unreviewable cases; `TIE` is a preference, not a skip. Estimated edits may be blank; they are compared only when both sides have an estimate. Results show preference counts and paired differences, with aggregate deltas weighting eligible cases equally rather than pooling all ballots as independent samples. Scores are descriptive only. Free-text notes are not exported. Output is local and will not overwrite an existing report. Never commit completed rating sheets or reveal keys.
+
+## Cross-version output equivalence
+
+Extract the before and after benchmark artifacts and run:
+
+```bash
+uv run --no-sync python -m evals.template_brand_compare before/challenge after/challenge
+```
+
+The comparator checks reported dataset and brand/font identities, timing scopes, unique case coverage and all recorded non-latency case fields (including PNG hashes). It ignores only the two latency columns and rejects missing, duplicate or changed case records. A pass establishes equivalence of the recorded outputs, not comparable timing conditions, artifact authenticity, or general production correctness. Verify the artifact digests, environment and repeated timing protocol independently before claiming a speedup. Full profiling also prints the bounded function summary to its log for diagnosis.
+
+### Review-pack binding
+
+New score sheets carry a `pack_id` on every row. It commits to the case IDs,
+displayed PNG hashes, hidden A/B method mapping and source tree using a nonce
+held only in the private reveal key. A missing or mismatched pack ID is not
+silently accepted. This prevents accidentally applying a different pack's key;
+it does not prove which images a reviewer opened. Keep the original pack and
+key together for version tracking.
+
+For a previously issued, unnumbered CSV, manually verify its pack first and
+then add `--allow-legacy-unbound`. Do not paste unverified old scores into a
+new numbered sheet. A bound sheet always requires its matching key.
