@@ -21,12 +21,22 @@ export type DesignNode =
     | (NodeBase & { node_type: 'image' })
     | (NodeBase & { node_type: 'rect'; fill: string });
 
+export interface BrandBindingView {
+    brand_id: string;
+    version: number;
+    digest: string;
+    palette: { background: string; foreground: string; accent: string };
+    font_weights: number[];
+    has_logo: boolean;
+}
+
 export interface Design {
     document_id: string;
     revision: number;
     page: { width: number; height: number };
     nodes: DesignNode[];
     facts: { price: string };
+    brand?: BrandBindingView;
 }
 
 export type Operation =
@@ -97,6 +107,84 @@ function color(value: unknown): string {
     return result;
 }
 
+function exactKeys(row: Record<string, unknown>, keys: string[]) {
+    if (Object.keys(row).length !== keys.length || keys.some(key => !Object.hasOwn(row, key)))
+        throw new CanvasError('INVALID_RESPONSE', '品牌配置版本不受支持。');
+}
+
+export function parseBrandPolicy(value: unknown): BrandBindingView {
+    const policy = object(value);
+    exactKeys(policy, ['kit', 'pin']);
+    const kit = object(policy.kit);
+    exactKeys(kit, ['brand_id', 'version', 'palette', 'font_family', 'font_weights', 'logo']);
+    const pin = object(policy.pin);
+    exactKeys(pin, ['brand_id', 'version', 'digest']);
+    const brandId = text(kit.brand_id);
+    const version = number(kit.version, 1, 2 ** 31 - 1);
+    const digest = text(pin.digest);
+    if (
+        !/^[a-z0-9][a-z0-9-]{0,63}$/.test(brandId) ||
+        !Number.isInteger(version) ||
+        pin.brand_id !== brandId || pin.version !== version ||
+        !/^[a-f0-9]{64}$/.test(digest) ||
+        kit.font_family !== 'Noto Sans CJK SC' ||
+        !Array.isArray(kit.font_weights) ||
+        !kit.font_weights.length || kit.font_weights.length > 2 ||
+        kit.font_weights.some(weight => weight !== 400 && weight !== 700) ||
+        new Set(kit.font_weights).size !== kit.font_weights.length
+    ) throw new CanvasError('INVALID_RESPONSE', '品牌绑定信息不一致或不受支持。');
+    const palette = object(kit.palette);
+    exactKeys(palette, ['background', 'foreground', 'accent']);
+    if (kit.logo !== null) {
+        const logo = object(kit.logo);
+        exactKeys(logo, ['asset_id', 'sha256', 'media_type', 'byte_size']);
+        if (
+            !/^[a-z][a-z0-9_-]{0,63}$/.test(text(logo.asset_id)) ||
+            !/^[a-f0-9]{64}$/.test(text(logo.sha256)) ||
+            !['image/png', 'image/jpeg', 'image/webp'].includes(text(logo.media_type)) ||
+            !Number.isInteger(number(logo.byte_size, 1, 8 * 1024 * 1024))
+        ) throw new CanvasError('INVALID_RESPONSE', '品牌 Logo 绑定无效。');
+    }
+    return {
+        brand_id: brandId, version, digest,
+        palette: {
+            background: color(palette.background).toLowerCase(),
+            foreground: color(palette.foreground).toLowerCase(),
+            accent: color(palette.accent).toLowerCase(),
+        },
+        font_weights: [...kit.font_weights].sort((a, b) => a - b),
+        has_logo: kit.logo !== null,
+    };
+}
+
+/** Narrow V2 UI capabilities. The repository remains the authoritative policy. */
+export function brandCopyEditable(node: DesignNode): boolean {
+    return node.node_type === 'text' && ['title', 'subtitle'].includes(node.role) &&
+        node.visible && !node.locked;
+}
+
+export function allowsCanvasOperations(design: Design, operations: Operation[]): boolean {
+    if (!design.brand) return true;
+    if (operations.length !== 1) return false;
+    const operation = operations[0];
+    if (operation.op === 'undo' || operation.op === 'redo' || operation.op === 'restore_revision')
+        return true;
+    if (operation.op !== 'set_text') return false;
+    const node = design.nodes.find(item => item.node_id === operation.node_id);
+    return Boolean(node && brandCopyEditable(node));
+}
+
+export function brandAllowsPanel(design: Design | undefined, panel: string): boolean {
+    return !design?.brand || ['inspector', 'history', 'export'].includes(panel);
+}
+
+export function assertSameBrand(expected: Design, observed: Design): void {
+    if (!expected.brand && !observed.brand) return;
+    if (expected.document_id !== observed.document_id ||
+        JSON.stringify(expected.brand) !== JSON.stringify(observed.brand))
+        throw new CanvasError('INVALID_RESPONSE', '设计品牌绑定发生变化，请重新核对版本。');
+}
+
 function parseNode(value: unknown): DesignNode {
     const row = object(value);
     const id = text(row.node_id);
@@ -146,8 +234,12 @@ export function parseDesign(value: unknown): Design {
     const page = object(row.page);
     const facts = object(row.facts);
     const id = text(row.document_id);
-    if (row.schema_version !== 1 || !validId(id))
+    if ((row.schema_version !== 1 && row.schema_version !== 2) || !validId(id))
         throw new CanvasError('INVALID_RESPONSE', '设计版本或标识不受支持。');
+    // V1 never carries a brand policy; V2 must carry a complete known binding.
+    if (row.schema_version === 1 && row.brand_policy !== undefined)
+        throw new CanvasError('INVALID_RESPONSE', '旧版本不能包含品牌绑定。');
+    const brand = row.schema_version === 2 ? parseBrandPolicy(row.brand_policy) : undefined;
     const revision = number(row.revision, 1, Number.MAX_SAFE_INTEGER);
     if (
         !Number.isInteger(revision) ||
@@ -169,6 +261,7 @@ export function parseDesign(value: unknown): Design {
         page: { width: number(page.width, 64, 4096), height: number(page.height, 64, 4096) },
         nodes,
         facts: { price },
+        ...(brand ? { brand } : {}),
     };
 }
 

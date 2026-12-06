@@ -8,7 +8,7 @@
 
 ## 快速启动
 
-**Linux Docker Compose（单用户开发）**：`docker compose up -d --build poster` 启动 CPU 工作台；可选 `generate` / `edit` / `vision` 模型 Profile，使用回环网络，不开放公网。真实 GPU 验证待执行，图像编辑与 VLM 暂仅提供模型服务。详见 [Compose 部署手册](docs/compose-deployment.md)。
+**Linux Docker Compose（单用户开发）**：在仓库根目录执行 `docker compose config --quiet`，然后 `docker compose up -d --build poster` 启动 CPU 工作台。`poster` 使用 host 网络，不发布 Docker 端口；镜像命令 `python -m app.run_local --port 8000` 只监听 `127.0.0.1:8000`（`docker compose ps` 的 PORTS 列为空）。`curl -fsS http://127.0.0.1:8000/health` 返回 `{"ok":true,"version":"0.3.2"}`；`/`、`/docs`、`/canvas` 返回 HTTP 200。停止并删除容器、保留命名卷：`docker compose down`（不要加 `-v` 或 `--volumes`）。可选 `generate` / `edit` / `vision` 模型 Profile，不开放公网。真实 GPU 验证待执行，图像编辑与 VLM 暂仅提供模型服务。详见 [Compose 部署手册](docs/compose-deployment.md)。
 
 **目录技术评测：** 本地生成无需授权登记表或审核人。可用 `python -m scripts.technical_evaluation --images <图片目录> --price <测试价格> --output-dir <新输出目录> --apply` 自动建档并批量生成，授权与人工审核保留 `UNVERIFIED`；可选 `--cutout`、`--ocr` 执行已配置的本地模型。见 [图片目录技术评测](docs/technical-evaluation.md)。正式 M6 验收仍独立核验授权及人工审核。
 
