@@ -520,11 +520,15 @@ def validate_bundle(
 
         for field in FIELD_LABELS:
             value = row[field]
-            na_allowed = (field == "subtitle" and not str(spec.get("subtitle") or "").strip()) or (
+            not_applicable = (
+                field == "subtitle" and not str(spec.get("subtitle") or "").strip()
+            ) or (
                 field in {"original_price", "original_price_position"}
                 and spec.get("original_price") in (None, "")
             )
-            if value == "N/A" and na_allowed:
+            if not_applicable:
+                if value != "N/A":
+                    errors.append(f"{sku}/{variant}: 字段 {field} 缺失于冻结规格，必须标记 N/A")
                 continue
             if value not in LABELS:
                 errors.append(f"{sku}/{variant}: 字段 {field} 的标签值无效：{value or '(empty)'}")

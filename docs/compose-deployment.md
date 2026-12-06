@@ -11,7 +11,19 @@ docker compose ps
 curl -fsS http://127.0.0.1:8000/health
 ```
 
+`poster` 使用 `network_mode: host`，Compose 文件不给它设置 `ports`。容器命令是 `python -m app.run_local --port 8000`，启动器默认只绑定 `127.0.0.1`。因此 `docker compose ps` 的 PORTS 列为空。宿主机监听地址是 `127.0.0.1:8000`，可用 `ss -ltn | grep 8000` 核对。
+
+上面的 `curl` 成功时打印 `{"ok":true,"version":"0.3.2"}`。同一地址的 `/`、`/docs` 和 `/canvas` 返回 HTTP 200。
+
 打开 http://127.0.0.1:8000，选择本地背景。无需 GPU 或云端 Key。远程服务器仅建议通过 SSH 本地端口转发访问（例如 ssh -L 8000:127.0.0.1:8000 user@server）。
+
+停止并删除容器，保留 `poster-data` 与 `ocr-cache` 命名卷：
+
+```bash
+docker compose down
+```
+
+不要附加 `-v` 或 `--volumes`。这两个参数会删除卷中的 SQLite 与素材。仅启动 CPU `poster` 时不会创建 `model-cache`；启动模型 Profile 之后，清理同样不要带 `-v`，除非明确要丢弃模型缓存。
 
 两个应用镜像（`default` / `ocr`）均内置 CairoSVG 2.9.1、系统 Cairo 动态库与 Fontconfig，并沿用 Noto CJK 字体，用于批准版 PNG 导出和画布背景修复的确定性栅格化。两个镜像均通过 `uv sync --locked --no-dev --extra raster` 安装 CairoSVG 及其锁定的传递依赖；OCR 镜像同时选择 `--extra ocr`。宿主机默认 `uv sync` 仍不安装栅格化 extra，可用 `uv sync --locked --extra raster` 显式启用（需系统 Cairo 动态库）。系统软件包和基础镜像摘要仍未完全锁定；OCR 容器平台专属 wheel 使用下文独立哈希锁。默认镜像仍不包含 PaddleOCR/PaddlePaddle，不会启动或下载模型权重。容器冒烟测试会实际渲染 DesignDocument 并校验尺寸与栅格化版本。
 
@@ -51,7 +63,7 @@ docker compose logs --tail=100 image-generation
 docker compose --profile generate --profile edit --profile vision down
 ```
 
-不要使用 down -v 删除数据。备份前停止 poster，备份 poster-data 命名卷（含 SQLite 与图片）；模型缓存 model-cache 可单独清理或重建。HF_TOKEN 和云端 Key 仅通过本机环境提供，不写入仓库。默认模型端口均为回环地址，不设置公开 ports。容器镜像下载、GPU 推理、全流程回归尚需实际运行验证。
+若本次只启动了 CPU `poster`，使用上一节的 `docker compose down`。上面的带 Profile 命令用于同时停止已启用的模型服务。两种写法都不附加 `-v` 或 `--volumes`，以免删除数据。备份前停止 poster，备份 poster-data 命名卷（含 SQLite 与图片）；模型缓存 model-cache 可单独清理或重建。HF_TOKEN 和云端 Key 仅通过本机环境提供，不写入仓库。默认模型端口均为回环地址，不设置公开 ports。容器镜像下载、GPU 推理、全流程回归尚需实际运行验证。
 
 官方文档：
 - https://docs.vllm.ai/projects/vllm-omni/en/stable/getting_started/installation/gpu/
