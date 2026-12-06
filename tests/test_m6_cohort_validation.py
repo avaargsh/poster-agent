@@ -92,7 +92,9 @@ def _png(path: Path, size: tuple[int, int], color: tuple[int, int, int]) -> None
     Image.new("RGB", size, color).save(path, format="PNG")
 
 
-def _bundle(tmp_path, monkeypatch, count: int = 2, source_format: str = "PNG") -> dict:
+def _bundle(
+    tmp_path, monkeypatch, count: int = 2, source_format: str = "PNG", original_price: str = ""
+) -> dict:
     store = tmp_path / "poster_store"
     monkeypatch.setenv("POSTER_DATA_DIR", str(store))
     monkeypatch.setenv("POSTER_EXECUTION_DB", str(tmp_path / "executions.sqlite3"))
@@ -112,7 +114,7 @@ def _bundle(tmp_path, monkeypatch, count: int = 2, source_format: str = "PNG") -
                 "product_image": source_name,
                 "title": f"测试商品{i + 1}",
                 "price": str(99 + i),
-                "original_price": "",
+                "original_price": original_price,
                 "subtitle": "",
                 "cta": "立即抢购",
                 "style": "蓝色科技风",
@@ -202,9 +204,9 @@ def _bundle(tmp_path, monkeypatch, count: int = 2, source_format: str = "PNG") -
             "title": "PASS",
             "subtitle": "PASS",
             "price": "PASS",
-            "original_price": "N/A",
+            "original_price": "PASS" if original_price else "N/A",
             "price_position": "PASS",
-            "original_price_position": "N/A",
+            "original_price_position": "PASS" if original_price else "N/A",
             "cta": "PASS",
             "composition": "PASS",
             "overall_accept": "PASS",
@@ -419,6 +421,37 @@ def test_native_manifest_hash_must_match_reviewed_native_png(tmp_path, monkeypat
     report = _validate(bundle)
     assert report["status"] == "BLOCKED"
     assert any("M5j native_image_sha256 不一致" in error for error in report["errors"])
+
+
+@pytest.mark.parametrize("field", ["original_price", "original_price_position"])
+@pytest.mark.parametrize("label", ["PASS", "FAIL", "UNVERIFIED"])
+def test_absent_original_price_is_not_a_scored_field(tmp_path, monkeypatch, field, label):
+    bundle = _bundle(tmp_path, monkeypatch)
+    row = bundle["review_rows"][0]
+    row[field] = label
+    if label != "PASS":
+        row["overall_accept"] = label
+        row["overall_reason"] = "Fixture for an inapplicable price field"
+    _write_csv(bundle["reviews"], REVIEW_FIELDS, bundle["review_rows"])
+
+    report = _validate(bundle)
+
+    assert report["status"] == "BLOCKED"
+    assert report["expected_output_count"] == 4
+    assert any(f"{field} 缺失于冻结规格，必须标记 N/A" in err for err in report["errors"])
+
+
+def test_present_original_price_and_position_are_scored(tmp_path, monkeypatch):
+    bundle = _bundle(tmp_path, monkeypatch, original_price="199")
+    report = _validate(bundle)
+    assert report["status"] == "PASS", report["errors"]
+
+    for row in bundle["review_rows"]:
+        row["original_price_position"] = "N/A"
+    _write_csv(bundle["reviews"], REVIEW_FIELDS, bundle["review_rows"])
+    report = _validate(bundle)
+    assert report["status"] == "BLOCKED"
+    assert any("original_price_position" in err and "N/A" in err for err in report["errors"])
 
 
 def test_overall_pass_is_blocked_when_any_field_fails(tmp_path, monkeypatch):
@@ -1054,7 +1087,10 @@ def test_m6_operator_quality_summary_reports_denominators_and_two_variant_pairin
     assert summary["by_variant"]["feed_4x5_native"]["UNVERIFIED"] == 1
     assert summary["by_field"]["price"]["FAIL"] == 1
     assert summary["by_field"]["price"]["UNVERIFIED"] == 1
-    assert summary["by_field"]["original_price"]["N/A"] == 4
+    for field in ("original_price", "original_price_position"):
+        assert summary["by_field"][field]["N/A"] == 4
+        assert summary["by_field"][field]["applicable_denominator"] == 0
+        assert summary["by_field"][field]["reported_pass_fraction"] is None
     assert summary["ocr_runtime_attested"] is False
     assert summary["source_authorizations_verified"] is False
     assert summary["approved_for_publication"] is False

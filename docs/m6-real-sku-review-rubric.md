@@ -118,7 +118,7 @@ M6 准备包现在会额外产生 `m6_cutout_evidence.json`、`m6_cutout_reviews
 - 如果预期尺寸无法生成/导出，仍保留该 SKU×variant 行；`output_image_path` 和 `output_image_sha256` 留空，`overall_accept=UNVERIFIED`，并在 `overall_reason` 写明 `OUTPUT_MISSING` 或 `EXPORT_FAILED`。该缺失输出仍计入应有输出分母，不可删行。
 - `source_product_sha256` 与 `request_sha256` 从 M5g 账本抄录，`spec_sha256` 对应该版本的 `vN.json`。
 - 方形行的 `source_square_image_sha256` 等于该方形输出 SHA；原生 4:5 行填写其源方图 SHA（应与原生导出响应的 `x-source-image-sha256` 一致）。
-- 字段状态使用 `PASS/FAIL/UNVERIFIED`；只有规格中不存在的副标题/原价等可选字段才填 `N/A`，且不进入分母。`overall_accept` 必须由人工明确选择 PASS/FAIL/UNVERIFIED，不得仅由字段状态自动代替；FAIL/UNVERIFIED 必须填写 `overall_reason`。
+- 字段状态使用 `PASS/FAIL/UNVERIFIED`；冻结规格中没有副标题时，`subtitle` 必须填 `N/A`；没有原价时，`original_price` 和 `original_price_position` 都必须填 `N/A`。不适用字段不进入分母；反过来，规格中存在的字段不得填 `N/A`。旧工作表如误填，仅可更正人工表中的不适用标签并重新校验，不得修改冻结的图片或规格。`overall_accept` 必须由人工明确选择 PASS/FAIL/UNVERIFIED，不得仅由字段状态自动代替；FAIL/UNVERIFIED 必须填写 `overall_reason`。
 - 此工作表是 M6 的每输出人工验收与整体放行记录，不是现有 M3c/M5c API schema，也不能直接喂给 M5j。M5c 原生 4:5 标签仍用于既有 OCR 评分；评分前须核对它与工作表中的同一字段/图片哈希一致。
 
 所有模板都只有表头，不能直接作为有效批次执行。填充的 cohort registry、M5g CSV、输出评审表、素材、账本和人工/OCR 证据都应留在本机；仓库只保存无真实数据的 schema 模板。正式评分前冻结 registry 与评审表 CSV，并分别记录 SHA-256。
@@ -216,6 +216,26 @@ uv run --locked python -m scripts.summarize_m6_operator_quality \
 这个命令不会打开商品图片、执行模型推理或使用网络。它验证最终 CSV 的 SHA-256 与 M6 报告完全一致、两版式的 SKU 分母不缺失、OCR 声明与冻结源已匹配，再统计人工标注的四类结果（PASS、FAIL、UNVERIFIED、适用字段 N/A）。报告汇总方形与原生 4:5 各自的人工通过和已判定覆盖比例、每个字段的状态，以及同一 SKU 两版式都被标记 PASS 的数量和占比。字段分母排除 N/A，但保留 UNVERIFIED；整图和配对分母始终保留全部预期输出。
 
 输出文件不包含 SKU ID、路径、商品名称、审核员代号、人工备注或原始 OCR 内容，只包含汇总计数、比例与输入哈希。汇总 `status=OPERATOR_LABELS_ONLY_NOT_ATTESTED`，明确标记未独立验证的人工声明；即使 SKU 数达到 20，也不能自行断言素材确已授权、OCR 真正运行或海报质量合格，更不是投放许可。任一证据不一致或输出文件已存在时会拒绝生成或覆盖，原始数据不变。
+
+### 两名审核员的一致性分析（不合并标签、不自动裁决）
+
+需要双人复核时，从同一份冻结工作表复制两份独立 CSV。两名审核员应在互不查看对方标签的情况下分别完成全部 SKU×版式评审；两份文件必须保留相同的 cohort、SKU、版式、poster/version、源素材/请求/规格摘要、图片路径和图片 SHA-256，仅允许审核员代号、字段标签、整体判断、理由与审核时间不同。审核员代号只用于区分两份输入，不证明真实身份，也不证明评审过程独立。
+
+先按前文流程完成 M6 全量元数据与 OCR 证据校验，得到绑定其中一份审核 CSV 的 `status=PASS` 报告，再运行：
+
+```bash
+uv run --locked python -m scripts.compare_m6_reviewers \
+  --validation-report data/eval_runs/m6_validation_manual_001/report.json \
+  --reviewer-a data/real_trial/reviewer_a.csv \
+  --reviewer-b data/real_trial/reviewer_b.csv \
+  --output data/eval_runs/m6_validation_manual_001/reviewer_agreement.json
+```
+
+工具会拒绝审核员代号相同、SKU×版式集合不一致、图片或版本等不可变字段不一致、无效标签、缺少审核时间、M6 报告未绑定两份输入之一或 M6 样本不足 20 个的情况。输出只包含每个字段和整体判断的混淆计数、全状态原始一致率与名义 Cohen's kappa、仅对双方均给出 PASS/FAIL 的决策一致率，以及 UNVERIFIED 和 N/A 分歧数量；不输出 SKU ID、审核员代号、图片路径或自由文本理由。
+
+对可出现 N/A 的字段，报告额外拆分两层统计：`applicability` 把标签归并为 APPLICABLE/N/A，单独计算两名审核员对字段是否适用的一致率；`applicable_label_agreement` 仅保留双方都未标记 N/A 的样本，再计算 PASS/FAIL/UNVERIFIED 标签一致率。N/A/N/A 计入适用性一致，但不进入适用标签分母；N/A 与其他标签构成适用性分歧，并从适用标签分母排除。这样不会把大量共同 N/A 误读为商品质量标签的一致。若某个分母为零，比例和 kappa 返回 null。若期望一致率为 1（例如两人对所有样本都给出相同的单一标签），kappa 按定义记为 null，不伪造为 1。
+
+**一致性不是准确率或质量通过率。** 工具不会把两人的标签合并为共识，不覆盖原始 CSV，也不自动裁决分歧；有分歧的输出必须另行人工复核并保留原始两份标签与独立裁决记录。审核员身份/独立性、素材授权、OCR 真实执行、产品质量和发布许可仍是各自独立的证据门禁。报告状态固定为 `PAIRWISE_AGREEMENT_ONLY_NOT_ADJUDICATED`，不授权修复、导出或发布。
 
 ### 网页逐 SKU OCR 对照检查
 
