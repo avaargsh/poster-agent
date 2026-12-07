@@ -5,7 +5,6 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Event, Lock
 
 import pytest
-
 from test_design_branded_composite import brand_face as brand_face
 from test_design_branded_composite import kit as kit
 from test_design_branded_composite import profile as profile
