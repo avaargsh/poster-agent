@@ -13,7 +13,7 @@ from PIL import Image
 
 from scripts import real_sku_batch as batch
 from scripts.m6_registry import REGISTRY_FIELDS
-from scripts.preflight_m6_inputs import preflight_sources
+from scripts.preflight_m6_inputs import preflight_sources, verify_final_preflight
 
 MANIFEST_FIELDS = ("sku_id", "product_image", "title", "price")
 
@@ -234,6 +234,77 @@ class FrozenPreflightBindingTests(unittest.TestCase):
                 batch.run_batch(self.manifest, self.output, apply=True)
             client.assert_not_called()
             self.assertEqual(journal.read_bytes(), initial)
+
+    def verify_final(self, journal, *, original_registry=True, original_report=True, rows=None):
+        manifest_sha, prepared = batch.preflight(self.manifest)
+        if rows is None:
+            rows = [
+                row | {"cohort_id": "m6-journal-derived"}
+                for row in reversed(self.registry_rows)
+            ]
+        return verify_final_preflight(
+            journal,
+            manifest_sha,
+            prepared,
+            rows,
+            self.registry if original_registry else None,
+            self.report if original_report else None,
+        )
+
+    def test_final_binding_matches_frozen_declarations_regardless_of_row_order(self):
+        self.assertEqual(self.verify_final({"m6_preflight": self.gate}), self.gate)
+
+    def test_final_binding_requires_both_original_files(self):
+        for registry, report in ((False, True), (True, False), (False, False)):
+            with self.subTest(registry=registry, report=report):
+                with self.assertRaisesRegex(ValueError, "原登记表"):
+                    self.verify_final(
+                        {"m6_preflight": self.gate},
+                        original_registry=registry,
+                        original_report=report,
+                    )
+
+    def test_technical_final_validation_cannot_retroactively_bind(self):
+        self.assertIsNone(self.verify_final({}, original_registry=False, original_report=False))
+        with self.assertRaisesRegex(ValueError, "不可事后追认"):
+            self.verify_final({})
+
+    def test_final_binding_rejects_even_eligible_substituted_declarations(self):
+        for field, value in (
+            ("authorization_evidence_ref", "different-local-reference"),
+            ("reviewer_alias", "different-reviewer"),
+            ("product_family_id", "different-family"),
+            ("notes", "changed note"),
+        ):
+            with self.subTest(field=field):
+                rows = [row | {"cohort_id": "m6-journal-derived"} for row in self.registry_rows]
+                rows[0][field] = value
+                with self.assertRaisesRegex(ValueError, "除 cohort_id 外"):
+                    self.verify_final({"m6_preflight": self.gate}, rows=rows)
+
+    def test_final_binding_rejects_missing_or_duplicate_registry_rows(self):
+        for rows in (self.registry_rows[:-1], self.registry_rows + self.registry_rows[:1]):
+            with self.subTest(size=len(rows)):
+                with self.assertRaisesRegex(ValueError, "除 cohort_id 外"):
+                    self.verify_final({"m6_preflight": self.gate}, rows=rows)
+
+    def test_final_binding_rejects_malformed_or_drifted_journal_receipt(self):
+        for bad in (
+            None,
+            {},
+            self.gate | {"report_sha256": "0" * 64},
+            self.gate | {"registry_sha256": "0" * 64},
+            self.gate | {"m5g_request_set_sha256": "0" * 64},
+            self.gate | {"attested": True},
+        ):
+            with self.subTest(receipt=bad):
+                with self.assertRaisesRegex(ValueError, "前置绑定摘要"):
+                    self.verify_final({"m6_preflight": bad})
+
+    def test_final_binding_rejects_reformatted_report(self):
+        self.report.write_text(json.dumps(self.frozen, indent=2), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "前置绑定摘要"):
+            self.verify_final({"m6_preflight": self.gate})
 
 
 if __name__ == "__main__":

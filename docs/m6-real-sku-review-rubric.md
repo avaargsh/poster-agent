@@ -160,7 +160,15 @@ uv run --locked python -m scripts.real_sku_batch \
 
 保存生成前的报告，不覆盖历史记录。完成 M5g 后，最终 registry 的
 `cohort_id` 必须改为由当前 journal SHA-256 派生的 `m6-<12位摘要>`，
-保留原先的登记表副本。前置与最终 M6 报告中的 `m5g_request_set_sha256`
+保留原先的登记表副本，其他登记字段内容不得更改。正式账本的最终
+`validate_m6_cohort` 命令必须在现有参数之外追加
+`--m6-registry <原登记表>` 和 `--m6-preflight-report <原预检报告>`。
+最终 `--registry` 则指向使用 journal 派生 ID 的登记表。
+最终门禁重新核对原始预检报告、原登记 SHA-256、完整请求集合和最终登记内容，
+并记录 `m6_preflight_binding=MATCHED_FROZEN_INPUTS` 与两个原始文件摘要；
+缺失、漂移或摘要不一致为 `BLOCKED`。旧技术账本保持传统元数据门禁，
+但报告标记 `NOT_RECORDED`，禁止事后补写绑定追认为正式试验。
+前置与最终 M6 报告中的 `m5g_request_set_sha256`
 应一致（完整请求摘要集合的稳定哈希，含源图、Logo、抠图及生成参数）；
 若不一致，停止并核对冻结素材，而非更新旧报告。前置报告不是签名授权、
 真实 OCR、视觉质量、人工耗时或生产放行证据。

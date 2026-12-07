@@ -31,6 +31,7 @@ from scripts.m6_registry import (
     inspect_registry,
     request_set_sha256,
 )
+from scripts.preflight_m6_inputs import verify_final_preflight
 from scripts.real_sku_batch import BatchError, preflight
 from scripts.verify_m6_ocr_capture import OCRCaptureEvidenceError, verify_ocr_capture
 
@@ -168,6 +169,8 @@ def validate_bundle(
     ocr_evidence: Path | None = None,
     require_ocr_evidence: bool = False,
     ocr_source_reviews: Path | None = None,
+    m6_registry: Path | None = None,
+    m6_preflight_report: Path | None = None,
 ) -> dict:
     """Validate the full M6 local evidence bundle without mutating its inputs."""
     manifest_path = Path(manifest)
@@ -337,6 +340,25 @@ def validate_bundle(
     )
     errors.extend(registry_errors)
     warnings.extend(registry_warnings)
+
+    preflight_binding = "NOT_RECORDED"
+    preflight_receipt = None
+    try:
+        preflight_receipt = verify_final_preflight(
+            journal_data,
+            manifest_sha,
+            prepared,
+            registry_rows,
+            m6_registry,
+            m6_preflight_report,
+        )
+        if preflight_receipt is not None:
+            preflight_binding = "MATCHED_FROZEN_INPUTS"
+        else:
+            warnings.append("普通技术批次未记录正式 M6 生成前绑定；不可追认正式试验")
+    except (OSError, ValueError) as exc:
+        preflight_binding = "BLOCKED"
+        errors.append(f"M6 正式前置证据门禁失败：{exc}")
 
     if len(review_rows) != 2 * len(expected_skus):
         errors.append(
@@ -571,6 +593,7 @@ def validate_bundle(
         "m5g_input_identity": "MATCHED" if matched_m5g_inputs == len(expected_skus) else "BLOCKED",
         "matched_m5g_input_count": matched_m5g_inputs,
         "m5g_request_set_sha256": request_set_sha256(prepared_by_sku),
+        "m6_preflight_binding": preflight_binding,
         "registry_row_count": len(registry_rows),
         "expected_output_count": 2 * len(expected_skus),
         "review_row_count": len(review_rows),
@@ -589,6 +612,14 @@ def validate_bundle(
             "manifest": manifest_sha,
             "batch_journal": journal_sha,
             "cohort_registry": registry_sha,
+            **(
+                {
+                    "m6_preflight_registry": preflight_receipt["registry_sha256"],
+                    "m6_input_preflight": preflight_receipt["report_sha256"],
+                }
+                if preflight_receipt is not None
+                else {}
+            ),
             "output_reviews": reviews_sha,
             **(
                 {"ocr_source_reviews": source_reviews_sha} if ocr_source_reviews is not None else {}
@@ -601,6 +632,7 @@ def validate_bundle(
         "errors": errors,
         "limitations": [
             "Fresh input digest matches do not attest authorization, SKU identity or execution provenance.",
+            "Formal preflight binding verifies local files only; it does not attest chronology or a new generation.",
             "Registry authorization and distinct-SKU fields are operator-supplied assertions, not signed proof.",
             "M5j readiness and optional M6 OCR capture metadata are not cryptographic attestation that a real OCR engine ran.",
             "OCR capture consistency validates local declarations and hashes only; it neither runs PaddleOCR nor checks text accuracy.",
@@ -688,6 +720,12 @@ def main() -> int:
         default=None,
         help="Original frozen OCR-bound CSV, when --reviews is edited",
     )
+    parser.add_argument(
+        "--m6-registry", type=Path, help="Original pre-generation M6 registry (not final registry)"
+    )
+    parser.add_argument(
+        "--m6-preflight-report", type=Path, help="Original frozen M6 input preflight JSON"
+    )
     parser.add_argument("--output", type=Path, required=True, help="Local JSON report destination")
     args = parser.parse_args()
     try:
@@ -702,7 +740,9 @@ def main() -> int:
                 args.readiness,
             )
             + ((args.ocr_evidence,) if args.ocr_evidence else ())
-            + ((args.ocr_source_reviews,) if args.ocr_source_reviews else ()),
+            + ((args.ocr_source_reviews,) if args.ocr_source_reviews else ())
+            + ((args.m6_registry,) if args.m6_registry else ())
+            + ((args.m6_preflight_report,) if args.m6_preflight_report else ()),
         )
     except M6ValidationError as exc:
         parser.error(str(exc))
@@ -717,6 +757,8 @@ def main() -> int:
             ocr_evidence=args.ocr_evidence,
             require_ocr_evidence=args.require_ocr_evidence,
             ocr_source_reviews=args.ocr_source_reviews,
+            m6_registry=args.m6_registry,
+            m6_preflight_report=args.m6_preflight_report,
         )
     except (M6ValidationError, BatchError, OSError, ValueError, json.JSONDecodeError) as exc:
         report = {

@@ -21,6 +21,17 @@ def build_preflight_report(
     if type(min_skus) is not int or min_skus < 1:
         raise ValueError("min_skus must be a positive integer")
     _, rows, registry_sha = _read_csv(registry, REGISTRY_FIELDS, "M6 cohort registry")
+    return _report_for_rows(manifest_sha, prepared, rows, registry_sha, min_skus=min_skus)
+
+
+def _report_for_rows(
+    manifest_sha: str,
+    prepared: list[dict],
+    rows: list[dict],
+    registry_sha: str,
+    *,
+    min_skus: int = MIN_SKUS,
+) -> dict:
     by_sku = {item["sku_id"]: item for item in prepared}
     hashes = {sku: item["product_sha256"] for sku, item in by_sku.items()}
     _, errors, warnings = inspect_registry(rows, by_sku, hashes, source_label="当前 M5g 输入")
@@ -57,21 +68,67 @@ def preflight_sources(manifest: Path, registry: Path, *, min_skus: int = MIN_SKU
 
 
 def verify_frozen_preflight(
-    manifest_sha: str, prepared: list[dict], registry: Path, report: Path
+    manifest_sha: str,
+    prepared: list[dict],
+    registry: Path,
+    report: Path,
+    *,
+    final_registry_rows: list[dict] | None = None,
 ) -> dict:
     """Bind formal batch execution to an unchanged, freshly eligible input set."""
     _, frozen, report_sha = _read_json(report, "M6 input preflight")
-    fresh = build_preflight_report(manifest_sha, prepared, registry)
+    _, rows, registry_sha = _read_csv(registry, REGISTRY_FIELDS, "M6 frozen input registry")
+    fresh = _report_for_rows(manifest_sha, prepared, rows, registry_sha)
     if fresh["status"] != "READY_FOR_LOCAL_BATCH":
         raise ValueError("当前 M6 输入未通过正式预检；拒绝生成")
     # Canonical JSON also distinguishes bool from int and rejects extra fields.
     if json.dumps(frozen, sort_keys=True) != json.dumps(fresh, sort_keys=True):
         raise ValueError("M6 前置报告与当前冻结输入不一致；拒绝生成")
+    if final_registry_rows is not None:
+        # Only the cohort ID is derived after the completed journal exists.
+        # Compare declarations from the exact bounded registry snapshot.
+        fields = tuple(field for field in REGISTRY_FIELDS if field != "cohort_id")
+
+        def declarations(items: list[dict]) -> list[tuple]:
+            return sorted(tuple(item[field] for field in fields) for item in items)
+
+        if declarations(rows) != declarations(final_registry_rows):
+            raise ValueError("最终 M6 registry 除 cohort_id 外与冻结登记不一致")
     return {
         "report_sha256": report_sha,
         "registry_sha256": fresh["input_sha256"]["cohort_registry"],
         "m5g_request_set_sha256": fresh["m5g_request_set_sha256"],
     }
+
+
+def verify_final_preflight(
+    journal: dict,
+    manifest_sha: str,
+    prepared: list[dict],
+    final_registry_rows: list[dict],
+    original_registry: Path | None,
+    original_report: Path | None,
+) -> dict | None:
+    """Recheck the recorded formal binding; never retroactively bind a technical run."""
+    if (original_registry is None) != (original_report is None):
+        raise ValueError("正式 M6 最终验收必须同时提供原登记表与原预检报告")
+    if "m6_preflight" not in journal:
+        if original_registry is not None:
+            raise ValueError("普通技术批次未记录 M6 前置绑定；不可事后追认")
+        return None
+    if original_registry is None or original_report is None:
+        raise ValueError("正式 M6 账本缺少最终核验所需的原登记表及原预检报告")
+
+    receipt = verify_frozen_preflight(
+        manifest_sha,
+        prepared,
+        original_registry,
+        original_report,
+        final_registry_rows=final_registry_rows,
+    )
+    if journal["m6_preflight"] != receipt:
+        raise ValueError("正式 M6 账本前置绑定摘要与原始证据不一致")
+    return receipt
 
 
 def main() -> int:
