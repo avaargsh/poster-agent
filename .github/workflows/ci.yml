@@ -78,8 +78,8 @@ jobs:
               "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" -o "$dest"
             printf '%s  %s\n' "$digest" "$dest" | sha256sum --check
           }
-          fetch_artifact default 16048317534 62280c276abdc26add19ce515e7660ac39d8fe426e1280358eaae461cb923881
-          fetch_artifact ocr 16047904833 ecbedf3cec95d6d7ed5cba171ce3250d6cbe5386a920506db6bf66ef9cd0e9a3
+          fetch_artifact patched-default 16052875591 48f900e60ac68cbdb2776b7c9e0fa514d7747f93ce23f645fba7a58d690e46ad
+          fetch_artifact patched-ocr 16051818437 bf349abdda0124e20db46ad18f98826457b34b215c6f3b9109e3df7a4b7b8a9d
           fetch_artifact clean-default 16050826112 e0e342054ff5eec609b8d7b8934b86d6a65ebcadc79c8cfca986e6f4c065be45
           fetch_artifact clean-ocr 16050806856 b6b7f7044022bf686652360d1deee8c5a84fa1cf40eaaa34e50e7711946b4c7d
           python3 - "$AUDIT_DIR" <<'PY'
@@ -91,7 +91,7 @@ jobs:
           from pathlib import Path
 
           root = Path(sys.argv[1])
-          for target in ("default", "ocr", "clean-default", "clean-ocr"):
+          for target in ("clean-default", "clean-ocr", "patched-default", "patched-ocr"):
               with zipfile.ZipFile(root / f"{target}.zip") as archive:
                   assert archive.testzip() is None
                   names = archive.namelist()
@@ -110,11 +110,11 @@ jobs:
                   assert set(hashes) == expected - {"SHA256SUMS"}
                   identity = archive.read("identity.txt").decode()
                   clean = target.startswith("clean-")
-                  source = "af0cc535d98cff87db5ec6cb88be9c2d05aaee2f" if clean else "e09cd4c6f7fb0d69b1805579416af83409899eee"
-                  run_id = "47798773963" if clean else "47795253301"
+                  source = "af0cc535d98cff87db5ec6cb88be9c2d05aaee2f" if clean else "8d1c239d5e5fec92e1c5b683e5fcdf5076642ee7"
+                  run_id = "47798773963" if clean else "47803429891"
                   assert f"source={source}" in identity.splitlines()
                   assert f"run_id={run_id}" in identity.splitlines()
-                  assert f"target={target.removeprefix('clean-')}" in identity.splitlines()
+                  assert f"target={target.removeprefix('clean-').removeprefix('patched-')}" in identity.splitlines()
                   image_id = next(line.split("=", 1)[1] for line in identity.splitlines() if line.startswith("image_id="))
                   native = json.loads(archive.read("syft.json"))
                   assert native["source"]["metadata"]["imageID"] in (image_id, image_id.removeprefix("sha256:"))
@@ -149,7 +149,7 @@ jobs:
         run: |
           set -euo pipefail
           grype="$RUNNER_TEMP/grype-pinned/grype"
-          for target in default ocr clean-default clean-ocr; do
+          for target in clean-default clean-ocr patched-default patched-ocr; do
             "$grype" "sbom:$AUDIT_DIR/$target.syft.json" -o json > "$AUDIT_DIR/$target.grype.json"
           done
           "$grype" db status -o json > "$AUDIT_DIR/db-status-after.json"
@@ -162,8 +162,8 @@ jobs:
           from pathlib import Path
 
           root = Path(sys.argv[1])
-          report = {"scope": "historical_300_and_clean_302_exact_sbom_paired_vulnerability_comparison", "release_gate": "HOLD"}
-          for target in ("default", "ocr", "clean-default", "clean-ocr"):
+          report = {"scope": "clean_302_and_openssl_304_exact_sbom_paired_vulnerability_comparison", "release_gate": "HOLD"}
+          for target in ("clean-default", "clean-ocr", "patched-default", "patched-ocr"):
               data = json.loads((root / f"{target}.grype.json").read_text())
               assert isinstance(data["matches"], list)
               assert data["descriptor"]["version"] == "0.122.0"
