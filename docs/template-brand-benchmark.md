@@ -459,3 +459,34 @@ actual probe records with the existing probe's `--compare` mode only after
 validating their provenance and case records. Associate the downloaded
 archive with its actual Actions run and attempt externally; the probe
 report is not a CI execution attestation or a visual-quality gate.
+
+Hosted [run 47786740669](https://github.com/avaargsh/poster-agent/actions/runs/47786740669)
+(attempt 1, source `c0d6678accb9160e581f9b2338288ad8de78377a`,
+workflow checkout `08a5bf70a3e9dfcb52d807008ce2498acfa09730`) completed
+successfully. Independently downloaded and verified:
+
+- [Pixel-probe ZIP 16044947105](https://github.com/avaargsh/poster-agent/actions/runs/47786740669/artifacts/16044947105),
+  SHA-256 `7c427f7cc7eb0bbf9fb0d465ccfde677fd4d9f7adf7f09a5bb9af23695d7c97d`:
+  all six baseline PNG digest records matched the historical manifest;
+  each also matched all six corresponding regression benchmark records
+  from this run (36 cross-record comparisons).
+- [Controlled ZIP 16044769465](https://github.com/avaargsh/poster-agent/actions/runs/47786740669/artifacts/16044769465),
+  SHA-256 `3ad5f3ddbda31758c0f01469b1d9e3e9c5091379b25a8e789d4900a836a698de`:
+  57 archive members, six verified observations (including two warmups),
+  1440 historical PNG digest fields matched, complete structured native
+  raster record, and zero model calls.
+
+The third pilot recorded an Intel Xeon Platinum 8573C runner:
+
+| Run | Regression P50 / P95 | Challenge P50 / P95 | Measured pairs per cohort |
+| --- | ---: | ---: | ---: |
+| 47786740669 | 0.9083 / 0.9305 | 0.8269 / 0.9404 | 120 |
+
+Challenge candidate ratios above 1 occurred in 0/60 reference-first
+and 1/60 candidate-first pairs. The corresponding fixed SVG counts
+were 8/60 and 10/60. This is an additional observation on a distinct
+runner, not an isolation of the earlier tail regression or a stable
+performance guarantee. The independent probe check matched recorded
+encoded PNG digests but did not obtain PNG bytes or historical RGBA
+digests. No real OCR/VLM, human correction, visual-review, or production
+readiness gate changes as a result.
