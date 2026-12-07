@@ -6,7 +6,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends fonts-noto-cjk fontconfig libcairo2 && rm -rf /var/lib/apt/lists/* && useradd --create-home --uid 10001 poster
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
-RUN uv sync --locked --no-dev --extra raster
+RUN uv --no-cache sync --locked --no-dev --extra raster
 RUN .venv/bin/python -c "import cairosvg; assert cairosvg.__version__ == '2.9.1'"
 COPY app ./app
 COPY scripts ./scripts
@@ -40,7 +40,7 @@ RUN PIP_CONFIG_FILE=/dev/null /usr/local/bin/python -m pip --isolated --disable-
 FROM base AS ocr
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libgomp1 && rm -rf /var/lib/apt/lists/*
-RUN uv sync --locked --no-dev --extra ocr --extra raster
+RUN uv --no-cache sync --locked --no-dev --extra ocr --extra raster
 RUN --network=none --mount=type=bind,from=ocr-wheelhouse,source=/wheelhouse,target=/wheelhouse,ro \
     uv --offline --no-cache pip install --python .venv/bin/python --no-index \
     --find-links /wheelhouse/vendor --find-links /wheelhouse/pypi --no-deps --require-hashes \
