@@ -433,3 +433,29 @@ The separate post-timing historical SVG/PNG/decoded RGBA probe is a
 diagnostic, not part of the latency samples or a substitute for the
 existing strict historical hash gate, human visual rating or model
 quality acceptance.
+
+### Independent pixel-probe archive check (PA-PERF-05G)
+
+Download the separate `template-raster-pixel-probe-<run>-<attempt>` ZIP,
+obtain its SHA-256 from the Actions artifact record, and run from the
+repository root:
+
+```bash
+python -m scripts.verify_template_raster_pixel_probe \
+  --archive <downloaded-probe.zip> \
+  --archive-sha256 <artifact-sha256>
+```
+
+The independent verifier binds the archive digest, exact one-member ZIP,
+pinned historical source, six exact regression case IDs, template IDs, and
+baseline dimensions to the immutable replay manifest. It rejects malformed
+or duplicate records and reports historical PNG digest matches and
+mismatches without treating a changed PNG digest as a pixel failure. The
+probe ZIP contains digest records only: the expected historical PNG byte
+digests are available, but no historical decoded RGBA digests or actual PNG
+bytes are available in these records. Thus an unmatched PNG digest alone
+cannot establish whether encoding or decoded pixels changed. Compare two
+actual probe records with the existing probe's `--compare` mode only after
+validating their provenance and case records. Associate the downloaded
+archive with its actual Actions run and attempt externally; the probe
+report is not a CI execution attestation or a visual-quality gate.
