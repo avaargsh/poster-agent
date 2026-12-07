@@ -54,12 +54,15 @@ jobs:
       GRYPE_VERSION: "0.122.0"
       GRYPE_ARCHIVE_SHA256: "e697e6f7224637df87e267e4318cc027feae99a8e1b80280241d32b9ee5d4920"
       GRYPE_CHECK_FOR_APP_UPDATE: "false"
-      GRYPE_DB_CACHE_DIR: ${{ runner.temp }}/grype-db
       GRYPE_DB_VALIDATE_AGE: "true"
       GRYPE_DB_VALIDATE_BY_HASH_ON_START: "true"
       GRYPE_DB_MAX_ALLOWED_BUILT_AGE: "120h"
-      AUDIT_DIR: ${{ runner.temp }}/cpu-sbom-vulnerability-baseline
     steps:
+      - name: Initialize runner-local audit paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'GRYPE_DB_CACHE_DIR=%s/grype-db\nAUDIT_DIR=%s/cpu-sbom-vulnerability-baseline\n' "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Fetch exact previously validated SBOM archives
         shell: bash
         env:
