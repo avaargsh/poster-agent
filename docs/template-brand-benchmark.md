@@ -287,3 +287,60 @@ uv run --no-sync python -m scripts.verify_template_benchmark_reference \
 
 This is a synthetic consistency gate, not a hard timing budget or a claim
 of production readiness. A skipped job or missing report is not a pass.
+
+### Independent controlled CPU artifact gate (PA-PERF-05D)
+
+The separate `ci:controlled-benchmark` label requests a serial CPU pilot on a
+single hosted runner: two distinct exact source checkouts, one locked
+dependency environment, one warmup per side, then two rounds in reference /
+candidate and candidate / reference order. The warmups prime host caches,
+not resident Python processes. The measured latency is the six-template
+candidate rendering path on the two revisions, not the legacy SVG pipeline
+versus Pillow and not end-to-end production latency.
+
+The first hosted pilot [run 47783515393](https://github.com/avaargsh/poster-agent/actions/runs/47783515393)
+used reference `d1893d94cb8cabe69a95ebe6f4410f52345f17fa`, candidate
+`2a79ddbd44ac351850984b042cb4a493590c3786` and workflow merge checkout
+`e7621ca10dacf1deffb5ee29f125394230331529`. Its original
+[ZIP 16043637630](https://github.com/avaargsh/poster-agent/actions/runs/47783515393/artifacts/16043637630)
+has the independently verified SHA-256
+`39d9d38ab74eea2e24c07b41598f3c538130368df2f314291fefc2d018820c3a`.
+
+Verify a downloaded ZIP independently using the digest and exact source,
+workflow checkout, run ID and attempt obtained from the hosted run:
+
+```bash
+uv run --no-sync python -m scripts.verify_controlled_template_benchmark \
+  --archive /path/to/original.zip \
+  --archive-sha256 39d9d38ab74eea2e24c07b41598f3c538130368df2f314291fefc2d018820c3a \
+  --candidate 2a79ddbd44ac351850984b042cb4a493590c3786 \
+  --checkout e7621ca10dacf1deffb5ee29f125394230331529 \
+  --run-id 47783515393 --attempt 1 --rounds 2
+```
+
+The verifier rejects incomplete or additional archive members, invalid or
+duplicate JSON/CSV data, identity mismatch, warmup drift, and changed
+per-observation reports or aggregate statistics. It independently checks
+all six observations against the historical manifest, including the two
+warmups, and recomputes the four measured observations' paired statistics
+from raw CSV data. A failure exits nonzero without emitting a success
+report. For runs with the newer raster diagnostic lane, add
+`--require-raster-identity`; the presence of that record is not independent
+font or native-library attestation. The first pilot predates that record.
+
+The first pilot passed independent verification: 720 case observations
+(including warmups), 1440 recorded PNG hash fields, 240 measured paired
+latency ratios (120 per cohort), and zero model calls in the benchmark
+summaries. Candidate/reference paired latency ratios (nearest rank):
+
+| Cohort | P50 | P95 | Pair count |
+| --- | ---: | ---: | ---: |
+| Regression | 0.8654 | 0.8998 | 120 |
+| Challenge | 0.7164 | 0.9060 | 120 |
+
+These are observations on this exact historical pilot, not a causal
+speedup estimate or a release budget. The archive contains records of image
+hashes, not PNG bytes. Additional runners and repetitions, and independent
+native raster provenance, remain unverified. Real OCR/VLM quality, human
+correction effort, customer data, and production readiness remain outside
+the evidence boundary. Do not interpret the pilot as a release decision.
