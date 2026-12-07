@@ -281,6 +281,192 @@ jobs:
           docker compose exec -T poster python -m scripts.verify_real_ocr_evidence --probe /tmp/ocr-infer.json --image data/examples/sample_preview.png --expected-platform Linux --output /tmp/ocr-verified.json
       - name: Verify FontTools notices in the final image
         run: docker compose exec -T poster /app/.venv/bin/python -m scripts.verify_fonttools_notices
+      - name: Verify targeted OpenSSL update in final runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker compose exec -T poster sh -ec '
+            for package in libssl3t64 openssl openssl-provider-legacy; do
+              test "$(dpkg-query -W -f="\${Version}" "$package")" = "3.5.10-1~deb13u1"
+            done
+          '
+          docker compose exec -T poster openssl version
+          docker compose exec -T poster /app/.venv/bin/python - <<'PY'
+          import ssl
+
+          # OpenSSL 3 encodes MNN00PP0; CPython 3.12 retains its legacy five-part tuple.
+          print(ssl.OPENSSL_VERSION, ssl.OPENSSL_VERSION_INFO, hex(ssl.OPENSSL_VERSION_NUMBER))
+          assert ssl.OPENSSL_VERSION_NUMBER == 0x305000A0, ssl.OPENSSL_VERSION
+          assert ssl.OPENSSL_VERSION.split()[:2] == ["OpenSSL", "3.5.10"], ssl.OPENSSL_VERSION
+          ssl.create_default_context()
+          print("PASS: exact OpenSSL runtime version and TLS context")
+          PY
+      - name: Capture exact runtime package inventory
+        shell: bash
+        env:
+          INVENTORY_DIR: ${{ runner.temp }}/cpu-runtime-inventory
+          SOURCE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_HEAD"
+          mkdir "$INVENTORY_DIR"
+          container_id="$(docker compose ps -q poster)"
+          test -n "$container_id"
+          image_id="$(docker inspect --format '{{.Image}}' "$container_id")"
+          [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+          read -r actual_id actual_os actual_arch extra <<< "$(docker image inspect --format '{{.Id}} {{.Os}} {{.Architecture}}' "$image_id")"
+          [[ "$actual_id" == "$image_id" && "$actual_os" == linux && "$actual_arch" == amd64 && -z "$extra" ]]
+          {
+            printf 'source=%s\nworkflow_checkout=%s\nrun_id=%s\nrun_attempt=%s\ntarget=%s\n' "$SOURCE_HEAD" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$POSTER_BUILD_TARGET"
+            printf 'image_id=%s\nos=%s\narchitecture=%s\n' "$actual_id" "$actual_os" "$actual_arch"
+            sha256sum Dockerfile uv.lock deploy/ocr-vendor-linux-amd64-cp312.txt deploy/ocr-pypi-linux-amd64-cp312.txt
+            grep -E '^FROM .*@sha256:' Dockerfile
+          } > "$INVENTORY_DIR/identity.txt"
+          docker compose exec -T poster dpkg-query -W -f='${binary:Package}\t${Version}\t${Architecture}\t${db:Status-Status}\n' | LC_ALL=C sort > "$INVENTORY_DIR/dpkg.tsv"
+          for entry in system:/usr/local/bin/python app:/app/.venv/bin/python; do
+            scope="${entry%%:*}"
+            interpreter="${entry#*:}"
+            docker compose exec -T poster "$interpreter" -I -c 'import importlib.metadata as m, json, sys; print(json.dumps({"python": sys.version, "distributions": sorted([{"name": d.metadata["Name"], "version": d.version} for d in m.distributions()], key=lambda x: (x["name"].lower(), x["version"]))}, sort_keys=True, indent=2))' > "$INVENTORY_DIR/python-$scope.json"
+          done
+          python3 - "$INVENTORY_DIR" <<'PY'
+          import json
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+          identity = (root / "identity.txt").read_text().splitlines()
+          expected = {
+              "source": os.environ["SOURCE_HEAD"],
+              "workflow_checkout": os.environ["GITHUB_SHA"],
+              "run_id": os.environ["GITHUB_RUN_ID"],
+              "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+              "target": os.environ["POSTER_BUILD_TARGET"],
+          }
+          assert identity[:5] == [f"{key}={value}" for key, value in expected.items()]
+          assert re.fullmatch(r"image_id=sha256:[0-9a-f]{64}", identity[5])
+          assert identity[6:8] == ["os=linux", "architecture=amd64"]
+          assert len(identity) == 14
+          assert all(re.fullmatch(r"[0-9a-f]{64}  [^\s]+", line) for line in identity[8:12])
+          assert all(re.fullmatch(r"FROM \S+@sha256:[0-9a-f]{64} AS \w+", line) for line in identity[12:])
+          rows = [line.split("\t") for line in (root / "dpkg.tsv").read_text().splitlines()]
+          assert rows and all(len(row) == 4 and all(row) for row in rows)
+          for scope in ("system", "app"):
+              report = json.loads((root / f"python-{scope}.json").read_text())
+              assert report["python"].startswith("3.12.")
+              assert report["distributions"]
+              assert all(item["name"] and item["version"] for item in report["distributions"])
+          print("PASS: nonempty OS and both Python runtime package inventories")
+          PY
+          (cd "$INVENTORY_DIR" && sha256sum identity.txt dpkg.tsv python-system.json python-app.json > SHA256SUMS)
+      - name: Archive CPU package inventory
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cpu-runtime-inventory-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cpu-runtime-inventory/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Generate standard SBOMs from exact local CPU image
+        if: ${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'ci:container' && github.event.pull_request.head.repo.full_name == github.repository }}
+        timeout-minutes: 10
+        shell: bash
+        env:
+          SBOM_DIR: ${{ runner.temp }}/cpu-sbom
+          INVENTORY_DIR: ${{ runner.temp }}/cpu-runtime-inventory
+          SYFT_CHECK_FOR_APP_UPDATE: "false"
+          SYFT_VERSION: "1.54.0"
+          SYFT_ARCHIVE_SHA256: "54a87372498168b2d033e876fd41fa4e8035b872699e525a57046e1f2f09c860"
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          mkdir "$SBOM_DIR"
+          tool_dir="$(mktemp -d)"
+          trap 'rm -rf "$tool_dir"' EXIT
+          archive="syft_${SYFT_VERSION}_linux_amd64.tar.gz"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --max-time 120 \
+            "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/$archive" \
+            -o "$tool_dir/$archive"
+          printf '%s  %s\n' "$SYFT_ARCHIVE_SHA256" "$tool_dir/$archive" | sha256sum --check
+          tar -xOzf "$tool_dir/$archive" syft > "$tool_dir/syft"
+          chmod 0755 "$tool_dir/syft"
+          "$tool_dir/syft" version > "$SBOM_DIR/syft-version.txt"
+          image_id="$(sed -n 's/^image_id=//p' "$INVENTORY_DIR/identity.txt")"
+          [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+          test "$(docker inspect --format '{{.Image}}' "$(docker compose ps -q poster)")" = "$image_id"
+          "$tool_dir/syft" scan "docker:$image_id" \
+            -o "syft-json=$SBOM_DIR/syft.json" \
+            -o "spdx-json@2.3=$SBOM_DIR/spdx.json" \
+            -o "cyclonedx-json@1.6=$SBOM_DIR/cyclonedx.json"
+          cp "$INVENTORY_DIR/identity.txt" "$SBOM_DIR/identity.txt"
+          printf 'syft_version=%s\narchive_sha256=%s\nscan_source=docker:%s\n' "$SYFT_VERSION" "$SYFT_ARCHIVE_SHA256" "$image_id" > "$SBOM_DIR/scanner-identity.txt"
+          python3 - "$SBOM_DIR" "$INVENTORY_DIR" "$image_id" <<'PY'
+          import json
+          import re
+          import sys
+          from collections import Counter
+          from pathlib import Path
+
+          root, inventory = map(Path, sys.argv[1:3])
+          image_id = sys.argv[3]
+          native = json.loads((root / "syft.json").read_text())
+          spdx = json.loads((root / "spdx.json").read_text())
+          cdx = json.loads((root / "cyclonedx.json").read_text())
+          assert native["source"]["type"] == "image"
+          assert native["source"]["metadata"]["imageID"] in (image_id, image_id.removeprefix("sha256:"))
+          assert native["descriptor"]["version"] == "1.54.0"
+          assert native["artifacts"] and spdx["packages"] and cdx["components"]
+          assert spdx["spdxVersion"] == "SPDX-2.3"
+          assert cdx["bomFormat"] == "CycloneDX" and cdx["specVersion"] == "1.6"
+          def canonical(name):
+              return re.sub(r"[-_.]+", "-", name).lower()
+
+          observed = {
+              (canonical(item["name"]), item["version"])
+              for item in native["artifacts"] if item["type"] == "python"
+          }
+          installed = {
+              (canonical(item["name"]), item["version"])
+              for scope in ("system", "app")
+              for item in json.loads((inventory / f"python-{scope}.json").read_text())["distributions"]
+          }
+          missing = sorted(installed - observed)
+          report = {
+              "scope": "local_image_catalog_and_python_inventory_name_version_comparison",
+              "image_id": image_id,
+              "catalog_packages_by_type": dict(sorted(Counter(item["type"] for item in native["artifacts"]).items())),
+              "spdx_package_count": len(spdx["packages"]),
+              "cyclonedx_component_count": len(cdx["components"]),
+              "runtime_python_unique_name_version_count": len(installed),
+              "runtime_python_matched_count": len(installed & observed),
+              "runtime_python_missing": missing,
+              "vulnerability_scan": "NOT_RUN",
+              "full_schema_validation": "NOT_RUN",
+          }
+          (root / "catalog-coverage.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+          cache_records = [
+              item["id"]
+              for item in native["artifacts"]
+              if any(
+                  location.get("path", "").startswith("/root/.cache/uv/")
+                  for location in item.get("locations", [])
+              )
+          ]
+          report["uv_cache_catalog_records"] = len(cache_records)
+          (root / "catalog-coverage.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+          assert not cache_records, "uv build-cache package records retained in runtime image"
+          assert not missing, f"Python inventory not covered by image catalog: {missing}"
+          print("PASS: exact image identity, standard SBOM format markers and Python inventory coverage")
+          PY
+          (cd "$SBOM_DIR" && sha256sum identity.txt scanner-identity.txt syft-version.txt syft.json spdx.json cyclonedx.json catalog-coverage.json > SHA256SUMS)
+      - name: Archive CPU image SBOM evidence
+        if: ${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'ci:container' && github.event.pull_request.head.repo.full_name == github.repository }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cpu-image-sbom-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cpu-sbom/
+          if-no-files-found: error
+          retention-days: 7
       - name: Container logs on failure
         if: failure()
         run: docker compose logs --tail=100 poster

@@ -71,7 +71,7 @@
 
 待 A1 接口通过后派发。新增 repository/commands/service/routes 和契约测试；只在注册路由处最小修改 `app/main.py`。`apply_command(document_id, command_id, expected_revision, operations)` 在一个 SQLite 事务中提交快照与幂等记录。定义稳定错误 code、相同命令重放语义、Undo/Redo 和独占写锁。测试半批失败不写入、同 key 换输入、过期 revision、锁定图层、SetText 改价被拒绝、重启重读与历史不丢失。此任务不接模型。
 
-A2 分两次串行派发：先按 `2026-10-29-ai-canvas-A2a.md` 实现仓库和命令，再安排应用接口和独占写锁集成。A2a 通过不代表完整 A2 已通过。
+A2 分两次串行派发：先按 [当时的 A2a 派发草案](https://github.com/avaargsh/poster-agent/blob/04fbb0e0ac42a0b7554a540da1417e7accbf8459/docs/superpowers/plans/2026-10-29-ai-canvas-A2a.md) 实现仓库和命令，再安排应用接口和独占写锁集成。A2a 通过不代表完整 A2 已通过。
 
 ## Task A3/B：真实画布与导出
 
