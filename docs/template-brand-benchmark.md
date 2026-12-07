@@ -352,3 +352,46 @@ hashes, not PNG bytes. Additional runners and repetitions, and independent
 native raster provenance, remain unverified. Real OCR/VLM quality, human
 correction effort, customer data, and production readiness remain outside
 the evidence boundary. Do not interpret the pilot as a release decision.
+
+### Repeatability and native raster record (PA-PERF-05E)
+
+A second hosted pilot
+[run 47784728117](https://github.com/avaargsh/poster-agent/actions/runs/47784728117)
+passed on source `373392d8666bbf0fcfa17bf23ceec51c3e59173a` and workflow
+checkout `08d526f3d6110c2900ff0b5286bd34e68caa8f13`. The original
+[ZIP 16042694851](https://github.com/avaargsh/poster-agent/actions/runs/47784728117/artifacts/16042694851)
+was independently verified with SHA-256
+`f12fb58a67f6a1067eb19b554623cef7f3ca8995d81dd7fb2ef3753151d84273`,
+the same pinned historical reference, and `--require-complete-raster-record`.
+It matched all 1440 recorded image hash fields, with zero model calls.
+
+The two source SHAs are distinct. Their Git compare shows only workflow,
+diagnostic/orchestration, verifier, test, and documentation changes; the
+rendering implementation, benchmark case runner, dataset, lockfile, and
+historical manifest were unchanged. Neither run proves a shared host
+across runs: runner CPU models recorded in the archives differ.
+
+| Run | Recorded CPU model (4 vCPU each) | Regression P50 / P95 | Challenge P50 / P95 |
+| --- | --- | ---: | ---: |
+| 47783515393 | AMD EPYC 9V74 | 0.8654 / 0.8998 | 0.7164 / 0.9060 |
+| 47784728117 | AMD EPYC 7763 | 0.8705 / 0.8977 | 0.9097 / 1.0684 |
+
+Both runs have 120 measured pairs per cohort. Regression shows a similar
+observed ratio across the two runners. Challenge is **not a stable gain**:
+the second pilot's second (candidate-first) round P50 was 1.0278, and its
+aggregate P95 was 1.0684. Do not pool these observations as independent
+samples or attribute the difference to CPU model/order; host load and
+other differences are not isolated.
+
+The second ZIP records Noto Sans CJK SC Regular and Bold exact Fontconfig
+matches at face index 2, with the Bold file hash matching the historical
+preview-font pin. It records Cairo 1.18.4, CairoSVG 2.9.1, and digests for
+Cairo, Fontconfig, FreeType, Pixman and libpng16. The complete-record
+validation is structural; no independent native or glyph identity
+attestation is implied. The first ZIP has no comparable native record.
+
+Performance remains observational and is not a release gate. Both
+archives contain hash records, not actual PNG bytes. Before claiming
+robust latency improvement, use more balanced repetitions on controlled
+hardware with comparable native records. Human correction, visual quality,
+actual OCR/VLM inference and production readiness remain unverified.
