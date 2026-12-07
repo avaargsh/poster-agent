@@ -12,6 +12,7 @@ from fontTools.pens.ttGlyphPen import TTGlyphPen
 
 from app.designs.brand_kit import BrandKit, BrandPalette
 from app.designs.brand_registry import BrandRegistry
+from app.designs.commands import CommandBatch, RestoreRevision, SetText
 from app.designs.font_profile import FontProfile
 from app.designs.models import BrandPolicy
 from app.designs.native_template_candidate import compose_native_template_candidate
@@ -241,3 +242,108 @@ def test_benchmark_case_reconstructs_persisted_initial_snapshots(
             assert document.asset_refs[0].sha256 == case.product_sha256
     finally:
         reopened.close()
+
+
+def test_paired_study_common_title_edit_and_restore(tmp_path, brand_face, kit):
+    """Exercise the common supported task, not a simulated human timing study."""
+    catalog = builtin_catalog()
+    case = build_cases()[0]
+    policy = BrandPolicy(kit=kit, pin=kit.binding)
+    registry = BrandRegistry((policy,))
+    native = compose_native_template_candidate(
+        catalog,
+        case.template_pin,
+        title=case.title,
+        price=case.price,
+        product=case.product_bytes,
+        cta=case.cta,
+        profile=brand_face,
+        registry=registry,
+        brand_pin=kit.binding,
+    )
+    manager = DesignManager(
+        tmp_path / "paired.sqlite3", tmp_path / "assets", brand_registry=registry
+    )
+    common = dict(
+        brand_pin=kit.binding,
+        title=case.title,
+        price=case.price,
+        product_bytes=case.product_bytes,
+        cta=case.cta,
+    )
+    try:
+        legacy = manager.create_branded(**common)
+        candidate = manager.create_confirmed_template_candidate(
+            **common,
+            template_pin=case.template_pin,
+            profile=brand_face,
+            expected_preview_sha256=native.preview.receipt_sha256,
+        )
+        repository = manager.repository()
+        root = repository.get_versioned_revision(candidate.document_id, revision=1)
+        before_svg = render_svg(legacy, assets=repository.read_assets(legacy))
+        target = "新品ABC"
+
+        def title_batch(document):
+            title = next(node for node in document.nodes if node.role == "title")
+            assert title.plain_text != target
+            return CommandBatch(
+                command_id="study_edit_01",
+                expected_revision=1,
+                actor="user",
+                operations=[SetText(node_id=title.node_id, text=target)],
+            )
+
+        baseline_batch = title_batch(legacy)
+        candidate_batch = title_batch(candidate)
+        old_edit = repository.execute(legacy.document_id, baseline_batch)
+        new_edit = manager.apply_versioned_commands(
+            candidate.document_id, candidate_batch, profile=brand_face
+        )
+        assert not old_edit.replayed and not new_edit.replayed
+        for initial, edited in (
+            (legacy, old_edit.document),
+            (candidate, new_edit.revision.document),
+        ):
+            assert edited.revision == 2
+            assert edited.document_id == initial.document_id
+            assert edited.facts == initial.facts
+            assert edited.asset_refs == initial.asset_refs
+            assert edited.brand_policy == initial.brand_policy
+            assert [node for node in edited.nodes if node.role != "title"] == [
+                node for node in initial.nodes if node.role != "title"
+            ]
+            assert next(node for node in edited.nodes if node.role == "title").plain_text == target
+
+        edited_svg = render_svg(old_edit.document, assets=repository.read_assets(old_edit.document))
+        assert edited_svg != before_svg
+        assert new_edit.revision.preview.png != root.preview.png
+        old_replay = repository.execute(legacy.document_id, baseline_batch)
+        new_replay = manager.apply_versioned_commands(
+            candidate.document_id, candidate_batch, profile=brand_face
+        )
+        assert old_replay.replayed and old_replay.document == old_edit.document
+        assert new_replay.replayed and new_replay.revision == new_edit.revision
+        assert repository.get(legacy.document_id).revision == 2
+        assert repository.get_versioned_revision(candidate.document_id).document.revision == 2
+
+        restore = CommandBatch(
+            command_id="study_restore_01",
+            expected_revision=2,
+            actor="user",
+            operations=[RestoreRevision(revision=1)],
+        )
+        restored_old = repository.execute(legacy.document_id, restore).document
+        restored_new = manager.apply_versioned_commands(
+            candidate.document_id, restore, profile=brand_face
+        ).revision
+        assert restored_old == legacy.model_copy(update={"revision": 3})
+        assert restored_new.document == candidate.model_copy(update={"revision": 3})
+        assert restored_new.restored_from == 1
+        assert restored_new.preview.png == root.preview.png
+        assert restored_new.binding_sha256 != root.binding_sha256
+        assert render_svg(restored_old, assets=repository.read_assets(restored_old)) == before_svg
+        assert repository.get(legacy.document_id, revision=1) == legacy
+        assert repository.get_versioned_revision(candidate.document_id, revision=1) == root
+    finally:
+        manager.close()
