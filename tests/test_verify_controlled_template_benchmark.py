@@ -240,7 +240,6 @@ class ControlledArchiveTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "controlled summary"):
             self.check()
 
-
     def test_complete_raster_record_and_explicit_fallback(self):
         record = raster_record()
         self.files[RASTER] = json.dumps(record)
