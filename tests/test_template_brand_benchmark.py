@@ -11,9 +11,20 @@ from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 
 from app.designs.brand_kit import BrandKit, BrandPalette
+from app.designs.brand_registry import BrandRegistry
 from app.designs.font_profile import FontProfile
 from app.designs.models import BrandPolicy
-from evals.template_brand_benchmark import build_cases, run_benchmark, write_report
+from app.designs.native_template_candidate import compose_native_template_candidate
+from app.designs.rendering import render_svg
+from app.designs.service import DesignManager
+from app.designs.template_catalog import builtin_catalog
+from evals.template_brand_benchmark import (
+    _run_baseline,
+    _run_candidate,
+    build_cases,
+    run_benchmark,
+    write_report,
+)
 
 
 @pytest.fixture
@@ -151,3 +162,82 @@ def test_rejects_invalid_case_manifest_before_rendering(
     monkeypatch.setattr("evals.template_brand_benchmark._run_baseline", unexpected_render)
     with pytest.raises(ValueError, match=message):
         run_benchmark(brand_face, BrandPolicy(kit=kit, pin=kit.binding), cases=tuple(cases))
+
+
+@pytest.mark.parametrize("index", range(6))
+def test_benchmark_case_reconstructs_persisted_initial_snapshots(
+    tmp_path, brand_face, kit, monkeypatch, index
+):
+    """Check starting-render identity on each layout, not human task outcomes."""
+    catalog = builtin_catalog()
+    pin = catalog.bindings()[index]
+    case = next(case for case in build_cases() if case.template_pin == pin)
+    policy = BrandPolicy(kit=kit, pin=kit.binding)
+    registry = BrandRegistry((policy,))
+    benchmark_svg = []
+
+    def capture_svg(document, *, assets):
+        svg = render_svg(document, assets=assets)
+        benchmark_svg.append(svg)
+        return svg
+
+    # Capture the actual baseline renderer output, without substituting pixels.
+    monkeypatch.setattr("evals.template_brand_benchmark.render_svg", capture_svg)
+    baseline = _run_baseline(case, brand_face, policy, None)
+    candidate = _run_candidate(case, brand_face, policy, catalog)
+    assert baseline["baseline_render_ok"] is True
+    assert len(benchmark_svg) == 1
+    assert candidate["candidate_render_ok"] is True
+
+    native = compose_native_template_candidate(
+        catalog,
+        pin,
+        title=case.title,
+        price=case.price,
+        product=case.product_bytes,
+        cta=case.cta,
+        profile=brand_face,
+        registry=registry,
+        brand_pin=kit.binding,
+    )
+    assert native.preview.poster.png_sha256 == candidate["candidate_png_sha256"]
+    db, assets = tmp_path / "study.sqlite3", tmp_path / "assets"
+    manager = DesignManager(db, assets, brand_registry=registry)
+    common = dict(
+        brand_pin=kit.binding,
+        title=case.title,
+        price=case.price,
+        product_bytes=case.product_bytes,
+        cta=case.cta,
+    )
+    try:
+        old = manager.create_branded(**common)
+        new = manager.create_confirmed_template_candidate(
+            **common,
+            template_pin=pin,
+            profile=brand_face,
+            expected_preview_sha256=native.preview.receipt_sha256,
+        )
+    finally:
+        manager.close()
+
+    reopened = DesignManager(db, assets, brand_registry=registry)
+    try:
+        repository = reopened.repository()
+        legacy = repository.get(old.document_id, revision=1)
+        revision = repository.get_versioned_revision(new.document_id, revision=1)
+        assert legacy == old and revision.document == new
+        assert legacy.revision == new.revision == 1
+        assert legacy.facts.price == new.facts.price == case.price
+        assert legacy.brand_policy == new.brand_policy == policy
+        assert new.source.binding == pin
+        assert render_svg(legacy, assets=repository.read_assets(legacy)) == benchmark_svg[0]
+        assert revision.preview.png == native.preview.poster.png
+        assert hashlib.sha256(revision.preview.png).hexdigest() == candidate["candidate_png_sha256"]
+        assert len(revision.binding_sha256) == 64
+        for document in (legacy, new):
+            title = next(node for node in document.nodes if node.role == "title")
+            assert not title.locked
+            assert document.asset_refs[0].sha256 == case.product_sha256
+    finally:
+        reopened.close()
