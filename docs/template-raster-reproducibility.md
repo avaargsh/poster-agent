@@ -53,3 +53,24 @@ it changed the native font-profile fingerprint despite matching case hashes.
 
 This is a synthetic reproducibility diagnostic only. It does not modify the
 stored reference, certify production, or justify a latency claim.
+
+## Offline reproduction command
+
+With the repository's locked Python environment already synchronized
+(`--extra raster`), run this from the branch containing the diagnostic.
+Use a separate clean worktree at the historical commit, the extracted
+verified files above, and a new output directory outside both worktrees.
+
+```sh
+uv run --offline --no-sync python -m scripts.reproduce_legacy_raster \
+  --reference-worktree /path/to/historical-worktree \
+  --freetype /path/to/libfreetype.so.6.20.5 \
+  --rgb-rule /path/to/10-sub-pixel-rgb.conf \
+  --output-dir /path/to/new-output
+```
+
+The Linux command does not download or install anything. It checks input
+digests, copies Fontconfig settings to the output, runs both synthetic
+cohorts in fresh processes, and writes `verified_summary.json` only after
+the unchanged historical verifier passes. The timing measurements are not
+an independent performance result.
