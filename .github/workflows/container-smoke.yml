@@ -42,7 +42,7 @@ jobs:
       POSTER_IMAGE_PROVIDER: dashscope
     steps:
       - name: Checkout exact PR head or dispatched commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
@@ -281,6 +281,53 @@ jobs:
           docker compose exec -T poster python -m scripts.verify_real_ocr_evidence --probe /tmp/ocr-infer.json --image data/examples/sample_preview.png --expected-platform Linux --output /tmp/ocr-verified.json
       - name: Verify FontTools notices in the final image
         run: docker compose exec -T poster /app/.venv/bin/python -m scripts.verify_fonttools_notices
+      - name: Capture exact runtime package inventory
+        shell: bash
+        env:
+          INVENTORY_DIR: ${{ runner.temp }}/cpu-runtime-inventory
+          SOURCE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_HEAD"
+          mkdir "$INVENTORY_DIR"
+          container_id="$(docker compose ps -q poster)"
+          test -n "$container_id"
+          image_id="$(docker inspect --format '{{.Image}}' "$container_id")"
+          {
+            printf 'source=%s\nworkflow_checkout=%s\nrun_id=%s\nrun_attempt=%s\ntarget=%s\n' "$SOURCE_HEAD" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$POSTER_BUILD_TARGET"
+            docker image inspect --format 'image_id={{.Id}}\nos={{.Os}}\narchitecture={{.Architecture}}' "$image_id"
+            sha256sum Dockerfile uv.lock deploy/ocr-vendor-linux-amd64-cp312.txt deploy/ocr-pypi-linux-amd64-cp312.txt
+            grep -E '^FROM .*@sha256:' Dockerfile
+          } > "$INVENTORY_DIR/identity.txt"
+          docker compose exec -T poster dpkg-query -W -f='${binary:Package}\t${Version}\t${Architecture}\t${db:Status-Status}\n' | LC_ALL=C sort > "$INVENTORY_DIR/dpkg.tsv"
+          for entry in system:/usr/local/bin/python app:/app/.venv/bin/python; do
+            scope="${entry%%:*}"
+            interpreter="${entry#*:}"
+            docker compose exec -T poster "$interpreter" -I -c 'import importlib.metadata as m, json, sys; print(json.dumps({"python": sys.version, "distributions": sorted([{"name": d.metadata["Name"], "version": d.version} for d in m.distributions()], key=lambda x: (x["name"].lower(), x["version"]))}, sort_keys=True, indent=2))' > "$INVENTORY_DIR/python-$scope.json"
+          done
+          python3 - "$INVENTORY_DIR" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+          rows = [line.split("\t") for line in (root / "dpkg.tsv").read_text().splitlines()]
+          assert rows and all(len(row) == 4 and all(row) for row in rows)
+          for scope in ("system", "app"):
+              report = json.loads((root / f"python-{scope}.json").read_text())
+              assert report["python"].startswith("3.12.")
+              assert report["distributions"]
+              assert all(item["name"] and item["version"] for item in report["distributions"])
+          print("PASS: nonempty OS and both Python runtime package inventories")
+          PY
+          (cd "$INVENTORY_DIR" && sha256sum identity.txt dpkg.tsv python-system.json python-app.json > SHA256SUMS)
+      - name: Archive CPU package inventory
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cpu-runtime-inventory-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cpu-runtime-inventory/
+          if-no-files-found: error
+          retention-days: 7
       - name: Container logs on failure
         if: failure()
         run: docker compose logs --tail=100 poster

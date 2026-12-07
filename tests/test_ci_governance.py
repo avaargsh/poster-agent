@@ -119,3 +119,23 @@ def test_locked_install_supports_source_heads_before_the_mcp_extra(tmp_path, has
         "lock --check",
         "sync --locked" + (" --extra mcp" if has_mcp else ""),
     ]
+
+
+def test_ci_checkout_steps_do_not_persist_repository_credentials():
+    ci = workflow("ci.yml")
+    assert ci["permissions"] == {"contents": "read"}
+    for job_name, job in ci["jobs"].items():
+        for step in job["steps"]:
+            if step.get("uses", "").startswith("actions/checkout@"):
+                assert step.get("with", {}).get("persist-credentials") == "false", job_name
+
+
+def test_external_workflow_actions_use_full_commit_shas():
+    import re
+
+    for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+        for job in workflow(path.name)["jobs"].values():
+            for step in job.get("steps", []):
+                action = step.get("uses", "")
+                if action and not action.startswith(("./", "docker://")):
+                    assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", action), (path.name, action)
