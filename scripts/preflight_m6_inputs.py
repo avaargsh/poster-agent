@@ -10,17 +10,16 @@ import argparse
 import json
 from pathlib import Path
 
+from scripts.m6_evidence_io import _read_csv, _read_json
 from scripts.m6_registry import MIN_SKUS, REGISTRY_FIELDS, inspect_registry, request_set_sha256
 
 
-def preflight_sources(manifest: Path, registry: Path, *, min_skus: int = MIN_SKUS) -> dict:
-    # Lazy imports keep the registry contract testable without the app runtime.
-    from scripts.real_sku_batch import preflight
-    from scripts.validate_m6_cohort import _read_csv
-
+def build_preflight_report(
+    manifest_sha: str, prepared: list[dict], registry: Path, *, min_skus: int = MIN_SKUS
+) -> dict:
+    """Evaluate the registry against the caller's already-validated input snapshot."""
     if type(min_skus) is not int or min_skus < 1:
         raise ValueError("min_skus must be a positive integer")
-    manifest_sha, prepared = preflight(manifest)
     _, rows, registry_sha = _read_csv(registry, REGISTRY_FIELDS, "M6 cohort registry")
     by_sku = {item["sku_id"]: item for item in prepared}
     hashes = {sku: item["product_sha256"] for sku, item in by_sku.items()}
@@ -47,6 +46,31 @@ def preflight_sources(manifest: Path, registry: Path, *, min_skus: int = MIN_SKU
         "paid_model_calls": 0,
         "warnings": warnings,
         "errors": errors,
+    }
+
+
+def preflight_sources(manifest: Path, registry: Path, *, min_skus: int = MIN_SKUS) -> dict:
+    from scripts.real_sku_batch import preflight
+
+    manifest_sha, prepared = preflight(manifest)
+    return build_preflight_report(manifest_sha, prepared, registry, min_skus=min_skus)
+
+
+def verify_frozen_preflight(
+    manifest_sha: str, prepared: list[dict], registry: Path, report: Path
+) -> dict:
+    """Bind formal batch execution to an unchanged, freshly eligible input set."""
+    _, frozen, report_sha = _read_json(report, "M6 input preflight")
+    fresh = build_preflight_report(manifest_sha, prepared, registry)
+    if fresh["status"] != "READY_FOR_LOCAL_BATCH":
+        raise ValueError("当前 M6 输入未通过正式预检；拒绝生成")
+    # Canonical JSON also distinguishes bool from int and rejects extra fields.
+    if json.dumps(frozen, sort_keys=True) != json.dumps(fresh, sort_keys=True):
+        raise ValueError("M6 前置报告与当前冻结输入不一致；拒绝生成")
+    return {
+        "report_sha256": report_sha,
+        "registry_sha256": fresh["input_sha256"]["cohort_registry"],
+        "m5g_request_set_sha256": fresh["m5g_request_set_sha256"],
     }
 
 

@@ -91,7 +91,7 @@ M6 准备包现在会额外产生 `m6_cutout_evidence.json`、`m6_cutout_reviews
 
 模板只有表头，不能直接执行 `--apply`。填入至少 20 个不同 SKU 后，先运行 M5g 默认预检，再在检查通过后显式执行 `--apply`。
 
-**2. M6 cohort registry**：使用 [M6 cohort 注册表模板](../evals/templates/m6_cohort_registry_template.csv)，另存为本地 `data/real_trial/m6_cohort_registry.csv`。这是人工治理清单，**不传给 M5g 导入器**；必须恰好每个 SKU 一行，且 `sku_id` 集合与 M5g CSV、完成账本的 `expected_sku_ids` 完全一致。
+**2. M6 cohort registry**：使用 [M6 cohort 注册表模板](../evals/templates/m6_cohort_registry_template.csv)，另存为本地 `data/real_trial/m6_cohort_registry.csv`。这是人工治理清单，**不混入 M5g 生成清单**；必须恰好每个 SKU 一行，且 `sku_id` 集合与 M5g CSV、完成账本的 `expected_sku_ids` 完全一致。
 
 | 字段 | 约束 |
 | --- | --- |
@@ -139,6 +139,24 @@ uv run --locked python -m scripts.preflight_m6_inputs \
 时再由操作者考虑显式执行 M5g `--apply`。它不是对普通技术试验的强制门禁，
 不证明声明真实，也不调用任何模型。格式错误会拒绝执行；含有效输入但存在
 登记缺口的报告返回 `BLOCKED` 并保留预期 SKU / 输出分母。
+
+正式本地试验应使用同一份登记表和预检报告执行 M5g 计划，然后在人工确认授权后加上 `--apply`：
+
+```bash
+uv run --locked python -m scripts.real_sku_batch \
+  --manifest data/real_trial/real_skus.csv \
+  --output-dir data/eval_runs/m6_real_sku_batch_001 \
+  --m6-registry data/real_trial/m6_cohort_registry.csv \
+  --m6-preflight-report data/real_trial/m6_input_preflight.json
+```
+
+两个 M6 参数必须同时提供。生成前使用同一份 M5g 已校验输入重新计算登记规则和
+完整报告，不接受旧报告、伪造通过状态或登记内容漂移。计划及正式执行账本中的
+`m6_preflight` 记录原报告、原登记和完整请求集合的 SHA-256。首次创建 API 请求之前
+写入未完成的正式账本，防止进程中断后丢失绑定。续跑必须提供
+同一报告原始字节及登记文件；不得省略参数，也不得将已开始的普通技术批次追认为
+正式 M6 批次。未提供两个 M6 参数的普通技术试验保持旧行为。此绑定不认证授权真伪，
+也不能证明底层幂等 API 返回的海报是否是本次新生成；需要新生成时使用新清单路径和新目录。
 
 保存生成前的报告，不覆盖历史记录。完成 M5g 后，最终 registry 的
 `cohort_id` 必须改为由当前 journal SHA-256 派生的 `m6-<12位摘要>`，
