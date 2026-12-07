@@ -281,6 +281,9 @@ def validate_bundle(
     except (OSError, ValueError) as exc:
         raise M6ValidationError(f"M5g batch journal 无效：{exc}") from exc
 
+    if scope.get("source_batch_journal_sha256") != journal_sha:
+        raise M6ValidationError("M5g 账本在读取过程中变化；请使用冻结账本重试")
+
     if journal_data.get("schema_version") != "m5g-1" or journal_data.get("mode") != "apply":
         errors.append("M5g journal 不是 schema m5g-1 的 apply 批次")
     if journal_data.get("completed") is not True:
@@ -304,11 +307,26 @@ def validate_bundle(
     # version. They do not prove that the original M5g product/background/receipt
     # remains unchanged. Reuse the same v1 integrity check as M6 preparation.
     normalized_product_shas: dict[str, str] = {}
+    matched_m5g_input_count = 0
     for sku in sorted(expected_skus):
         journal_item = journal_rows.get(sku)
         if not isinstance(journal_item, dict):
             errors.append(f"{sku}: M5g journal 缺少有效产物记录")
             continue
+        # CSV bytes alone do not bind referenced uploads. Compare the original
+        # input identities, not normalized render assets or path-scoped keys.
+        current = prepared_by_sku[sku]
+        before_mismatch = len(errors)
+        for journal_field, input_field in (
+            ("product_sha256", "product_sha256"),
+            ("logo_sha256", "logo_sha256"),
+            ("product_cutout_sha256", "cutout_sha256"),
+            ("request_sha256", "request_sha256"),
+        ):
+            if journal_item.get(journal_field) != current.get(input_field):
+                errors.append(f"{sku}: 当前 M5g 输入 {journal_field} 与原始账本不一致")
+        if len(errors) == before_mismatch:
+            matched_m5g_input_count += 1
         poster_id = journal_item.get("poster_id")
         if not isinstance(poster_id, str):
             errors.append(f"{sku}: M5g journal poster_id 无效")
@@ -687,6 +705,14 @@ def validate_bundle(
         "review_row_count": len(review_rows),
         "present_output_count": present_output_count,
         "missing_output_count": missing_output_count,
+        "m5g_input_identity": (
+            "MATCHED"
+            if matched_m5g_input_count == len(expected_skus)
+            and set(journal_rows) == expected_skus
+            and journal_data.get("manifest_sha256") == manifest_sha
+            else "BLOCKED"
+        ),
+        "matched_m5g_input_count": matched_m5g_input_count,
         "field_overall_mismatch_count": field_overall_mismatch_count,
         "distinct_source_image_sha256_count": len(set(source_hashes)),
         "product_category_count": len(
