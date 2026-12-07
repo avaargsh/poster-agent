@@ -157,7 +157,7 @@ def test_controlled_benchmark_is_independent_and_pins_both_worktrees():
         '--reference-worktree "$GITHUB_WORKSPACE/reference"',
         '--candidate-worktree "$GITHUB_WORKSPACE/candidate"',
         '--candidate-sha "$SOURCE_HEAD"',
-        '--rounds 2',
+        "--rounds 2",
         'test -s "$EVIDENCE_DIR/experiment/controlled_summary.json"',
     ):
         assert argument in commands
