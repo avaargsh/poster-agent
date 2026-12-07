@@ -51,7 +51,6 @@ jobs:
     env:
       UV_PYTHON: "3.12.16"
       SOURCE_HEAD: ${{ github.event.pull_request.head.sha }}
-      EVIDENCE_DIR: ${{ runner.temp }}/sqlite-contention-evidence
     steps:
       - name: Checkout exact source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -72,6 +71,8 @@ jobs:
           uv sync --locked --extra mcp
       - name: Capture exact identity and uncaptured synthetic fixture observations
         shell: bash
+        env:
+          EVIDENCE_DIR: ${{ runner.temp }}/sqlite-contention-evidence
         run: |
           set -euo pipefail
           mkdir "$EVIDENCE_DIR"
