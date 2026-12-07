@@ -82,9 +82,14 @@ jobs:
             uname -srm
             nproc
             uv --offline run --no-sync python -c 'import sys, sqlite3; print(sys.version); print("SQLite", sqlite3.sqlite_version)'
+            printf 'rounds=5\n'
           } > "$EVIDENCE_DIR/identity.txt"
-          uv --offline run --no-sync python -m pytest -q -s tests/test_design_versioned_contention_probe.py | tee "$EVIDENCE_DIR/pytest.log"
-          test "$(grep -c 'SQLITE_V3_PROBE ' "$EVIDENCE_DIR/pytest.log")" -eq 8
+          for round in 1 2 3 4 5; do
+            log="$EVIDENCE_DIR/round-$round.log"
+            uv --offline run --no-sync python -m pytest -q -s tests/test_design_versioned_contention_probe.py | tee "$log"
+            test "$(grep -c 'SQLITE_V3_PROBE ' "$log")" -eq 8
+          done
+          test "$(grep -h 'SQLITE_V3_PROBE ' "$EVIDENCE_DIR"/round-*.log | wc -l)" -eq 40
       - name: Archive successful focused evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
