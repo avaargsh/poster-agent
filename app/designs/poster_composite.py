@@ -77,11 +77,14 @@ def _compose(
 ) -> tuple[PosterComposite, str | None]:
     if type(catalog) is not Catalog:
         raise CompositeError("trusted catalog required")
+    retained_images: list[Image.Image] = []
     try:
         record = catalog.resolve(pin)
         if record.width * record.height > _MAX_PAGE_PIXELS:
             raise CompositeError("canvas exceeds pixel limit")
-        raster = _render_text_layers(catalog, pin, facts, raw, profile, colors)
+        raster = _render_text_layers(
+            catalog, pin, facts, raw, profile, colors, retained_images=retained_images
+        )
         slot = next(item for item in record.slots if item.role == "product")
         stream = BytesIO()
         with (
@@ -94,9 +97,8 @@ def _compose(
             x = slot.x + (slot.width - width) // 2
             y = slot.y + (slot.height - height) // 2
             canvas.alpha_composite(thumbnail, (x, y))
-            for layer in raster.layers:
-                with Image.open(BytesIO(layer.png), formats=["PNG"]) as image:
-                    canvas.alpha_composite(image, (layer.x, layer.y))
+            for layer, image in zip(raster.layers, retained_images, strict=True):
+                canvas.alpha_composite(image, (layer.x, layer.y))
             # A fresh canvas contains no uploaded photo metadata.
             canvas.save(stream, "PNG", optimize=False)
             pixel_sha256 = (
@@ -106,6 +108,9 @@ def _compose(
         raise
     except (OSError, SyntaxError, ValueError) as exc:
         raise CompositeError("poster candidate could not be composed") from exc
+    finally:
+        for image in retained_images:
+            image.close()
 
     if not 0 < stream.tell() <= _MAX_PNG_BYTES:
         raise CompositeError("candidate PNG size outside supported limit")
