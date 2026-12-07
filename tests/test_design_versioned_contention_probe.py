@@ -5,7 +5,7 @@ import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from threading import Barrier, local
-from time import perf_counter_ns
+from time import perf_counter_ns, thread_time_ns
 
 import pytest
 from test_design_branded_composite import brand_face as brand_face
@@ -56,21 +56,41 @@ def test_real_versioned_contention(confirmed_case, monkeypatch, writers, shared)
     state = local()
     original_transaction = repo._write_transaction
     original_compose = repository_module.compose_native_template_candidate
+    original_context = repo._versioned_command_context
 
     @contextmanager
     def measured_transaction():
         start = perf_counter_ns()
         acquired = None
+        acquired_cpu = None
+        exit_start = None
         try:
             with original_transaction() as connection:
                 acquired = perf_counter_ns()
+                acquired_cpu = thread_time_ns()
                 state.sample["transaction_entry_ms"] = (acquired - start) / 1_000_000
                 state.in_write = True
-                yield connection
+                try:
+                    yield connection
+                finally:
+                    state.sample["transaction_body_ms"] = _ms(acquired)
+                    exit_start = perf_counter_ns()
         finally:
             state.in_write = False
             if acquired is not None:
+                state.sample["transaction_exit_ms"] = _ms(exit_start)
                 state.sample["transaction_ms"] = _ms(acquired)
+                state.sample["transaction_cpu_ms"] = (thread_time_ns() - acquired_cpu) / 1_000_000
+
+    def measured_context(*args, **kwargs):
+        phase = "write_context" if state.in_write else "read_context"
+        start = perf_counter_ns()
+        cpu_start = thread_time_ns()
+        try:
+            return original_context(*args, **kwargs)
+        finally:
+            state.sample[f"{phase}_ms"] += _ms(start)
+            state.sample[f"{phase}_cpu_ms"] += (thread_time_ns() - cpu_start) / 1_000_000
 
     def measured_compose(*args, **kwargs):
         start = perf_counter_ns()
@@ -97,6 +117,13 @@ def test_real_versioned_contention(confirmed_case, monkeypatch, writers, shared)
             "compose_in_write_ms": 0.0,
             "transaction_ms": 0.0,
             "transaction_entry_ms": 0.0,
+            "transaction_body_ms": 0.0,
+            "transaction_exit_ms": 0.0,
+            "transaction_cpu_ms": 0.0,
+            "read_context_ms": 0.0,
+            "read_context_cpu_ms": 0.0,
+            "write_context_ms": 0.0,
+            "write_context_cpu_ms": 0.0,
         }
         ready.wait()
         start = perf_counter_ns()
@@ -112,6 +139,7 @@ def test_real_versioned_contention(confirmed_case, monkeypatch, writers, shared)
 
     with monkeypatch.context() as patch:
         patch.setattr(repo, "_write_transaction", measured_transaction)
+        patch.setattr(repo, "_versioned_command_context", measured_context)
         patch.setattr(repository_module, "compose_native_template_candidate", measured_compose)
         with ThreadPoolExecutor(max_workers=writers) as pool:
             observations = list(pool.map(submit, range(writers)))
@@ -131,10 +159,18 @@ def test_real_versioned_contention(confirmed_case, monkeypatch, writers, shared)
         assert 0 <= row["transaction_ms"] <= row["operation_ms"]
         assert row["transaction_entry_ms"] >= 0
         assert row["compose_in_write_ms"] == 0
+        assert 0 <= row["read_context_ms"] <= row["operation_ms"]
+        assert 0 <= row["write_context_ms"] <= row["transaction_body_ms"]
+        assert 0 <= row["transaction_body_ms"] <= row["transaction_ms"]
+        assert 0 <= row["transaction_exit_ms"] <= row["transaction_ms"]
+        for field in ("transaction_cpu_ms", "read_context_cpu_ms", "write_context_cpu_ms"):
+            assert row[field] >= 0
         if row["status"] == "committed":
             assert row["compose_ms"] > 0 and row["transaction_ms"] > 0
+            assert row["read_context_ms"] > 0 and row["write_context_ms"] > 0
+            assert row["transaction_body_ms"] > 0 and row["transaction_exit_ms"] > 0
     report = {
-        "scope": "real_repository_synthetic_fixture_one_round_render_outside_write",
+        "scope": "real_repository_synthetic_fixture_one_round_phase_diagnostics",
         "sqlite": sqlite3.sqlite_version,
         "writers": writers,
         "shared_document": shared,
