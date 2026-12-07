@@ -310,6 +310,27 @@ uv run --locked python -m scripts.summarize_m6_operator_quality \
 和首轮通过率，再报告有实际记录的人工修正时间中位数与总量；缺失观测
 必须单列。当前工具不采集或认证这些人工时长。
 
+**生成私有前后快照配对登记 CSV。** 实时记录人工测量后，可将首轮和修正后
+的独立审核包绑定到同一原始 M5g journal，避免手抄图片或规格摘要：
+
+```bash
+uv run --locked python -m scripts.prepare_m6_effort_pairs \
+  --journal data/eval_runs/m6_real_sku_batch_001/batch_import_results.json \
+  --first-reviews data/eval_runs/m6_review_package_001/m6_output_reviews.csv \
+  --final-reviews data/eval_runs/m6_review_corrected_001/m6_output_reviews.csv \
+  --output data/eval_runs/m6_effort_001/effort_pairs.csv
+```
+
+在停止编辑并使用同一渲染环境的前提下，命令要求首轮 v1、终稿当前已发布
+版本、两份独立目录、原始执行凭据与完整 SKU×版式集合一致。逐张核对实际
+PNG/规格摘要，重新渲染原生 4:5 并比较字节；不接受漏行、重复、旧版本、
+任意外部图片路径或无法复现的快照。结果仅为私有配对登记表，包含前后版本
+与摘要，人工结论、审核秒数、修正秒数和次数全部留空。按 SKU×版式从
+实际实时记录转填，不从版本差推算人工次数/耗时；不执行 OCR 或模型。
+输出不覆盖已有文件，stdout 提供输入与登记表 SHA-256；状态始终为
+`UNMEASURED_WORKSHEET`，并不替代最终 M6 门禁或人工测量认证。真实 SKU
+登记表与审核包均不得上传到 Git。
+
 ### 网页逐 SKU OCR 对照检查
 
 当一个已完成的批次已准备 M6 审核包，并且保存了 `m6_paddle_ocr_evidence.json`，可在同一批次点击「查看逐 SKU OCR 核对」。服务器使用已有的 `verify_ocr_capture` 对整个冻结 cohort、评审 CSV 和 OCR 声明执行一致性检查，然后对所选 SKU 的方形/原生 4:5 两张原始 PNG 再做 SHA-256 核验。界面同步展示 CSV 人工标签（标题、价格、价格位置、总体状态）、OCR 文本、置信度和检测框坐标。可以在 SKU 下拉列表中切换；不会向服务发送任意文件路径。

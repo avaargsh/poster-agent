@@ -6,6 +6,7 @@ import csv
 import hashlib
 import io
 import json
+import sys
 
 import pytest
 from PIL import Image
@@ -13,7 +14,10 @@ from PIL import Image
 from app import native_human_reviews, storage
 from app.schemas import PosterSpec
 from scripts import prepare_m6_review, real_sku_batch
+from scripts.prepare_m6_effort_pairs import main as effort_main
+from scripts.prepare_m6_effort_pairs import prepare_effort_pairs
 from scripts.prepare_m6_review import PreparationError, prepare_package
+from scripts.validate_m6_cohort import M6ValidationError
 
 
 def _fixture(tmp_path, monkeypatch):
@@ -374,3 +378,110 @@ def test_m6_review_package_rejects_receipt_mismatch(
     assert all(row["output_image_path"] == "" for row in reviews)
     assert all(row["output_image_sha256"] == "" for row in reviews)
     assert all(row["overall_reason"].startswith("OUTPUT_MISSING:SOURCE_INVALID") for row in reviews)
+
+
+def _packages(tmp_path, monkeypatch):
+    journal = _fixture(tmp_path, monkeypatch)
+    first = tmp_path / "first"
+    final = tmp_path / "final"
+    prepare_package(journal, first, apply=True)
+    poster_id = json.loads(journal.read_bytes())["rows"]["sku-test"]["poster_id"]
+    _publish_later_version(poster_id)
+    prepare_package(journal, final, apply=True, review_latest=True)
+    return journal, first / "m6_output_reviews.csv", final / "m6_output_reviews.csv", poster_id
+
+
+def test_pair_binds_exact_snapshots_without_claiming_measurement(tmp_path, monkeypatch):
+    journal, first, final, _ = _packages(tmp_path, monkeypatch)
+    report, rows = prepare_effort_pairs(journal, first, final)
+    assert report["status"] == "UNMEASURED_WORKSHEET"
+    assert report["expected_output_count"] == report["paired_output_count"] == 2
+    assert report["first_pass_quality_measured"] is False
+    assert report["human_correction_effort_measured"] is False
+    assert report["paid_model_calls"] == 0
+    assert {row["variant_id"] for row in rows} == {"square", "feed_4x5_native"}
+    first_rows = list(csv.DictReader(first.read_text(encoding="utf-8").splitlines()))
+    final_rows = list(csv.DictReader(final.read_text(encoding="utf-8").splitlines()))
+    for row, a, b in zip(rows, first_rows, final_rows, strict=True):
+        assert row["first_source_version"] == "1"
+        assert row["final_source_version"] == "2"
+        assert row["first_output_image_sha256"] == a["output_image_sha256"]
+        assert row["final_output_image_sha256"] == b["output_image_sha256"]
+        assert row["first_spec_sha256"] == a["spec_sha256"]
+        assert row["final_spec_sha256"] == b["spec_sha256"]
+        for field in (
+            "first_pass_decision",
+            "final_decision",
+            "review_active_seconds",
+            "correction_active_seconds",
+            "correction_count",
+            "reviewer_alias",
+            "evidence_ref",
+        ):
+            assert row[field] == ""
+
+
+def test_pair_rejects_removed_or_duplicate_row(tmp_path, monkeypatch):
+    journal, first, final, _ = _packages(tmp_path, monkeypatch)
+    original = first.read_text(encoding="utf-8")
+    lines = original.splitlines(keepends=True)
+    for payload in ("".join(lines[:-1]), original + lines[-1]):
+        first.write_text(payload, encoding="utf-8")
+        with pytest.raises(M6ValidationError):
+            prepare_effort_pairs(journal, first, final)
+
+
+def test_pair_rejects_tampered_native_png_even_if_csv_hash_changed(tmp_path, monkeypatch):
+    journal, first, final, _ = _packages(tmp_path, monkeypatch)
+    rows = list(csv.DictReader(final.read_text(encoding="utf-8").splitlines()))
+    native = rows[1]
+    # v1 is a valid native PNG at the correct resolution, but not the v2 output.
+    old_native = first.parent / native["output_image_path"]
+    new_native = final.parent / native["output_image_path"]
+    new_native.write_bytes(old_native.read_bytes())
+    native["output_image_sha256"] = hashlib.sha256(new_native.read_bytes()).hexdigest()
+    with final.open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    with pytest.raises(M6ValidationError, match="native"):
+        prepare_effort_pairs(journal, first, final)
+
+
+def test_pair_rejects_stale_final_and_damaged_v1(tmp_path, monkeypatch):
+    journal, first, final, poster_id = _packages(tmp_path, monkeypatch)
+    _publish_later_version(poster_id)
+    with pytest.raises(M6ValidationError):
+        prepare_effort_pairs(journal, first, final)
+    storage.version_path(poster_id, 1).unlink()
+    with pytest.raises((M6ValidationError, ValueError)):
+        prepare_effort_pairs(journal, first, final)
+
+
+def test_effort_pair_cli_writes_complete_private_csv_once(tmp_path, monkeypatch):
+    journal, first, final, _ = _packages(tmp_path, monkeypatch)
+    output = tmp_path / "private-effort.csv"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "prepare_m6_effort_pairs",
+            "--journal",
+            str(journal),
+            "--first-reviews",
+            str(first),
+            "--final-reviews",
+            str(final),
+            "--output",
+            str(output),
+        ],
+    )
+    assert effort_main() == 0
+    raw = output.read_bytes()
+    rows = _csv_rows(output)
+    assert len(rows) == 2
+    assert all(not row["correction_active_seconds"] for row in rows)
+    with pytest.raises(SystemExit) as exc:
+        effort_main()
+    assert exc.value.code == 2
+    assert output.read_bytes() == raw
