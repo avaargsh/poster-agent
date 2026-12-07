@@ -59,8 +59,7 @@ def summarize(observations: list[dict], rounds: int) -> dict:
         per_round = []
         for i, order in enumerate(schedule(rounds)):
             paired = {
-                item["side"]: item["cohorts"][name]
-                for item in observations[2 * i : 2 * i + 2]
+                item["side"]: item["cohorts"][name] for item in observations[2 * i : 2 * i + 2]
             }
             ref, candidate = paired["reference"], paired["candidate"]
             current = [candidate[key] / ref[key] for key in sorted(case_ids[name])]
