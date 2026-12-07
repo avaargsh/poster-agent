@@ -53,9 +53,7 @@ def verify_archive(
         raise ValueError("invalid expected run identity")
     observations = [(f"warmup-{side}", -1, side) for side in ("reference", "candidate")]
     observations += [
-        (f"round-{pair}-{side}", pair, side)
-        for pair, sides in enumerate(order)
-        for side in sides
+        (f"round-{pair}-{side}", pair, side) for pair, sides in enumerate(order) for side in sides
     ]
     expected = {"host_identity.txt", _RESULT}
     for folder, _, _ in observations:
@@ -86,10 +84,13 @@ def verify_archive(
             } - {"./"}
             if names - files - directories:
                 raise ValueError("unexpected archive directories")
-            if any(
-                entry.file_size > _MAX_MEMBER or stat.S_ISLNK(entry.external_attr >> 16)
-                for entry in entries
-            ) or sum(entry.file_size for entry in entries) > _MAX_ARCHIVE:
+            if (
+                any(
+                    entry.file_size > _MAX_MEMBER or stat.S_ISLNK(entry.external_attr >> 16)
+                    for entry in entries
+                )
+                or sum(entry.file_size for entry in entries) > _MAX_ARCHIVE
+            ):
                 raise ValueError("unsafe or oversized archive member")
             root = Path(tmp)
             for name in sorted(files):
@@ -133,9 +134,7 @@ def verify_archive(
                         row["case_id"]: float(row["candidate_latency_ms"])
                         for row in csv.DictReader(io.StringIO(path.read_text()))
                     }
-                measured.append(
-                    {"round": pair, "side": side, "verified": True, "cohorts": cohorts}
-                )
+                measured.append({"round": pair, "side": side, "verified": True, "cohorts": cohorts})
             computed = summarize(measured, rounds)
             computed.update(
                 {
