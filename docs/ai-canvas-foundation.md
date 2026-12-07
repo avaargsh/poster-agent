@@ -1,10 +1,8 @@
 # AI 画布基础：文档、SVG、持久仓库、原子命令与本地 API（Task A1 + A2a + A2b）
 
-状态：A1、A2a 与 A2b 实现范围。已完成文档模型、受约束 SVG、离线演示、持久设计仓库、原子命令、幂等与撤销/重做，以及本地设计 API、独占存储生命周期和 Unicode 文本回归。
-前端画布、Agent、MCP、PNG/Chromium 导出、账号登录与外部授权尚未实现。
+**历史记录（A1–A2b），不作为当前产品说明。** 下文的功能缺口、命令和示例均对应当时的实现。今天的使用入口见[图层画布](canvas-workspace.md)、[审核与导出](canvas-export.md)和[品牌候选](design-brand-kit-v1.md)。
 
-本文描述的是当前代码的边界，不是整个 AI 画布已经完成的能力清单。设计依据见
-`docs/superpowers/specs/2026-10-29-ai-canvas-design.md`，任务拆解见派发计划。
+早期设计依据见 [A1 设计规格](superpowers/specs/2026-10-29-ai-canvas-design.md)。
 
 ## 1. 本阶段交付
 
