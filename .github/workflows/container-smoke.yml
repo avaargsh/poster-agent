@@ -281,6 +281,26 @@ jobs:
           docker compose exec -T poster python -m scripts.verify_real_ocr_evidence --probe /tmp/ocr-infer.json --image data/examples/sample_preview.png --expected-platform Linux --output /tmp/ocr-verified.json
       - name: Verify FontTools notices in the final image
         run: docker compose exec -T poster /app/.venv/bin/python -m scripts.verify_fonttools_notices
+      - name: Verify targeted OpenSSL update in final runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker compose exec -T poster sh -ec '
+            for package in libssl3t64 openssl openssl-provider-legacy; do
+              test "$(dpkg-query -W -f="\${Version}" "$package")" = "3.5.10-1~deb13u1"
+            done
+          '
+          docker compose exec -T poster openssl version
+          docker compose exec -T poster /app/.venv/bin/python - <<'PY'
+          import ssl
+
+          # OpenSSL 3 encodes MNN00PP0; CPython 3.12 retains its legacy five-part tuple.
+          print(ssl.OPENSSL_VERSION, ssl.OPENSSL_VERSION_INFO, hex(ssl.OPENSSL_VERSION_NUMBER))
+          assert ssl.OPENSSL_VERSION_NUMBER == 0x305000A0, ssl.OPENSSL_VERSION
+          assert ssl.OPENSSL_VERSION.split()[:2] == ["OpenSSL", "3.5.10"], ssl.OPENSSL_VERSION
+          ssl.create_default_context()
+          print("PASS: exact OpenSSL runtime version and TLS context")
+          PY
       - name: Capture exact runtime package inventory
         shell: bash
         env:
@@ -424,6 +444,17 @@ jobs:
               "full_schema_validation": "NOT_RUN",
           }
           (root / "catalog-coverage.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+          cache_records = [
+              item["id"]
+              for item in native["artifacts"]
+              if any(
+                  location.get("path", "").startswith("/root/.cache/uv/")
+                  for location in item.get("locations", [])
+              )
+          ]
+          report["uv_cache_catalog_records"] = len(cache_records)
+          (root / "catalog-coverage.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+          assert not cache_records, "uv build-cache package records retained in runtime image"
           assert not missing, f"Python inventory not covered by image catalog: {missing}"
           print("PASS: exact image identity, standard SBOM format markers and Python inventory coverage")
           PY
