@@ -151,7 +151,6 @@ jobs:
       UV_PYTHON: "3.12.16"
       SOURCE_HEAD: ${{ github.event.pull_request.head.sha }}
       REFERENCE_HEAD: d1893d94cb8cabe69a95ebe6f4410f52345f17fa
-      EVIDENCE_DIR: ${{ runner.temp }}/controlled-template-benchmark
     defaults:
       run:
         shell: bash
@@ -189,6 +188,8 @@ jobs:
           uv sync --locked --extra mcp --extra raster --no-install-project
           uv --offline --no-cache sync --locked --extra mcp --extra raster --no-install-project --check
       - name: Record runner and execute alternating verified CPU measurements
+        env:
+          EVIDENCE_DIR: ${{ runner.temp }}/controlled-template-benchmark
         run: |
           mkdir "$EVIDENCE_DIR"
           {

@@ -135,6 +135,7 @@ def test_controlled_benchmark_is_independent_and_pins_both_worktrees():
     assert job["env"]["SOURCE_HEAD"] == SOURCE_HEAD
     assert job["env"]["REFERENCE_HEAD"] == reference
     assert job["defaults"]["run"]["working-directory"] == "candidate"
+    assert "runner.temp" not in str(job["env"])
     steps = job["steps"]
     checkouts = [
         step["with"] for step in steps if step.get("uses", "").startswith("actions/checkout@")
@@ -143,6 +144,8 @@ def test_controlled_benchmark_is_independent_and_pins_both_worktrees():
         {"ref": SOURCE_HEAD, "path": "candidate", "persist-credentials": "false"},
         {"ref": reference, "path": "reference", "persist-credentials": "false"},
     ]
+    measure = next(step for step in steps if "execute alternating" in step["name"])
+    assert measure["env"]["EVIDENCE_DIR"] == "${{ runner.temp }}/controlled-template-benchmark"
     commands = "\n".join(step.get("run", "") for step in steps)
     assert "cmp uv.lock ../reference/uv.lock" in commands
     assert "cmp pyproject.toml ../reference/pyproject.toml" in commands
