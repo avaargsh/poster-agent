@@ -239,8 +239,7 @@ class FrozenPreflightBindingTests(unittest.TestCase):
         manifest_sha, prepared = batch.preflight(self.manifest)
         if rows is None:
             rows = [
-                row | {"cohort_id": "m6-journal-derived"}
-                for row in reversed(self.registry_rows)
+                row | {"cohort_id": "m6-journal-derived"} for row in reversed(self.registry_rows)
             ]
         return verify_final_preflight(
             journal,
