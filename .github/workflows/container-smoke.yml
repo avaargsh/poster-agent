@@ -293,9 +293,12 @@ jobs:
           container_id="$(docker compose ps -q poster)"
           test -n "$container_id"
           image_id="$(docker inspect --format '{{.Image}}' "$container_id")"
+          [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+          read -r actual_id actual_os actual_arch extra <<< "$(docker image inspect --format '{{.Id}} {{.Os}} {{.Architecture}}' "$image_id")"
+          [[ "$actual_id" == "$image_id" && "$actual_os" == linux && "$actual_arch" == amd64 && -z "$extra" ]]
           {
             printf 'source=%s\nworkflow_checkout=%s\nrun_id=%s\nrun_attempt=%s\ntarget=%s\n' "$SOURCE_HEAD" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$POSTER_BUILD_TARGET"
-            docker image inspect --format 'image_id={{.Id}}\nos={{.Os}}\narchitecture={{.Architecture}}' "$image_id"
+            printf 'image_id=%s\nos=%s\narchitecture=%s\n' "$actual_id" "$actual_os" "$actual_arch"
             sha256sum Dockerfile uv.lock deploy/ocr-vendor-linux-amd64-cp312.txt deploy/ocr-pypi-linux-amd64-cp312.txt
             grep -E '^FROM .*@sha256:' Dockerfile
           } > "$INVENTORY_DIR/identity.txt"
@@ -307,10 +310,26 @@ jobs:
           done
           python3 - "$INVENTORY_DIR" <<'PY'
           import json
+          import os
+          import re
           import sys
           from pathlib import Path
 
           root = Path(sys.argv[1])
+          identity = (root / "identity.txt").read_text().splitlines()
+          expected = {
+              "source": os.environ["SOURCE_HEAD"],
+              "workflow_checkout": os.environ["GITHUB_SHA"],
+              "run_id": os.environ["GITHUB_RUN_ID"],
+              "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+              "target": os.environ["POSTER_BUILD_TARGET"],
+          }
+          assert identity[:5] == [f"{key}={value}" for key, value in expected.items()]
+          assert re.fullmatch(r"image_id=sha256:[0-9a-f]{64}", identity[5])
+          assert identity[6:8] == ["os=linux", "architecture=amd64"]
+          assert len(identity) == 14
+          assert all(re.fullmatch(r"[0-9a-f]{64}  [^\s]+", line) for line in identity[8:12])
+          assert all(re.fullmatch(r"FROM \S+@sha256:[0-9a-f]{64} AS \w+", line) for line in identity[12:])
           rows = [line.split("\t") for line in (root / "dpkg.tsv").read_text().splitlines()]
           assert rows and all(len(row) == 4 and all(row) for row in rows)
           for scope in ("system", "app"):
