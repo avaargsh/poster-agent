@@ -12,6 +12,7 @@ from PIL import Image
 
 from app import storage
 from scripts import real_sku_batch as batch
+from scripts import validate_m6_cohort
 from scripts.validate_m6_cohort import (
     M6ValidationError,
     _publish_report,
@@ -1241,4 +1242,41 @@ def test_m6_readiness_rejects_non_strict_json(tmp_path, monkeypatch, mutation):
     bundle["readiness"].write_text(raw, encoding="utf-8")
 
     with pytest.raises(M6ValidationError, match="duplicate JSON key|non-finite JSON constant"):
+        _validate(bundle)
+
+
+def test_m6_gate_rejects_changed_original_upload_with_unchanged_csv(tmp_path, monkeypatch):
+    bundle = _bundle(tmp_path, monkeypatch)
+    before = _validate(bundle)
+    assert before["status"] == "PASS"
+    manifest_hash = _sha(bundle["manifest"])
+    journal_hash = _sha(bundle["journal"])
+    # Only replace the original upload; the review, imported asset, journal,
+    # manifest text and both rendered outputs retain their original bytes.
+    source = bundle["manifest"].parent / "sku-01.png"
+    _png(source, (128, 160), (232, 89, 42))
+    assert _sha(bundle["manifest"]) == manifest_hash
+    assert _sha(bundle["journal"]) == journal_hash
+
+    result = _validate(bundle)
+    assert result["status"] == "BLOCKED"
+    assert before["m5g_input_identity"] == "MATCHED"
+    assert before["matched_m5g_input_count"] == 2
+    assert result["m5g_input_identity"] == "BLOCKED"
+    assert result["matched_m5g_input_count"] == 1
+    assert result["expected_output_count"] == 4
+    assert any("当前 M5g 输入 product_sha256" in error for error in result["errors"])
+    assert any("当前 M5g 输入 request_sha256" in error for error in result["errors"])
+
+
+def test_m6_gate_rejects_journal_change_between_reads(tmp_path, monkeypatch):
+    bundle = _bundle(tmp_path, monkeypatch)
+    original_load_scope = validate_m6_cohort.load_batch_scope
+
+    def mutate_before_scope(path):
+        path.write_bytes(path.read_bytes() + b"\n")
+        return original_load_scope(path)
+
+    monkeypatch.setattr(validate_m6_cohort, "load_batch_scope", mutate_before_scope)
+    with pytest.raises(M6ValidationError, match="账本在读取过程中变化"):
         _validate(bundle)

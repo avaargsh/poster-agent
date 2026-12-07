@@ -53,6 +53,7 @@ IMAGE_TYPES = {
 }
 SKU_ID = re.compile(r"^[A-Za-z0-9_-]{2,64}$")
 MAX_ROWS = 100
+MAX_MANIFEST_BYTES = 1024 * 1024
 SCHEMA = "m5g-1"
 
 
@@ -96,15 +97,21 @@ def preflight(csv_path: Path) -> tuple[str, list[dict]]:
     if not csv_path.is_file():
         raise BatchError("CSV 清单必须是普通文件")
     base = csv_path.parent
-    raw_csv = csv_path.read_bytes()
-    with csv_path.open(encoding="utf-8-sig", newline="") as handle:
-        reader = csv.DictReader(handle)
+    # Hash and parse the same bounded snapshot, never a second file read.
+    with csv_path.open("rb") as handle:
+        raw_csv = handle.read(MAX_MANIFEST_BYTES + 1)
+    if not 0 < len(raw_csv) <= MAX_MANIFEST_BYTES:
+        raise BatchError("CSV 清单为空或超过 1 MiB")
+    try:
+        reader = csv.DictReader(io.StringIO(raw_csv.decode("utf-8-sig"), newline=""), strict=True)
         columns = reader.fieldnames
         if not columns or not REQUIRED.issubset(columns):
             raise BatchError("CSV 必须包含 sku_id, product_image, title, price")
         if len(set(columns)) != len(columns) or set(columns) - ALLOWED:
             raise BatchError("CSV 含重复或不支持的列；禁止设置 background_mode")
         records = list(reader)
+    except (UnicodeDecodeError, csv.Error) as exc:
+        raise BatchError("CSV 清单不是合法 UTF-8 CSV") from exc
     if not records or len(records) > MAX_ROWS:
         raise BatchError("每个批次应包含 1–100 行 SKU")
 
