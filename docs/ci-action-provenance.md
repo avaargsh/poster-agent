@@ -11,3 +11,9 @@ The four major tags below were resolved using each official upstream Git tag API
 | actions/setup-python@v5 | [a26af69be951a213d495a4c3e4e4022e16d87065](https://github.com/actions/setup-python/commit/a26af69be951a213d495a4c3e4e4022e16d87065) |
 
 27 references are changed; all 33 explicit external step references across 10 workflows now use full commit SHAs. This is a reference integrity measure, not a vulnerability scan, transitive action audit, immutable runner or image guarantee. No major-version upgrade. Review upstream changes and compatibility before refreshing any pin; rerun affected exact-head lanes. GPU/model workflows remain opt-in and must not be executed merely to validate a pin. Base images, OS packages, SBOM and scanner coverage are separate work under #289.
+
+The repository-wide checkout contract also checks both YAML extensions and requires
+`persist-credentials: false` at every `actions/checkout` step, including the
+manually dispatched real OCR workflow. Checkout uses its token transiently to
+fetch the repository; later steps must not inherit checkout's stored credentials.
+This policy check does not start any inference workflow.
