@@ -290,7 +290,7 @@ def test_review_preparation_rejects_journal_change_after_scope_snapshot(tmp_path
 
     def mutate_after_scope(path):
         scope = original_load_scope(path)
-        path.write_bytes(path.read_bytes() + b"\\n")
+        path.write_bytes(path.read_bytes() + b"\n")
         return scope
 
     monkeypatch.setattr(prepare_m6_review, "load_batch_scope", mutate_after_scope)
