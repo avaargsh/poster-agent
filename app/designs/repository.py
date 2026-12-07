@@ -1532,9 +1532,7 @@ class DesignRepository:
         if head >= MAX_VERSIONED_REVISIONS:
             raise InvalidCommandError("VERSIONED_HISTORY_LIMIT")
         if profile is None:
-            raise InvalidCommandError(
-                "brand preview unavailable", code="BRAND_PREVIEW_UNAVAILABLE"
-            )
+            raise InvalidCommandError("brand preview unavailable", code="BRAND_PREVIEW_UNAVAILABLE")
         if brand_registry is None:
             raise BrandRegistryUnavailable()
         policy = root.document.brand_policy
