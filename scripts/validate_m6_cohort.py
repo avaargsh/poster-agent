@@ -8,8 +8,6 @@ calls a model, uploads files, or computes a product-quality score.
 from __future__ import annotations
 
 import argparse
-import csv
-import hashlib
 import io
 import json
 import os
@@ -23,9 +21,9 @@ from PIL import Image
 
 from app import storage
 from app.batch_artifact_integrity import BatchArtifactIntegrityError, verify_batch_artifact
-from app.strict_json import loads_strict_json
 from evals.native_batch_scope import load_batch_scope
 from scripts.m5g_input_identity import mismatched_inputs
+from scripts.m6_evidence_io import M6ValidationError, _read_csv, _read_json, _sha
 from scripts.m6_registry import (
     MIN_SKUS,
     REGISTRY_FIELDS,
@@ -96,57 +94,8 @@ FIELD_LABELS = (
 )
 
 
-class M6ValidationError(ValueError):
-    """A local evidence package cannot be validated safely."""
-
-
-def _sha(raw: bytes) -> str:
-    return hashlib.sha256(raw).hexdigest()
-
-
 def _is_sha(value: str) -> bool:
     return bool(SHA.fullmatch(value or ""))
-
-
-def _read_csv(path: Path, fields: tuple[str, ...], label: str):
-    path = path.resolve(strict=True)
-    raw = path.read_bytes()
-    if not raw or len(raw) > 2_000_000:
-        raise M6ValidationError(f"{label} CSV 为空或超过 2 MB")
-    try:
-        # One bounded byte snapshot serves both the digest and the parser.
-        # Reopening path here could parse a different CSV than the hashed one.
-        reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
-        header = reader.fieldnames
-        if not header or len(header) != len(set(header)) or set(header) != set(fields):
-            raise M6ValidationError(
-                f"{label} CSV 表头不匹配；缺失列={sorted(set(fields) - set(header or []))}，"
-                f"额外列={sorted(set(header or []) - set(fields))}"
-            )
-        rows = []
-        for line, row in enumerate(reader, start=2):
-            if None in row or any(value is None for value in row.values()):
-                raise M6ValidationError(f"{label} CSV 第 {line} 行列数与表头不一致")
-            rows.append({key: (value or "").strip() for key, value in row.items()})
-    except (UnicodeDecodeError, csv.Error) as exc:
-        raise M6ValidationError(f"{label} CSV 不是合法 UTF-8 CSV") from exc
-    if not rows:
-        raise M6ValidationError(f"{label} CSV 没有数据行")
-    return path, rows, _sha(raw)
-
-
-def _read_json(path: Path, label: str) -> tuple[Path, dict, str]:
-    path = path.resolve(strict=True)
-    raw = path.read_bytes()
-    if not raw or len(raw) > 2_000_000:
-        raise M6ValidationError(f"{label} JSON 为空或超过 2 MB")
-    try:
-        value = loads_strict_json(raw)
-    except (UnicodeDecodeError, ValueError) as exc:
-        raise M6ValidationError(f"{label} 不是严格合法 UTF-8 JSON：{exc}") from exc
-    if not isinstance(value, dict):
-        raise M6ValidationError(f"{label} 顶层必须是 JSON object")
-    return path, value, _sha(raw)
 
 
 def _utc_timestamp(value: str) -> bool:
