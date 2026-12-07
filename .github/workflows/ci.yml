@@ -175,6 +175,7 @@ jobs:
           enable-cache: true
           cache-dependency-glob: candidate/uv.lock
       - name: Install the shared locked CPU environment
+        id: controlled_environment
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_HEAD"
           test "$(git -C ../reference rev-parse HEAD)" = "$REFERENCE_HEAD"
@@ -207,6 +208,26 @@ jobs:
             --output-dir "$EVIDENCE_DIR/experiment" \
             --rounds 2
           test -s "$EVIDENCE_DIR/experiment/controlled_summary.json"
+      - name: Compare exact historical PNG bytes and decoded pixels
+        if: ${{ !cancelled() && steps.controlled_environment.outcome == 'success' }}
+        env:
+          PIXEL_DIR: ${{ runner.temp }}/template-raster-pixel-probe
+        run: |
+          mkdir -p "$PIXEL_DIR/home"
+          cd "$GITHUB_WORKSPACE/reference"
+          env -i PATH=/usr/bin:/bin HOME="$PIXEL_DIR/home" LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ=UTC \
+            "$GITHUB_WORKSPACE/candidate/.venv/bin/python" -I -B \
+            "$GITHUB_WORKSPACE/candidate/scripts/probe_template_raster_pixels.py" \
+            > "$PIXEL_DIR/probe.tmp"
+          mv "$PIXEL_DIR/probe.tmp" "$PIXEL_DIR/probe.json"
+      - name: Archive synthetic PNG and RGBA digests
+        if: ${{ !cancelled() && steps.controlled_environment.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: template-raster-pixel-probe-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/template-raster-pixel-probe/probe.json
+          if-no-files-found: warn
+          retention-days: 3
       - name: Archive controlled synthetic measurements and diagnostics
         if: ${{ always() }}
         uses: actions/upload-artifact@v4

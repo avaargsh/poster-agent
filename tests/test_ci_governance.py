@@ -177,3 +177,17 @@ def test_controlled_benchmark_is_independent_and_pins_both_worktrees():
         prefix + "experiment/*/verified_summary.json",
         prefix + "experiment/controlled_summary.json",
     ]
+
+
+def test_pixel_probe_is_separate_from_timing_and_historical_gate():
+    job = workflow("ci.yml")["jobs"]["controlled-template-benchmark"]
+    steps = job["steps"]
+    timing = next(step for step in steps if "execute alternating" in step["name"])
+    probe = next(step for step in steps if "decoded pixels" in step["name"])
+    upload = next(step for step in steps if "RGBA digests" in step["name"])
+    assert steps.index(timing) < steps.index(probe) < steps.index(upload)
+    assert probe["if"] == "${{ !cancelled() && steps.controlled_environment.outcome == 'success' }}"
+    assert 'cd "$GITHUB_WORKSPACE/reference"' in probe["run"]
+    assert "candidate/scripts/probe_template_raster_pixels.py" in probe["run"]
+    assert upload["with"]["path"].endswith("/template-raster-pixel-probe/probe.json")
+    assert "raster-pixel-probe" not in steps[-1]["with"]["path"]
