@@ -51,7 +51,12 @@ class TextRasterPlan:
 
 
 def _layer(
-    font: ImageFont.FreeTypeFont, item: SlotLayout, geom: GeometrySlot, color: str
+    font: ImageFont.FreeTypeFont,
+    item: SlotLayout,
+    geom: GeometrySlot,
+    color: str,
+    *,
+    retained_images: list[Image.Image] | None = None,
 ) -> TextLayer:
     # Validate each line on an expanded canvas, before cropping to the slot.
     # Reject bounds outside the guard as well as actual ink outside the slot.
@@ -93,7 +98,7 @@ def _layer(
     buf = BytesIO()
     image.save(buf, format="PNG", optimize=False, compress_level=9)
     png = buf.getvalue()
-    return TextLayer(
+    layer = TextLayer(
         geom.slot_id,
         item.role,
         geom.x,
@@ -106,6 +111,13 @@ def _layer(
         hashlib.sha256(png).hexdigest(),
         png,
     )
+    # The private compositor owns retained images until the final canvas is saved.
+    # Public callers still receive only the immutable layer PNG and digests.
+    if retained_images is not None:
+        retained_images.append(image)
+    else:
+        image.close()
+    return layer
 
 
 def render_text_layers(
@@ -126,13 +138,17 @@ def _render_text_layers(
     product: bytes,
     profile: FontProfile,
     colors: dict[str, str],
+    *,
+    retained_images: list[Image.Image] | None = None,
 ) -> TextRasterPlan:
     try:
         plan, fonts = _plan_template_layout_with_fonts(catalog, pin, inputs, product, profile)
         record = catalog.resolve(pin)
         slots = {slot.slot_id: slot for slot in record.slots}
         layers = tuple(
-            _layer(font, item, slots[item.slot_id], colors[item.role])
+            _layer(
+                font, item, slots[item.slot_id], colors[item.role], retained_images=retained_images
+            )
             for item, font in zip(plan.text, fonts, strict=True)
         )
     except (PlanError, FontProfileError, OSError) as exc:

@@ -60,7 +60,8 @@ def compose_template_png(
     catalog: Catalog, pin: TemplateBinding, facts: TemplateInputs, raw: bytes, profile: FontProfile
 ) -> PosterComposite:
     """Return a transient composite, not a saved document or approved export."""
-    return _compose(catalog, pin, facts, raw, profile, _BACKGROUND, _COLORS)
+    poster, _ = _compose(catalog, pin, facts, raw, profile, _BACKGROUND, _COLORS)
+    return poster
 
 
 def _compose(
@@ -71,14 +72,19 @@ def _compose(
     profile: FontProfile,
     background: tuple[int, int, int, int],
     colors: dict[str, str],
-) -> PosterComposite:
+    *,
+    include_pixel_digest: bool = False,
+) -> tuple[PosterComposite, str | None]:
     if type(catalog) is not Catalog:
         raise CompositeError("trusted catalog required")
+    retained_images: list[Image.Image] = []
     try:
         record = catalog.resolve(pin)
         if record.width * record.height > _MAX_PAGE_PIXELS:
             raise CompositeError("canvas exceeds pixel limit")
-        raster = _render_text_layers(catalog, pin, facts, raw, profile, colors)
+        raster = _render_text_layers(
+            catalog, pin, facts, raw, profile, colors, retained_images=retained_images
+        )
         slot = next(item for item in record.slots if item.role == "product")
         stream = BytesIO()
         with (
@@ -91,20 +97,25 @@ def _compose(
             x = slot.x + (slot.width - width) // 2
             y = slot.y + (slot.height - height) // 2
             canvas.alpha_composite(thumbnail, (x, y))
-            for layer in raster.layers:
-                with Image.open(BytesIO(layer.png), formats=["PNG"]) as image:
-                    canvas.alpha_composite(image, (layer.x, layer.y))
+            for layer, image in zip(raster.layers, retained_images, strict=True):
+                canvas.alpha_composite(image, (layer.x, layer.y))
             # A fresh canvas contains no uploaded photo metadata.
             canvas.save(stream, "PNG", optimize=False)
+            pixel_sha256 = (
+                hashlib.sha256(canvas.tobytes()).hexdigest() if include_pixel_digest else None
+            )
     except CompositeError:
         raise
     except (OSError, SyntaxError, ValueError) as exc:
         raise CompositeError("poster candidate could not be composed") from exc
+    finally:
+        for image in retained_images:
+            image.close()
 
     if not 0 < stream.tell() <= _MAX_PNG_BYTES:
         raise CompositeError("candidate PNG size outside supported limit")
     png = stream.getvalue()
-    return PosterComposite(
+    poster = PosterComposite(
         width=record.width,
         height=record.height,
         document_id=raster.plan.document_id,
@@ -115,6 +126,7 @@ def _compose(
         png_sha256=hashlib.sha256(png).hexdigest(),
         png=png,
     )
+    return poster, pixel_sha256
 
 
 @dataclass(frozen=True)
@@ -173,11 +185,18 @@ def compose_branded_template_png(
     ):
         raise CompositeError("brand text contrast below candidate minimum")
     colors = {"title": palette.foreground, "price": palette.accent, "cta": palette.foreground}
-    poster = _compose(
-        catalog, pin, facts, raw, profile, ImageColor.getcolor(palette.background, "RGBA"), colors
+    poster, pixel_sha256 = _compose(
+        catalog,
+        pin,
+        facts,
+        raw,
+        profile,
+        ImageColor.getcolor(palette.background, "RGBA"),
+        colors,
+        include_pixel_digest=True,
     )
-    with Image.open(BytesIO(poster.png), formats=["PNG"]) as bitmap:
-        pixel_sha256 = hashlib.sha256(bitmap.tobytes()).hexdigest()
+    if pixel_sha256 is None:
+        raise CompositeError("candidate pixel digest missing")
     receipt = branded_candidate_digest(
         brand=checked.binding,
         font_fingerprint=profile.fingerprint,

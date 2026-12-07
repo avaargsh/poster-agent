@@ -8,11 +8,12 @@ import test_design_template_layout_plan as layout_fixtures
 from fontTools.ttLib import TTFont
 from PIL import Image, ImageColor
 
+from app.designs import poster_composite
 from app.designs.brand_kit import BrandKit, BrandLogo, BrandPalette
 from app.designs.font_profile import FontProfile
 from app.designs.poster_composite import CompositeError, compose_branded_template_png
 from app.designs.template_catalog import builtin_catalog
-from app.designs.text_raster import render_text_layers
+from app.designs.text_raster import _render_text_layers, render_text_layers
 
 profile = layout_fixtures.profile
 product = layout_fixtures.product
@@ -44,16 +45,33 @@ def kit():
 
 
 @pytest.mark.parametrize("index", range(6))
-def test_actual_brand_pixels(brand_face, kit, index):
+def test_actual_brand_pixels(brand_face, kit, index, monkeypatch):
     catalog = builtin_catalog()
     pin = catalog.bindings()[index]
     raw, facts = product()
     result = compose_branded_template_png(
         catalog, pin, facts, raw, brand_face, kit=kit, brand_pin=kit.binding
     )
-    assert result == compose_branded_template_png(
-        catalog, pin, facts, raw, brand_face, kit=kit, brand_pin=kit.binding
-    )
+    colors = {
+        "title": kit.palette.foreground,
+        "price": kit.palette.accent,
+        "cta": kit.palette.foreground,
+    }
+    layers = _render_text_layers(catalog, pin, facts, raw, brand_face, colors)
+    forbidden_pngs = {layer.png for layer in layers.layers}
+    forbidden_pngs.add(result.poster.png)
+    original_open = Image.open
+
+    def reject_redundant_decode(fp, *args, **kwargs):
+        if isinstance(fp, BytesIO) and fp.getvalue() in forbidden_pngs:
+            pytest.fail("fresh text layer or final PNG must not be decoded a second time")
+        return original_open(fp, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Image, "open", reject_redundant_decode)
+        assert result == compose_branded_template_png(
+            catalog, pin, facts, raw, brand_face, kit=kit, brand_pin=kit.binding
+        )
     assert result.brand == kit.binding
     assert result.font_fingerprint == brand_face.fingerprint
     assert len(result.receipt_sha256) == 64
@@ -121,3 +139,37 @@ def test_brand_rejects_incompatible_policy(profile, brand_face, kit, kind):
         compose_branded_template_png(
             catalog, pin, facts, raw, brand_face, kit=kit, brand_pin=brand_pin
         )
+
+
+@pytest.mark.parametrize("fail_after_raster", [False, True])
+def test_composer_releases_retained_images(brand_face, kit, monkeypatch, fail_after_raster):
+    catalog = builtin_catalog()
+    pin = catalog.bindings()[0]
+    raw, facts = product()
+    retained = []
+    original_render = poster_composite._render_text_layers
+
+    def track(*args, **kwargs):
+        images = kwargs["retained_images"]
+        try:
+            result = original_render(*args, **kwargs)
+            if fail_after_raster:
+                raise ValueError("injected failure after raster")
+            return result
+        finally:
+            retained.extend(images)
+
+    monkeypatch.setattr(poster_composite, "_render_text_layers", track)
+    if fail_after_raster:
+        with pytest.raises(CompositeError, match="could not be composed"):
+            compose_branded_template_png(
+                catalog, pin, facts, raw, brand_face, kit=kit, brand_pin=kit.binding
+            )
+    else:
+        compose_branded_template_png(
+            catalog, pin, facts, raw, brand_face, kit=kit, brand_pin=kit.binding
+        )
+    assert retained
+    for image in retained:
+        with pytest.raises(ValueError, match="closed image"):
+            image.getbbox()

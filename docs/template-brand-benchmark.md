@@ -123,3 +123,116 @@ key together for version tracking.
 For a previously issued, unnumbered CSV, manually verify its pack first and
 then add `--allow-legacy-unbound`. Do not paste unverified old scores into a
 new numbered sheet. A bound sheet always requires its matching key.
+
+## Observed editing effort (separate paired study)
+
+Do not use the visual ballot's `edits_needed` estimates as observed correction
+steps. Use the same committed review pack for a separate local task study.
+An organizer keeps the reveal key and privately prepares one sheet per
+pseudonymous operator (use different tokens, not real names):
+
+```bash
+python -m scripts.summarize_template_edit_study prepare \
+  --key private-key.json --operator-id op-01 --output tasks-op-01.csv
+```
+
+For each case, reconstruct the two exact editable starting snapshots from the
+same synthetic brief, brand and template pins. Verify the starting render
+against the review-pack image before timing; if it cannot be reconstructed,
+record `SKIP` rather than presenting it as a comparable task. Keep model
+providers disabled. Balance A-first and B-first across cases and operators;
+the editing interface may reveal the method, so this is not a blinded
+interaction study.
+
+Use the same acceptance rubric for both sides (readable title, correct
+price/CTA, protected product and compliant brand). Predefine a time limit.
+Start the timer at task display and stop at completion or failure. Count every
+intentional editing action, including rejected edits, undo and retry; count
+neither navigation nor the final review click. Record elapsed milliseconds,
+not estimates. Mark `COMPLETED` only after separate human review of the
+resulting PNG against the rubric, `FAILED` for an attempted but unfinished
+or rejected result, and `SKIP` for an unattempted task. For each attempted
+side retain the initial snapshot, trace (including action count, timer and
+review outcome), and final PNG if produced; enter their SHA-256 values.
+A completed task must have a final PNG digest. Skips have no measurements or
+receipts. The sheet requires explicit outcomes for both sides of every case
+and consecutive attempt order within each case.
+
+After completing the sheets, privately run:
+
+```bash
+python -m scripts.summarize_template_edit_study report \
+  --key private-key.json --tasks tasks-op-01.csv --tasks tasks-op-02.csv \
+  --output private-edit-summary.json
+```
+
+The CLI refuses unbound/cross-pack sheets, missing/duplicate tasks, duplicate
+operator tokens, invalid outcomes and receipts, and existing output files.
+It reports completion/failure/skip denominators and attempted cost totals
+(including failures); paired candidate-minus-baseline effort deltas use only
+both-completed pairs and weight each comparable case equally. Empty comparable
+sets yield null, not zero. Keep task traces, source/final snapshots, completed
+sheets and reveal keys private. Digests are locally recorded claims, not proof
+of actual interactions or independent review; verify their bytes and review
+outcomes separately. No actual human results, OCR/VLM quality, approval or
+production readiness are asserted by the collector or its synthetic tests.
+
+### Optional receipt-byte verification
+
+For each attempted task, keep private files under
+`<evidence-dir>/<operator_id>/<case_id>/<side>/`: `start.json`,
+`trace.json`, and `final.png` (required for COMPLETED, optional for FAILED).
+The trace JSON must have integer `schema_version: 1` and a `task` object
+containing every normalized CSV field except `task_trace_sha256`, with string
+values. Other private trace fields may be retained. Hash the trace file only
+after writing it; this avoids a self-referential digest.
+
+```bash
+python -m scripts.summarize_template_edit_study report \\
+  --key private-key.json --tasks tasks-op-01.csv \\
+  --evidence-dir private-receipts --output verified-edit-summary.json
+```
+
+Without the option, reports explicitly say `SYNTAX_ONLY`. With it, all
+attempted rows must match actual file bytes and trace task metadata before any
+report is written; an all-skip study says `NO_ATTEMPTS`. The report records
+`verified_attempts` but no operator identifiers or private paths. Files are
+bounded and symlinks refused. Use a private directory that is not being
+modified concurrently; this is not a hostile filesystem sandbox. This checks
+byte consistency and row binding, not valid PNG decoding, snapshot semantics,
+trace event truth, identity of a human, or independent quality acceptance.
+Keep these separate gates open.
+
+### Historical synthetic replay file-identity check
+
+The checked-in `docs/examples/template-replay-reference.synthetic.json` pins six
+regression cases (one per candidate layout) from historical CPU archive
+[16026481521](https://github.com/avaargsh/poster-agent/actions/runs/47742458336/artifacts/16026481521).
+The twelve hashes were independently cross-checked against the archived CSV.
+The manifest is historical evidence, not a new render, a human review pack,
+or a production baseline.
+
+After independently reconstructing and rendering persisted initial designs
+under the recorded environment, save the actual PNG files in a private
+directory as `<case_id>/baseline.png` and `<case_id>/candidate.png`.
+
+```bash
+uv run --no-sync python -m scripts.verify_template_replay \
+  --reference docs/examples/template-replay-reference.synthetic.json \
+  --reference-sha256 e94ece1c9f99b2b505123e410885cc70b875e80c90a0323daab06fb62196bff7 \
+  --render-dir /path/to/private/reconstructed-renders
+```
+
+Use an independently recorded manifest pin, not a hash derived from a possibly
+modified manifest at verification time. Success establishes twelve matching PNG
+file identities and decoded dimensions, not render execution provenance,
+editable snapshot identity, human work, or release readiness. Missing images
+or mismatched bytes remain unverified; never substitute fixture images or
+change expected hashes to force a pass. The archive contains digests, not PNGs.
+
+For hosted historical replay, apply `ci:template-replay`. If that label event
+produces no workflow record, keep the opt-in label and explicitly reapply
+`ci:benchmark`. That existing trigger runs the ordinary CPU benchmark and the
+separate historical replay job. Remove `ci:template-replay` after the specialist
+run is recorded so later ordinary benchmarks do not request historical replay.
+Do not interpret a missing or skipped job as a passing historical replay.
