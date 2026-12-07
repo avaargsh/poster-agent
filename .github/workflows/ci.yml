@@ -111,7 +111,9 @@ jobs:
     if: >-
       ${{ github.event_name == 'pull_request' &&
           github.event.action == 'labeled' &&
-          github.event.label.name == 'ci:template-replay' &&
+          (github.event.label.name == 'ci:template-replay' ||
+           (github.event.label.name == 'ci:benchmark' &&
+            contains(github.event.pull_request.labels.*.name, 'ci:template-replay'))) &&
           github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     timeout-minutes: 20

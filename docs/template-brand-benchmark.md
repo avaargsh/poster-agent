@@ -229,3 +229,10 @@ file identities and decoded dimensions, not render execution provenance,
 editable snapshot identity, human work, or release readiness. Missing images
 or mismatched bytes remain unverified; never substitute fixture images or
 change expected hashes to force a pass. The archive contains digests, not PNGs.
+
+For hosted historical replay, apply `ci:template-replay`. If that label event
+produces no workflow record, keep the opt-in label and explicitly reapply
+`ci:benchmark`. That existing trigger runs the ordinary CPU benchmark and the
+separate historical replay job. Remove `ci:template-replay` after the specialist
+run is recorded so later ordinary benchmarks do not request historical replay.
+Do not interpret a missing or skipped job as a passing historical replay.
