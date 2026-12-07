@@ -221,6 +221,8 @@ jobs:
     steps:
       - name: Checkout source (PR merge ref or manually dispatched ref)
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Record tested merge-ref identity
         if: ${{ github.event_name == 'pull_request' }}
         run: |
@@ -297,6 +299,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
       - name: Verify exact PR head and rerun locked quick suite
         if: ${{ github.event_name == 'pull_request' }}
         run: |
@@ -330,6 +333,8 @@ jobs:
     steps:
       - name: Checkout PR merge ref or manually dispatched ref
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Setup project Node version and dependency cache
         uses: actions/setup-node@v4
         with:
@@ -370,6 +375,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
       - name: Test and build exact PR head
         if: ${{ github.event_name == 'pull_request' }}
         run: |
@@ -421,6 +427,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
       - name: Setup pinned uv and dependency cache
         uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
