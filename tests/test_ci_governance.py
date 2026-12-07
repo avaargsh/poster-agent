@@ -129,6 +129,7 @@ def test_ci_checkout_steps_do_not_persist_repository_credentials():
             if step.get("uses", "").startswith("actions/checkout@"):
                 assert step.get("with", {}).get("persist-credentials") == "false", job_name
 
+
 def test_external_workflow_actions_use_full_commit_shas():
     import re
 
