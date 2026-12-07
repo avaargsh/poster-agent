@@ -347,6 +347,95 @@ jobs:
           path: ${{ runner.temp }}/cpu-runtime-inventory/
           if-no-files-found: error
           retention-days: 7
+      - name: Generate standard SBOMs from exact local CPU image
+        if: ${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'ci:container' && github.event.pull_request.head.repo.full_name == github.repository }}
+        timeout-minutes: 10
+        shell: bash
+        env:
+          SBOM_DIR: ${{ runner.temp }}/cpu-sbom
+          INVENTORY_DIR: ${{ runner.temp }}/cpu-runtime-inventory
+          SYFT_CHECK_FOR_APP_UPDATE: "false"
+          SYFT_VERSION: "1.54.0"
+          SYFT_ARCHIVE_SHA256: "54a87372498168b2d033e876fd41fa4e8035b872699e525a57046e1f2f09c860"
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          mkdir "$SBOM_DIR"
+          tool_dir="$(mktemp -d)"
+          trap 'rm -rf "$tool_dir"' EXIT
+          archive="syft_${SYFT_VERSION}_linux_amd64.tar.gz"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --max-time 120 \
+            "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/$archive" \
+            -o "$tool_dir/$archive"
+          printf '%s  %s\n' "$SYFT_ARCHIVE_SHA256" "$tool_dir/$archive" | sha256sum --check
+          tar -xOzf "$tool_dir/$archive" syft > "$tool_dir/syft"
+          chmod 0755 "$tool_dir/syft"
+          "$tool_dir/syft" version > "$SBOM_DIR/syft-version.txt"
+          image_id="$(sed -n 's/^image_id=//p' "$INVENTORY_DIR/identity.txt")"
+          [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+          test "$(docker inspect --format '{{.Image}}' "$(docker compose ps -q poster)")" = "$image_id"
+          "$tool_dir/syft" scan "docker:$image_id" \
+            -o "syft-json=$SBOM_DIR/syft.json" \
+            -o "spdx-json@2.3=$SBOM_DIR/spdx.json" \
+            -o "cyclonedx-json@1.6=$SBOM_DIR/cyclonedx.json"
+          cp "$INVENTORY_DIR/identity.txt" "$SBOM_DIR/identity.txt"
+          printf 'syft_version=%s\narchive_sha256=%s\nscan_source=docker:%s\n' "$SYFT_VERSION" "$SYFT_ARCHIVE_SHA256" "$image_id" > "$SBOM_DIR/scanner-identity.txt"
+          python3 - "$SBOM_DIR" "$INVENTORY_DIR" "$image_id" <<'PY'
+          import json
+          import re
+          import sys
+          from collections import Counter
+          from pathlib import Path
+
+          root, inventory = map(Path, sys.argv[1:3])
+          image_id = sys.argv[3]
+          native = json.loads((root / "syft.json").read_text())
+          spdx = json.loads((root / "spdx.json").read_text())
+          cdx = json.loads((root / "cyclonedx.json").read_text())
+          assert native["source"]["type"] == "image"
+          assert native["source"]["metadata"]["imageID"] in (image_id, image_id.removeprefix("sha256:"))
+          assert native["descriptor"]["version"] == "1.54.0"
+          assert native["artifacts"] and spdx["packages"] and cdx["components"]
+          assert spdx["spdxVersion"] == "SPDX-2.3"
+          assert cdx["bomFormat"] == "CycloneDX" and cdx["specVersion"] == "1.6"
+          def canonical(name):
+              return re.sub(r"[-_.]+", "-", name).lower()
+
+          observed = {
+              (canonical(item["name"]), item["version"])
+              for item in native["artifacts"] if item["type"] == "python"
+          }
+          installed = {
+              (canonical(item["name"]), item["version"])
+              for scope in ("system", "app")
+              for item in json.loads((inventory / f"python-{scope}.json").read_text())["distributions"]
+          }
+          missing = sorted(installed - observed)
+          report = {
+              "scope": "local_image_catalog_and_python_inventory_name_version_comparison",
+              "image_id": image_id,
+              "catalog_packages_by_type": dict(sorted(Counter(item["type"] for item in native["artifacts"]).items())),
+              "spdx_package_count": len(spdx["packages"]),
+              "cyclonedx_component_count": len(cdx["components"]),
+              "runtime_python_unique_name_version_count": len(installed),
+              "runtime_python_matched_count": len(installed & observed),
+              "runtime_python_missing": missing,
+              "vulnerability_scan": "NOT_RUN",
+              "full_schema_validation": "NOT_RUN",
+          }
+          (root / "catalog-coverage.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+          assert not missing, f"Python inventory not covered by image catalog: {missing}"
+          print("PASS: exact image identity, standard SBOM format markers and Python inventory coverage")
+          PY
+          (cd "$SBOM_DIR" && sha256sum identity.txt scanner-identity.txt syft-version.txt syft.json spdx.json cyclonedx.json catalog-coverage.json > SHA256SUMS)
+      - name: Archive CPU image SBOM evidence
+        if: ${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'ci:container' && github.event.pull_request.head.repo.full_name == github.repository }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cpu-image-sbom-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cpu-sbom/
+          if-no-files-found: error
+          retention-days: 7
       - name: Container logs on failure
         if: failure()
         run: docker compose logs --tail=100 poster
