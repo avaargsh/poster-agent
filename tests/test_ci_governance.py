@@ -149,3 +149,24 @@ def test_real_ocr_checkout_is_read_only_and_manual_only():
     checkouts = [step for step in steps if step.get("uses", "").startswith("actions/checkout@")]
     assert len(checkouts) == 1
     assert checkouts[0]["with"]["persist-credentials"] == "false"
+
+
+def test_repository_checkouts_never_persist_credentials():
+    """Checkout access is transient in every CI lane, including manual jobs."""
+    checkout_locations = []
+    violations = []
+    workflow_dir = ROOT / ".github/workflows"
+    for path in sorted(workflow_dir.iterdir()):
+        if path.suffix not in {".yaml", ".yml"}:
+            continue
+        for job_name, job in workflow(path.name)["jobs"].items():
+            for index, step in enumerate(job.get("steps", []), start=1):
+                action = step.get("uses", "").casefold()
+                if not action.startswith("actions/checkout@"):
+                    continue
+                location = f"{path.name}:{job_name}:{step.get('name') or index}"
+                checkout_locations.append(location)
+                if (step.get("with") or {}).get("persist-credentials") != "false":
+                    violations.append(location)
+    assert checkout_locations, "No checkout actions were checked"
+    assert not violations, "Checkouts must set persist-credentials: false: " + ", ".join(violations)
