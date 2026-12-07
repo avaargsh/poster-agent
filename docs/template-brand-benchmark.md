@@ -236,3 +236,54 @@ produces no workflow record, keep the opt-in label and explicitly reapply
 separate historical replay job. Remove `ci:template-replay` after the specialist
 run is recorded so later ordinary benchmarks do not request historical replay.
 Do not interpret a missing or skipped job as a passing historical replay.
+
+### Durable synthetic benchmark reference (PA-PERF-04)
+
+`docs/examples/template-benchmark-reference.synthetic.json` records the
+historical CPU archive 16026481521 (source d1893d9). The independently
+recorded manifest SHA-256 is
+`01ff51b44c19d1fe6002c7910aa0bba92d0e5cae6e45f9e0b4d591db9b60bda6`.
+This reference remains available after the three-day Actions artifact
+retention period. It contains only synthetic evidence commitments, not
+original images, customer data, or human-study material.
+
+For each cohort, parse the CSV into a mapping keyed by unique case ID,
+retaining every original string field except the two `*_latency_ms`
+fields. Parse the summary JSON and remove only the two pipelines'
+`render.latency_ms` objects. Compute SHA-256 over each resulting object
+serialized with Python `json.dumps(sort_keys=True, separators=(",", ":"),
+ensure_ascii=False)` and UTF-8. Validate the dataset identity, all 60
+case rows per cohort, successful renders, PNG digest syntax, model-call
+count zero, profile repeat consistency, and nearest-rank P50/P95
+recomputed from CSV before comparing these commitments. Require the
+recorded lock/font/brand and runtime version identity to match; record
+the candidate checkout and source separately. These are full
+non-latency content commitments, not merely aggregate success counts.
+
+The historical timings are observations, not hard performance budgets.
+A reference mismatch requires explicit investigation and review, not
+automatically refreshing the expected digest. Changes to the rendering
+contract or environment require a separately reviewed new reference.
+A compact manifest does not replace the independently preserved original
+archive, actual PNG reconstruction, or execution provenance.
+
+The CPU benchmark job runs the reference verifier after both cohorts and
+before archiving evidence. It pins Python 3.12.16 and the manifest SHA-256
+above, and binds the report to the actual checkout and requested source.
+The original six-file `template-brand-benchmark` artifact is still uploaded
+on failure for diagnosis. The separate `template-benchmark-reference-report`
+artifact is emitted only after a successful verification; a failed gate
+must fail the job and must not publish a verified summary.
+
+Run the equivalent check on a trusted local benchmark directory:
+
+```bash
+uv run --no-sync python -m scripts.verify_template_benchmark_reference \
+  --reference docs/examples/template-benchmark-reference.synthetic.json \
+  --reference-sha256 01ff51b44c19d1fe6002c7910aa0bba92d0e5cae6e45f9e0b4d591db9b60bda6 \
+  --benchmark-dir "$BENCHMARK_DIR" \
+  --source "$SOURCE_HEAD" --checkout "$CHECKOUT_SHA"
+```
+
+This is a synthetic consistency gate, not a hard timing budget or a claim
+of production readiness. A skipped job or missing report is not a pass.
