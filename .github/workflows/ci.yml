@@ -134,6 +134,92 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  controlled-template-benchmark:
+    # Small two-round pilot, same runner and shared interpreter for both exact sources.
+    # Independent opt-in: no automatic reruns, model calls, GPU or deployment.
+    if: >-
+      ${{ github.event_name == 'pull_request' &&
+          github.event.action == 'labeled' &&
+          github.event.label.name == 'ci:controlled-benchmark' &&
+          github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    concurrency:
+      group: controlled-template-benchmark-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    env:
+      UV_PYTHON: "3.12.16"
+      SOURCE_HEAD: ${{ github.event.pull_request.head.sha }}
+      REFERENCE_HEAD: d1893d94cb8cabe69a95ebe6f4410f52345f17fa
+      EVIDENCE_DIR: ${{ runner.temp }}/controlled-template-benchmark
+    defaults:
+      run:
+        shell: bash
+        working-directory: candidate
+    steps:
+      - name: Checkout exact PR source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: candidate
+          persist-credentials: false
+      - name: Checkout pinned historical source
+        uses: actions/checkout@v4
+        with:
+          ref: d1893d94cb8cabe69a95ebe6f4410f52345f17fa
+          path: reference
+          persist-credentials: false
+      - name: Setup pinned uv
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: true
+          cache-dependency-glob: candidate/uv.lock
+      - name: Install the shared locked CPU environment
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_HEAD"
+          test "$(git -C ../reference rev-parse HEAD)" = "$REFERENCE_HEAD"
+          cmp uv.lock ../reference/uv.lock
+          cmp pyproject.toml ../reference/pyproject.toml
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk fontconfig libcairo2
+          uv python install "$UV_PYTHON"
+          uv lock --check
+          # Dependencies only; each Python subprocess imports from its own checkout.
+          uv sync --locked --extra mcp --extra raster --no-install-project
+          uv --offline --no-cache sync --locked --extra mcp --extra raster --no-install-project --check
+      - name: Record runner and execute alternating verified CPU measurements
+        run: |
+          mkdir "$EVIDENCE_DIR"
+          {
+            printf 'source=%s\nreference=%s\nworkflow_checkout=%s\n' "$SOURCE_HEAD" "$REFERENCE_HEAD" "$GITHUB_SHA"
+            printf 'run_id=%s\nrun_attempt=%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+            uname -srmo
+            lscpu
+            dpkg-query -W fonts-noto-cjk fontconfig libcairo2
+            uv --offline run --no-sync python --version
+          } > "$EVIDENCE_DIR/host_identity.txt"
+          uv --offline run --no-sync python -m scripts.run_controlled_template_benchmark \
+            --reference-worktree "$GITHUB_WORKSPACE/reference" \
+            --candidate-worktree "$GITHUB_WORKSPACE/candidate" \
+            --candidate-sha "$SOURCE_HEAD" \
+            --output-dir "$EVIDENCE_DIR/experiment" \
+            --rounds 2
+          test -s "$EVIDENCE_DIR/experiment/controlled_summary.json"
+      - name: Archive controlled synthetic measurements and diagnostics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: controlled-template-benchmark-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/controlled-template-benchmark/host_identity.txt
+            ${{ runner.temp }}/controlled-template-benchmark/experiment/*/*.log
+            ${{ runner.temp }}/controlled-template-benchmark/experiment/*/records/
+            ${{ runner.temp }}/controlled-template-benchmark/experiment/*/verified_summary.json
+            ${{ runner.temp }}/controlled-template-benchmark/experiment/controlled_summary.json
+          if-no-files-found: warn
+          retention-days: 3
+
   template-snapshot-replay:
     # Historical evidence gate, independent of the ordinary CPU benchmark.
     # Explicit same-repository PR label only; no model calls or deployment.

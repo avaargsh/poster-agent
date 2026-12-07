@@ -119,3 +119,57 @@ def test_locked_install_supports_source_heads_before_the_mcp_extra(tmp_path, has
         "lock --check",
         "sync --locked" + (" --extra mcp" if has_mcp else ""),
     ]
+
+
+def test_controlled_benchmark_is_independent_and_pins_both_worktrees():
+    ci = workflow("ci.yml")
+    assert ci["permissions"] == {"contents": "read"}
+    job = ci["jobs"]["controlled-template-benchmark"]
+    assert " ".join(job["if"].split()) == (
+        "${{ github.event_name == 'pull_request' && "
+        "github.event.action == 'labeled' && "
+        "github.event.label.name == 'ci:controlled-benchmark' && "
+        "github.event.pull_request.head.repo.full_name == github.repository }}"
+    )
+    reference = "d1893d94cb8cabe69a95ebe6f4410f52345f17fa"
+    assert job["env"]["SOURCE_HEAD"] == SOURCE_HEAD
+    assert job["env"]["REFERENCE_HEAD"] == reference
+    assert job["defaults"]["run"]["working-directory"] == "candidate"
+    steps = job["steps"]
+    checkouts = [
+        step["with"] for step in steps if step.get("uses", "").startswith("actions/checkout@")
+    ]
+    assert checkouts == [
+        {"ref": SOURCE_HEAD, "path": "candidate", "persist-credentials": "false"},
+        {"ref": reference, "path": "reference", "persist-credentials": "false"},
+    ]
+    commands = "\n".join(step.get("run", "") for step in steps)
+    assert "cmp uv.lock ../reference/uv.lock" in commands
+    assert "cmp pyproject.toml ../reference/pyproject.toml" in commands
+    assert "--no-install-project" in commands
+    assert (
+        "uv --offline run --no-sync python -m scripts.run_controlled_template_benchmark" in commands
+    )
+    for argument in (
+        '--reference-worktree "$GITHUB_WORKSPACE/reference"',
+        '--candidate-worktree "$GITHUB_WORKSPACE/candidate"',
+        '--candidate-sha "$SOURCE_HEAD"',
+        '--rounds 2',
+        'test -s "$EVIDENCE_DIR/experiment/controlled_summary.json"',
+    ):
+        assert argument in commands
+    assert "continue-on-error" not in job
+    assert not any(step.get("continue-on-error") for step in steps)
+    upload = steps[-1]
+    assert upload["if"] == "${{ always() }}"
+    assert upload["with"]["name"] == (
+        "controlled-template-benchmark-${{ github.run_id }}-${{ github.run_attempt }}"
+    )
+    prefix = "${{ runner.temp }}/controlled-template-benchmark/"
+    assert upload["with"]["path"].splitlines() == [
+        prefix + "host_identity.txt",
+        prefix + "experiment/*/*.log",
+        prefix + "experiment/*/records/",
+        prefix + "experiment/*/verified_summary.json",
+        prefix + "experiment/controlled_summary.json",
+    ]
