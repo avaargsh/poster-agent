@@ -325,8 +325,16 @@ all six observations against the historical manifest, including the two
 warmups, and recomputes the four measured observations' paired statistics
 from raw CSV data. A failure exits nonzero without emitting a success
 report. For runs with the newer raster diagnostic lane, add
-`--require-raster-identity`; the presence of that record is not independent
-font or native-library attestation. The first pilot predates that record.
+`--require-raster-identity` for the presence check, or
+`--require-complete-raster-record` to require structured successful
+diagnostics: both Regular/Bold font records, consistent family/style match
+flags, file identities and face indices, and recorded Cairo, Fontconfig,
+FreeType, Pixman and libpng16 library identities. The report distinguishes
+`not_recorded`, `collection_error`, `incomplete` and `complete`. A valid
+fallback is reported explicitly rather than inferred to be an exact match.
+Completeness means that the recorded fields are present and well-formed;
+it is not independent font, glyph, library or execution attestation. The
+first pilot predates that record and is rejected by the strict option.
 
 The first pilot passed independent verification: 720 case observations
 (including warmups), 1440 recorded PNG hash fields, 240 measured paired

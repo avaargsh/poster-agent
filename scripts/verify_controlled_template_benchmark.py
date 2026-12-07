@@ -15,6 +15,7 @@ from scripts.compare_template_benchmarks import _CASES, _MEMBERS, _json
 from scripts.controlled_template_benchmark import schedule, summarize
 from scripts.run_controlled_template_benchmark import MANIFEST, PIN, REFERENCE
 from scripts.verify_template_benchmark_reference import verify
+from scripts.verify_template_raster_diagnostics import inspect_raster_record
 
 _MAX_ARCHIVE = 32 * 1024 * 1024
 _MAX_MEMBER = 2 * 1024 * 1024
@@ -39,6 +40,7 @@ def verify_archive(
     attempt: int,
     rounds: int = 2,
     require_raster_identity: bool = False,
+    require_complete_raster_record: bool = False,
 ) -> dict:
     order = schedule(rounds)
     if (
@@ -108,12 +110,12 @@ def verify_archive(
                 f"run_attempt={attempt}",
             ]:
                 raise ValueError("host record identity mismatch")
-            if raster_present:
-                raster = _json((root / _RASTER).read_text())
-                if not isinstance(raster, dict) or type(raster.get("schema")) is not int:
-                    raise ValueError("invalid raster diagnostics")
-                if raster["schema"] != 1:
-                    raise ValueError("unsupported raster diagnostics")
+            raster = _json((root / _RASTER).read_text()) if raster_present else None
+            if raster_present and not isinstance(raster, dict):
+                raise ValueError("invalid raster diagnostics")
+            raster_summary = inspect_raster_record(raster)
+            if require_complete_raster_record and raster_summary["status"] != "complete":
+                raise ValueError("complete raster diagnostic record required")
 
             measured = []
             for folder, pair, side in observations:
@@ -162,6 +164,7 @@ def verify_archive(
         "verified_observations_including_warmups": len(observations),
         "matched_recorded_png_hash_fields": 240 * len(observations),
         "raster_diagnostics_present": raster_present,
+        "raster_diagnostics": raster_summary,
         "cohorts": computed["cohorts"],
         "common_host_verified": False,
         "timing_is_release_gate": False,
@@ -181,6 +184,7 @@ def main():
     parser.add_argument("--attempt", type=int, required=True)
     parser.add_argument("--rounds", type=int, choices=(2, 4, 6), default=2)
     parser.add_argument("--require-raster-identity", action="store_true")
+    parser.add_argument("--require-complete-raster-record", action="store_true")
     args = parser.parse_args()
     try:
         result = verify_archive(
@@ -194,6 +198,7 @@ def main():
             attempt=args.attempt,
             rounds=args.rounds,
             require_raster_identity=args.require_raster_identity,
+            require_complete_raster_record=args.require_complete_raster_record,
         )
     except (OSError, ValueError) as exc:
         parser.exit(2, f"controlled archive rejected: {exc}\n")

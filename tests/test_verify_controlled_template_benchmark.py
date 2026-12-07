@@ -1,5 +1,6 @@
 """Generated archive contracts; these fixtures are not real benchmark runs."""
 
+import copy
 import hashlib
 import json
 import stat
@@ -21,6 +22,40 @@ CANDIDATE = "c" * 40
 CHECKOUT = "d" * 40
 RESULT = "experiment/controlled_summary.json"
 RASTER = "experiment/raster_identity.json"
+
+
+def raster_record():
+    return {
+        "schema": 1,
+        "scope": "synthetic_linux_raster_diagnostics",
+        "fontconfig_matches_are_not_glyph_attestation": True,
+        "cairo_version": "1.18.4",
+        "cairosvg_version": "2.9.1",
+        "requested_font_family": "Noto Sans CJK SC",
+        "fontconfig_matches": [
+            {
+                "requested_style": style,
+                "matched_family": "Noto Sans CJK SC",
+                "matched_style": style,
+                "exact_family_and_style": True,
+                "file_name": f"NotoSansCJK-{style}.ttc",
+                "face_index": 2,
+                "file_sha256": "a" * 64,
+                "fontconfig_diagnostic_present": False,
+            }
+            for style in ("Regular", "Bold")
+        ],
+        "native_libraries": {
+            name + ".2": {"kind": name, "sha256": "b" * 64}
+            for name in (
+                "libcairo.so",
+                "libfreetype.so",
+                "libfontconfig.so",
+                "libpixman-1.so",
+                "libpng16.so",
+            )
+        },
+    }
 
 
 class ControlledArchiveTest(unittest.TestCase):
@@ -153,10 +188,15 @@ class ControlledArchiveTest(unittest.TestCase):
             self.assertEqual(report["cohorts"][name]["ratio_p95"], 1.5)
         self.assertFalse(report["common_host_verified"])
         self.assertFalse(report["timing_is_release_gate"])
+        self.assertEqual(report["raster_diagnostics"]["status"], "collection_error")
+        with self.assertRaisesRegex(ValueError, "complete raster"):
+            self.check(require_complete_raster_record=True)
 
     def test_legacy_archive_explicitly_reports_no_raster_diagnostics(self):
         del self.files[RASTER]
-        self.assertFalse(self.check()["raster_diagnostics_present"])
+        report = self.check()
+        self.assertFalse(report["raster_diagnostics_present"])
+        self.assertEqual(report["raster_diagnostics"]["status"], "not_recorded")
         with self.assertRaisesRegex(ValueError, "missing raster"):
             self.check(require_raster_identity=True)
 
@@ -199,3 +239,45 @@ class ControlledArchiveTest(unittest.TestCase):
         self.files[RESULT] = json.dumps(summary)
         with self.assertRaisesRegex(ValueError, "controlled summary"):
             self.check()
+
+
+    def test_complete_raster_record_and_explicit_fallback(self):
+        record = raster_record()
+        self.files[RASTER] = json.dumps(record)
+        result = self.check(require_complete_raster_record=True)["raster_diagnostics"]
+        self.assertEqual(result["status"], "complete")
+        self.assertTrue(result["font_matches_exact"])
+        self.assertFalse(result["independently_attested"])
+        record["fontconfig_matches"][0]["matched_family"] = "Fallback"
+        record["fontconfig_matches"][0]["exact_family_and_style"] = False
+        self.files[RASTER] = json.dumps(record)
+        result = self.check(require_complete_raster_record=True)["raster_diagnostics"]
+        self.assertEqual(result["status"], "complete")
+        self.assertFalse(result["font_matches_exact"])
+
+    def test_incomplete_raster_record_cannot_satisfy_strict_gate(self):
+        good = raster_record()
+        for defect in ("font", "digest", "face", "missing-library", "wrong-kind"):
+            record = copy.deepcopy(good)
+            if defect == "font":
+                record["fontconfig_matches"][0]["exact_family_and_style"] = False
+            elif defect == "digest":
+                record["fontconfig_matches"][0]["file_sha256"] = "bad"
+            elif defect == "face":
+                record["fontconfig_matches"][0]["face_index"] = True
+            elif defect == "missing-library":
+                del record["native_libraries"]["libcairo.so.2"]
+            else:
+                record["native_libraries"]["libcairo.so.2"]["kind"] = "libpng16.so"
+            self.files[RASTER] = json.dumps(record)
+            with self.subTest(defect=defect):
+                result = self.check()["raster_diagnostics"]
+                self.assertEqual(result["status"], "incomplete")
+                with self.assertRaisesRegex(ValueError, "complete raster"):
+                    self.check(require_complete_raster_record=True)
+
+    def test_invalid_diagnostic_schema_rejected(self):
+        for raw in ("null", '{"schema":true}', '{"schema":2}', '{"schema":1,"error":""}'):
+            self.files[RASTER] = raw
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                self.check()
