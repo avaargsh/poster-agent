@@ -203,6 +203,42 @@ byte consistency and row binding, not valid PNG decoding, snapshot semantics,
 trace event truth, identity of a human, or independent quality acceptance.
 Keep these separate gates open.
 
+### Strict pack-bound rendered receipts (PA-PERF-05H)
+
+For every attempted side, retain an additional `start.png` in the same
+private task directory. Independently render the initial editable snapshot
+and apply the exact review-pack display normalization; the resulting bytes
+must equal the corresponding concealed A/B display PNG committed in the
+private key. Retain the native final PNG as before. A copied review image
+alone is not evidence of reconstructing the initial editable snapshot.
+
+```bash
+uv run --locked python -m scripts.summarize_template_edit_study report \
+  --key private-key.json --tasks tasks-op-01.csv --tasks tasks-op-02.csv \
+  --evidence-dir private-receipts --require-render-receipts \
+  --output strict-edit-summary.json
+```
+
+The opt-in flag requires the evidence directory. It validates all existing
+receipt hashes and trace fields, requires the pack-bound `start.png`,
+and checks PNG structure and full pixel decoding (single frame, at most
+16 Mi pixels) for every attempted starting image and every recorded final
+image. A failed attempt without a final image is still eligible; a
+skipped task requires no image. A successful nonempty report uses
+`PACK_BOUND_PNG_BYTES_AND_TRACE_FIELDS`; an all-skip report remains
+`NO_ATTEMPTS`. A missing, swapped, corrupt, animated or oversized PNG
+rejects the entire report without writing an output. Existing syntax-only
+and byte/trace-only modes retain their original verification levels.
+
+PNG identity and decodability are engineering prerequisites, not evidence
+that the snapshot caused the render, an actual human performed the
+recorded edits, or the final content met the rubric. Keep a distinct
+reviewer, real edit traces and source reconstruction evidence; do not
+substitute synthetic fixtures for actual operators. For authorized real
+SKU trials, follow the separate [M6 cohort protocol](m6-real-sku-review-rubric.md)
+rather than treating these synthetic template studies as real OCR/VLM or
+commercial quality acceptance.
+
 ### Historical synthetic replay file-identity check
 
 The checked-in `docs/examples/template-replay-reference.synthetic.json` pins six
