@@ -25,6 +25,7 @@ on:
       - "tests/**"
       - "scripts/**"
       - "evals/**"
+      - "docs/examples/template-benchmark-reference.synthetic.json"
       - "pyproject.toml"
       - "uv.lock"
       - ".python-version"
@@ -49,6 +50,8 @@ jobs:
     concurrency:
       group: template-brand-benchmark-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: true
+    env:
+      UV_PYTHON: "3.12.16"
     steps:
       - name: Checkout exact merge ref or dispatch revision
         uses: actions/checkout@v4
@@ -65,7 +68,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends fonts-noto-cjk fontconfig libcairo2
-          uv python install 3.12
+          uv python install "$UV_PYTHON"
           uv lock --check
           uv sync --locked --extra mcp --extra raster
           uv --offline --no-cache sync --locked --extra mcp --extra raster --check
@@ -96,12 +99,38 @@ jobs:
           test -s "$BENCHMARK_DIR/challenge/template_brand_benchmark_cases.csv"
           test -s "$BENCHMARK_DIR/challenge/template_brand_profile.json"
           test "$(wc -l < "$BENCHMARK_DIR/challenge/template_brand_benchmark_cases.csv")" -eq 61
+      - name: Verify benchmark against pinned historical reference
+        id: benchmark_reference
+        shell: bash
+        env:
+          REFERENCE_SHA256: 01ff51b44c19d1fe6002c7910aa0bba92d0e5cae6e45f9e0b4d591db9b60bda6
+          BENCHMARK_DIR: ${{ runner.temp }}/template-brand-benchmark
+          REPORT_DIR: ${{ runner.temp }}/template-benchmark-reference-report
+          SOURCE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p "$REPORT_DIR"
+          uv run --no-sync python -m scripts.verify_template_benchmark_reference \
+            --reference docs/examples/template-benchmark-reference.synthetic.json \
+            --reference-sha256 "$REFERENCE_SHA256" \
+            --benchmark-dir "$BENCHMARK_DIR" \
+            --source "$SOURCE_HEAD" --checkout "$GITHUB_SHA" \
+            > "$REPORT_DIR/report.tmp"
+          mv "$REPORT_DIR/report.tmp" "$REPORT_DIR/verified_summary.json"
       - name: Archive benchmark evidence (synthetic only)
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
           name: template-brand-benchmark
           path: ${{ runner.temp }}/template-brand-benchmark/
+          if-no-files-found: error
+          retention-days: 3
+      - name: Archive verified benchmark comparison
+        if: ${{ always() && steps.benchmark_reference.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: template-benchmark-reference-report
+          path: ${{ runner.temp }}/template-benchmark-reference-report/verified_summary.json
           if-no-files-found: error
           retention-days: 3
 
