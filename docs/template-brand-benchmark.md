@@ -395,3 +395,41 @@ archives contain hash records, not actual PNG bytes. Before claiming
 robust latency improvement, use more balanced repetitions on controlled
 hardware with comparable native records. Human correction, visual quality,
 actual OCR/VLM inference and production readiness remain unverified.
+
+### Challenge tail decomposition (PA-PERF-05F)
+
+Use the independent verifier's optional `--analyze-challenge-tail` flag to
+derive additional per-round statistics from the same digest-pinned ZIP.
+It pairs by case ID and preserves cohort, template and variant metadata.
+The default verifier contract is unchanged. The fixed-template SVG lane
+is reported separately as context, not a correction factor or a
+controlled negative experiment.
+
+Both original archives were independently reverified and analyzed without
+new rendering or model calls. The 60 paired cases per measured round give
+the following nearest-rank ratios (candidate revision / historical
+revision), with the number of pairs strictly above 1:
+
+| Run | Order | Six-template P50 / P95 | Slower pairs | Fixed SVG P50 / P95 | Slower pairs |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 47783515393 | reference first | 0.7234 / 0.9095 | 0 / 60 | 0.8198 / 1.0741 | 8 / 60 |
+| 47783515393 | candidate first | 0.7125 / 0.8987 | 0 / 60 | 0.8103 / 1.0788 | 9 / 60 |
+| 47784728117 | reference first | 0.8731 / 0.9140 | 0 / 60 | 1.0096 / 1.0495 | 49 / 60 |
+| 47784728117 | candidate first | 1.0278 / 1.0895 | 50 / 60 | 1.2700 / 1.3035 | 60 / 60 |
+
+The last round has slower pairs in all six candidate templates and both
+variants. Counts by Challenge cohort are asset ratio 12/12, long CJK
+3/12, mixed copy 12/12, price/CTA 11/12 and wide Latin 12/12. The largest
+candidate ratio is `challenge-wide_latin-02-A` (hero-square-layout2),
+121.870 to 159.387 ms (1.3078); the corresponding fixed SVG ratio is
+1.2654. The simultaneous broad fixed SVG slowdown suggests investigating
+round/host effects as well as the candidate renderer, not immediately
+optimizing a single template. It is not proof that host load caused
+the change, and dividing one lane's ratio by the other cannot establish
+a corrected speedup. Avoid claiming robust tail improvement until
+additional controlled execution evidence isolates these effects.
+
+The separate post-timing historical SVG/PNG/decoded RGBA probe is a
+diagnostic, not part of the latency samples or a substitute for the
+existing strict historical hash gate, human visual rating or model
+quality acceptance.

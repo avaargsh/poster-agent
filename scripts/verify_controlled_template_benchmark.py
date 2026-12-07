@@ -11,6 +11,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+from scripts.analyze_controlled_template_tail import analyze_round
 from scripts.compare_template_benchmarks import _CASES, _MEMBERS, _json
 from scripts.controlled_template_benchmark import schedule, summarize
 from scripts.run_controlled_template_benchmark import MANIFEST, PIN, REFERENCE
@@ -41,6 +42,7 @@ def verify_archive(
     rounds: int = 2,
     require_raster_identity: bool = False,
     require_complete_raster_record: bool = False,
+    analyze_challenge_tail: bool = False,
 ) -> dict:
     order = schedule(rounds)
     if (
@@ -118,6 +120,7 @@ def verify_archive(
                 raise ValueError("complete raster diagnostic record required")
 
             measured = []
+            challenge_rows = {}
             for folder, pair, side in observations:
                 sha = REFERENCE if side == "reference" else candidate
                 directory = root / "experiment" / folder
@@ -132,10 +135,12 @@ def verify_archive(
                 cohorts = {}
                 for name in ("regression", "challenge"):
                     path = records / ("challenge" if name == "challenge" else "") / _CASES
+                    rows = list(csv.DictReader(io.StringIO(path.read_text())))
                     cohorts[name] = {
-                        row["case_id"]: float(row["candidate_latency_ms"])
-                        for row in csv.DictReader(io.StringIO(path.read_text()))
+                        row["case_id"]: float(row["candidate_latency_ms"]) for row in rows
                     }
+                    if analyze_challenge_tail and name == "challenge":
+                        challenge_rows[pair, side] = rows
                 measured.append({"round": pair, "side": side, "verified": True, "cohorts": cohorts})
             computed = summarize(measured, rounds)
             computed.update(
@@ -148,10 +153,27 @@ def verify_archive(
             )
             if not _equal(computed, _json((root / _RESULT).read_text())):
                 raise ValueError("controlled summary disagrees with raw observations")
+            tail = None
+            if analyze_challenge_tail:
+                tail = {
+                    "scope": "challenge_per_round_descriptive_only",
+                    "baseline_lane_is_context_not_correction": True,
+                    "causal_attribution": False,
+                    "rounds": [
+                        {
+                            "round": pair,
+                            "order": list(sides),
+                            **analyze_round(
+                                challenge_rows[pair, "reference"], challenge_rows[pair, "candidate"]
+                            ),
+                        }
+                        for pair, sides in enumerate(order)
+                    ],
+                }
     except (KeyError, TypeError, UnicodeError, RuntimeError, zipfile.BadZipFile) as exc:
         raise ValueError("invalid controlled archive evidence") from exc
 
-    return {
+    report = {
         "scope": "controlled_synthetic_archive_verification_only",
         "archive_sha256": archive_sha256,
         "reference_sha256": manifest_sha256,
@@ -170,6 +192,9 @@ def verify_archive(
         "timing_is_release_gate": False,
         "model_calls_per_benchmark": 0,
     }
+    if tail is not None:
+        report["challenge_tail_analysis"] = tail
+    return report
 
 
 def main():
@@ -185,6 +210,7 @@ def main():
     parser.add_argument("--rounds", type=int, choices=(2, 4, 6), default=2)
     parser.add_argument("--require-raster-identity", action="store_true")
     parser.add_argument("--require-complete-raster-record", action="store_true")
+    parser.add_argument("--analyze-challenge-tail", action="store_true")
     args = parser.parse_args()
     try:
         result = verify_archive(
@@ -199,6 +225,7 @@ def main():
             rounds=args.rounds,
             require_raster_identity=args.require_raster_identity,
             require_complete_raster_record=args.require_complete_raster_record,
+            analyze_challenge_tail=args.analyze_challenge_tail,
         )
     except (OSError, ValueError) as exc:
         parser.exit(2, f"controlled archive rejected: {exc}\n")

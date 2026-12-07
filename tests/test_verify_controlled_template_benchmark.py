@@ -280,3 +280,8 @@ class ControlledArchiveTest(unittest.TestCase):
             self.files[RASTER] = raw
             with self.subTest(raw=raw), self.assertRaises(ValueError):
                 self.check()
+
+    def test_optional_tail_requires_verified_group_metadata(self):
+        self.assertNotIn("challenge_tail_analysis", self.check())
+        with self.assertRaisesRegex(ValueError, "invalid Challenge"):
+            self.check(analyze_challenge_tail=True)
