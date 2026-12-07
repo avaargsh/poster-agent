@@ -126,7 +126,6 @@ jobs:
       POSTER_TEMPLATE_PREVIEW_FONT_FILE: /usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc
       POSTER_TEMPLATE_PREVIEW_FONT_INDEX: "2"
       POSTER_TEMPLATE_PREVIEW_FONT_WEIGHT: "700"
-      REPLAY_DIR: ${{ runner.temp }}/template-snapshot-replay
       REFERENCE_SHA256: e94ece1c9f99b2b505123e410885cc70b875e80c90a0323daab06fb62196bff7
       SOURCE_HEAD: ${{ github.event.pull_request.head.sha }}
     steps:
@@ -151,6 +150,8 @@ jobs:
           uv --offline --no-cache sync --locked --extra mcp --extra raster --check
       - name: Reconstruct six persisted synthetic snapshot pairs
         shell: bash
+        env:
+          REPLAY_DIR: ${{ runner.temp }}/template-snapshot-replay
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           mkdir -p "$REPLAY_DIR"
