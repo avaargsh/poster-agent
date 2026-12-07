@@ -37,6 +37,148 @@ permissions:
   contents: read
 
 jobs:
+
+  cpu-sbom-vulnerability-baseline:
+    if: >-
+      ${{ github.event_name == 'pull_request' &&
+          github.event.action == 'labeled' &&
+          github.event.label.name == 'ci:sbom-vulnerability-audit' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.head.ref == 'audit/cpu-sbom-vulnerability-baseline-289' }}
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GRYPE_VERSION: "0.122.0"
+      GRYPE_ARCHIVE_SHA256: "e697e6f7224637df87e267e4318cc027feae99a8e1b80280241d32b9ee5d4920"
+      GRYPE_CHECK_FOR_APP_UPDATE: "false"
+      GRYPE_DB_CACHE_DIR: ${{ runner.temp }}/grype-db
+      GRYPE_DB_VALIDATE_AGE: "true"
+      GRYPE_DB_VALIDATE_BY_HASH_ON_START: "true"
+      GRYPE_DB_MAX_ALLOWED_BUILT_AGE: "120h"
+      AUDIT_DIR: ${{ runner.temp }}/cpu-sbom-vulnerability-baseline
+    steps:
+      - name: Fetch exact previously validated SBOM archives
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir "$AUDIT_DIR"
+          fetch_artifact() {
+            local target="$1" id="$2" digest="$3"
+            local dest="$AUDIT_DIR/$target.zip"
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --max-time 120 \
+              -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" -o "$dest"
+            printf '%s  %s\n' "$digest" "$dest" | sha256sum --check
+          }
+          fetch_artifact default 16048317534 62280c276abdc26add19ce515e7660ac39d8fe426e1280358eaae461cb923881
+          fetch_artifact ocr 16047904833 ecbedf3cec95d6d7ed5cba171ce3250d6cbe5386a920506db6bf66ef9cd0e9a3
+          python3 - "$AUDIT_DIR" <<'PY'
+          import hashlib
+          import json
+          import re
+          import sys
+          import zipfile
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+          for target in ("default", "ocr"):
+              with zipfile.ZipFile(root / f"{target}.zip") as archive:
+                  assert archive.testzip() is None
+                  names = archive.namelist()
+                  expected = {
+                      "identity.txt", "scanner-identity.txt", "syft-version.txt",
+                      "syft.json", "spdx.json", "cyclonedx.json", "catalog-coverage.json", "SHA256SUMS",
+                  }
+                  assert len(names) == len(expected) and set(names) == expected
+                  hashes = {}
+                  for line in archive.read("SHA256SUMS").decode().splitlines():
+                      digest, name = line.split("  ", 1)
+                      assert name in expected - {"SHA256SUMS"} and name not in hashes
+                      assert re.fullmatch(r"[0-9a-f]{64}", digest)
+                      assert hashlib.sha256(archive.read(name)).hexdigest() == digest
+                      hashes[name] = digest
+                  assert set(hashes) == expected - {"SHA256SUMS"}
+                  identity = archive.read("identity.txt").decode()
+                  assert "source=e09cd4c6f7fb0d69b1805579416af83409899eee" in identity.splitlines()
+                  assert "run_id=47795253301" in identity.splitlines()
+                  assert f"target={target}" in identity.splitlines()
+                  image_id = next(line.split("=", 1)[1] for line in identity.splitlines() if line.startswith("image_id="))
+                  native = json.loads(archive.read("syft.json"))
+                  assert native["source"]["metadata"]["imageID"] in (image_id, image_id.removeprefix("sha256:"))
+                  assert native["descriptor"]["version"] == "1.54.0"
+                  assert native["artifacts"]
+                  (root / f"{target}.syft.json").write_bytes(archive.read("syft.json"))
+                  (root / f"{target}.identity.txt").write_text(identity)
+                  (root / f"{target}.source-hashes.json").write_text(json.dumps(hashes, sort_keys=True, indent=2) + "\n")
+          PY
+      - name: Install checksum-pinned scanner and update one advisory database
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          tool_dir="$RUNNER_TEMP/grype-pinned"
+          mkdir "$tool_dir" "$GRYPE_DB_CACHE_DIR"
+          archive="grype_${GRYPE_VERSION}_linux_amd64.tar.gz"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --max-time 120 \
+            "https://github.com/anchore/grype/releases/download/v${GRYPE_VERSION}/$archive" -o "$tool_dir/$archive"
+          printf '%s  %s\n' "$GRYPE_ARCHIVE_SHA256" "$tool_dir/$archive" | sha256sum --check
+          tar -xOzf "$tool_dir/$archive" grype > "$tool_dir/grype"
+          chmod 0755 "$tool_dir/grype"
+          "$tool_dir/grype" version > "$AUDIT_DIR/grype-version.txt"
+          "$tool_dir/grype" db update
+          "$tool_dir/grype" db status -o json > "$AUDIT_DIR/db-status-before.json"
+          find "$GRYPE_DB_CACHE_DIR" -type f -name '*.db' -print0 | sort -z | xargs -0 -r sha256sum > "$AUDIT_DIR/db-hashes-before.txt"
+          test -s "$AUDIT_DIR/db-hashes-before.txt"
+      - name: Scan both exact SBOMs using the same database
+        shell: bash
+        env:
+          GRYPE_DB_AUTO_UPDATE: "false"
+        run: |
+          set -euo pipefail
+          grype="$RUNNER_TEMP/grype-pinned/grype"
+          for target in default ocr; do
+            "$grype" "sbom:$AUDIT_DIR/$target.syft.json" -o json > "$AUDIT_DIR/$target.grype.json"
+          done
+          "$grype" db status -o json > "$AUDIT_DIR/db-status-after.json"
+          find "$GRYPE_DB_CACHE_DIR" -type f -name '*.db' -print0 | sort -z | xargs -0 -r sha256sum > "$AUDIT_DIR/db-hashes-after.txt"
+          cmp "$AUDIT_DIR/db-hashes-before.txt" "$AUDIT_DIR/db-hashes-after.txt"
+          python3 - "$AUDIT_DIR" <<'PY'
+          import json
+          import sys
+          from collections import Counter
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+          report = {"scope": "historical_300_exact_sbom_vulnerability_baseline", "release_gate": "HOLD"}
+          for target in ("default", "ocr"):
+              data = json.loads((root / f"{target}.grype.json").read_text())
+              assert isinstance(data["matches"], list)
+              assert data["descriptor"]["version"] == "0.122.0"
+              report[target] = {
+                  "raw_match_count": len(data["matches"]),
+                  "severity_match_counts": dict(sorted(Counter(
+                      item["vulnerability"].get("severity", "Unknown") for item in data["matches"]
+                  ).items())),
+                  "distinct_advisory_ids": len({item["vulnerability"]["id"] for item in data["matches"]}),
+                  "review": "REQUIRED",
+              }
+          (root / "summary.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+          PY
+          printf 'workflow_checkout=%s\nrun_id=%s\nrun_attempt=%s\nscanner_archive_sha256=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GRYPE_ARCHIVE_SHA256" > "$AUDIT_DIR/audit-identity.txt"
+          (cd "$AUDIT_DIR" && sha256sum *.json *.txt *.zip > SHA256SUMS)
+      - name: Archive raw vulnerability baseline
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cpu-sbom-vulnerability-baseline-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cpu-sbom-vulnerability-baseline/
+          if-no-files-found: error
+          retention-days: 7
+
   template-brand-benchmark:
     # Only an explicit full dispatch or maintainer label on a same-repo PR.
     # No model calls, GPUs, credential persistence or write permissions.
