@@ -59,6 +59,7 @@ def worktrees(tmp_path, monkeypatch):
     ref.mkdir()
     candidate.mkdir()
     monkeypatch.setattr(driver, "check_worktree", lambda *args: None)
+    monkeypatch.setattr(driver.subprocess, "check_output", lambda *a, **kw: b'{"schema": 1}')
     return ref, candidate
 
 
@@ -102,6 +103,7 @@ def test_failure_does_not_publish(tmp_path, worktrees, monkeypatch):
     with pytest.raises(ValueError, match="reference drift"):
         driver.run_experiment(*worktrees, "a" * 40, output, 2)
     assert output.is_dir()
+    assert (output / "raster_identity.json").read_text() == '{"schema": 1}'
     assert not (output / "controlled_summary.json").exists()
 
 

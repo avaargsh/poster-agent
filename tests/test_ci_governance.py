@@ -171,6 +171,7 @@ def test_controlled_benchmark_is_independent_and_pins_both_worktrees():
     prefix = "${{ runner.temp }}/controlled-template-benchmark/"
     assert upload["with"]["path"].splitlines() == [
         prefix + "host_identity.txt",
+        prefix + "experiment/raster_identity.json",
         prefix + "experiment/*/*.log",
         prefix + "experiment/*/records/",
         prefix + "experiment/*/verified_summary.json",

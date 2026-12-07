@@ -144,6 +144,18 @@ def run_experiment(reference: Path, candidate: Path, candidate_sha: str, output:
         "LC_ALL": "C.UTF-8",
         "TZ": "UTC",
     }
+    # Keep this diagnostic outside measured subprocesses and before warmups.
+    # A failed historical comparison still leaves the environment record behind.
+    try:
+        identity = subprocess.check_output(
+            [sys.executable, "-E", "-s", "-B", "-m", "scripts.record_template_raster_identity"],
+            cwd=candidate,
+            env=env,
+            timeout=45,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        identity = (json.dumps({"schema": 1, "error": type(exc).__name__}) + "\n").encode()
+    (output / "raster_identity.json").write_bytes(identity)
     manifest = candidate / MANIFEST
     for side in ("reference", "candidate"):
         measure(*roots[side], output / f"warmup-{side}", manifest, side, -1, env)

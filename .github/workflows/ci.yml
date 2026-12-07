@@ -197,7 +197,7 @@ jobs:
             printf 'run_id=%s\nrun_attempt=%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
             uname -srmo
             lscpu
-            dpkg-query -W fonts-noto-cjk fontconfig libcairo2
+            dpkg-query -W fonts-noto-cjk fontconfig libcairo2 libfreetype6
             uv --offline run --no-sync python --version
           } > "$EVIDENCE_DIR/host_identity.txt"
           uv --offline run --no-sync python -m scripts.run_controlled_template_benchmark \
@@ -214,6 +214,7 @@ jobs:
           name: controlled-template-benchmark-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/controlled-template-benchmark/host_identity.txt
+            ${{ runner.temp }}/controlled-template-benchmark/experiment/raster_identity.json
             ${{ runner.temp }}/controlled-template-benchmark/experiment/*/*.log
             ${{ runner.temp }}/controlled-template-benchmark/experiment/*/records/
             ${{ runner.temp }}/controlled-template-benchmark/experiment/*/verified_summary.json
