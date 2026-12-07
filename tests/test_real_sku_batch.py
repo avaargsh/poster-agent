@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
+from pathlib import Path
 
 import pytest
 from PIL import Image
@@ -82,6 +84,24 @@ def test_default_preflight_checks_entire_cohort_without_creating_posters(
     assert not (output / "batch_import_results.json").exists()
     assert not storage.root().exists()
     assert not (tmp_path / "executions.sqlite3").exists()
+
+
+def test_preflight_hashes_and_parses_single_manifest_snapshot(batch_dir, monkeypatch):
+    manifest = _manifest(batch_dir, _rows())
+    expected = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    original_open = Path.open
+    reads = []
+
+    def track_manifest_reads(path, *args, **kwargs):
+        if path == manifest:
+            reads.append(args)
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", track_manifest_reads)
+    digest, prepared = batch.preflight(manifest)
+    assert digest == expected
+    assert [item["sku_id"] for item in prepared] == ["sku-one", "sku-two"]
+    assert reads == [("rb",)]
 
 
 def test_apply_creates_two_local_posters_and_rerun_reuses_ids(

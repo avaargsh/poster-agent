@@ -25,6 +25,7 @@ from app import storage
 from app.batch_artifact_integrity import BatchArtifactIntegrityError, verify_batch_artifact
 from app.strict_json import loads_strict_json
 from evals.native_batch_scope import load_batch_scope
+from scripts.m5g_input_identity import mismatched_inputs
 from scripts.real_sku_batch import BatchError, preflight
 from scripts.verify_m6_ocr_capture import OCRCaptureEvidenceError, verify_ocr_capture
 
@@ -304,11 +305,18 @@ def validate_bundle(
     # version. They do not prove that the original M5g product/background/receipt
     # remains unchanged. Reuse the same v1 integrity check as M6 preparation.
     normalized_product_shas: dict[str, str] = {}
+    matched_m5g_inputs = 0
     for sku in sorted(expected_skus):
         journal_item = journal_rows.get(sku)
         if not isinstance(journal_item, dict):
             errors.append(f"{sku}: M5g journal 缺少有效产物记录")
             continue
+        mismatches = mismatched_inputs(prepared_by_sku[sku], journal_item)
+        if mismatches:
+            for field in mismatches:
+                errors.append(f"{sku}: 当前 M5g 输入 {field} 与 journal 不一致")
+        else:
+            matched_m5g_inputs += 1
         poster_id = journal_item.get("poster_id")
         if not isinstance(poster_id, str):
             errors.append(f"{sku}: M5g journal poster_id 无效")
@@ -678,6 +686,8 @@ def validate_bundle(
         "paid_model_calls": 0,
         "minimum_skus_required": min_skus,
         "expected_sku_count": len(expected_skus),
+        "m5g_input_identity": "MATCHED" if matched_m5g_inputs == len(expected_skus) else "BLOCKED",
+        "matched_m5g_input_count": matched_m5g_inputs,
         "registry_row_count": len(registry_rows),
         "expected_output_count": 2 * len(expected_skus),
         "review_row_count": len(review_rows),
@@ -707,6 +717,7 @@ def validate_bundle(
         "warnings": warnings,
         "errors": errors,
         "limitations": [
+            "Fresh input digest matches do not attest authorization, SKU identity or execution provenance.",
             "Registry authorization and distinct-SKU fields are operator-supplied assertions, not signed proof.",
             "M5j readiness and optional M6 OCR capture metadata are not cryptographic attestation that a real OCR engine ran.",
             "OCR capture consistency validates local declarations and hashes only; it neither runs PaddleOCR nor checks text accuracy.",

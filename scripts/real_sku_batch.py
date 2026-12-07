@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import csv
 import hashlib
 import io
 import json
@@ -28,6 +27,7 @@ from app.compositor import validate_square_layout
 from app.cutout_service import CutoutRejected, verify_candidate
 from app.main import MAX_UPLOAD, app, read_upload
 from app.schemas import PosterSpec
+from scripts.m5g_input_identity import read_manifest_snapshot
 
 REQUIRED = frozenset({"sku_id", "product_image", "title", "price"})
 OPTIONAL = frozenset(
@@ -96,15 +96,14 @@ def preflight(csv_path: Path) -> tuple[str, list[dict]]:
     if not csv_path.is_file():
         raise BatchError("CSV 清单必须是普通文件")
     base = csv_path.parent
-    raw_csv = csv_path.read_bytes()
-    with csv_path.open(encoding="utf-8-sig", newline="") as handle:
-        reader = csv.DictReader(handle)
-        columns = reader.fieldnames
-        if not columns or not REQUIRED.issubset(columns):
-            raise BatchError("CSV 必须包含 sku_id, product_image, title, price")
-        if len(set(columns)) != len(columns) or set(columns) - ALLOWED:
-            raise BatchError("CSV 含重复或不支持的列；禁止设置 background_mode")
-        records = list(reader)
+    try:
+        raw_csv, columns, records = read_manifest_snapshot(csv_path)
+    except ValueError as exc:
+        raise BatchError(str(exc)) from exc
+    if not columns or not REQUIRED.issubset(columns):
+        raise BatchError("CSV 必须包含 sku_id, product_image, title, price")
+    if len(set(columns)) != len(columns) or set(columns) - ALLOWED:
+        raise BatchError("CSV 含重复或不支持的列；禁止设置 background_mode")
     if not records or len(records) > MAX_ROWS:
         raise BatchError("每个批次应包含 1–100 行 SKU")
 

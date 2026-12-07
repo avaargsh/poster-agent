@@ -109,6 +109,19 @@ M6 准备包现在会额外产生 `m6_cutout_evidence.json`、`m6_cutout_reviews
 
 `authorization_evidence_ref` 对已授权素材必须非空，但只写本地授权记录的路径/编号，不复制授权文件内容。cohort registry 是人工维护的治理记录；现有脚本不会自动验证其真实性，它不是签名来源证明。
 
+### M5g 原始输入与已有账本的漂移门禁（PA-PERF-05I）
+
+M5g 预检只从同一份有界 CSV 字节快照计算 SHA-256 并解析记录，拒绝
+非法编码、错误列数以及超过 2 MiB 的清单。M6 在验证既有批次时重新执行
+预检，逐 SKU 核对原图、Logo、可选抠图和完整请求摘要与 M5g journal。
+即使 CSV 文本和历史输出保持不变，替换原图或 Logo 等输入也会阻断验收。
+
+M6 报告增加 `m5g_input_identity`（`MATCHED` / `BLOCKED`）和
+`matched_m5g_input_count`。不一致的 SKU 仍保留在预期输出分母中；
+不得通过重写历史 journal 或摘要来消除不一致。该输入身份比较不绑定依赖
+目录路径的幂等键；迁移证据目录时仍需满足其余产物路径门禁。该门禁不执行 OCR、
+不检查人工授权声明的真实性，也不代表真实商品质量通过。
+
 ### M6 每个输出的人工评审工作表
 
 使用 [M6 输出评审模板](../evals/templates/m6_output_review_template.csv)，另存为本地 `data/real_trial/m6_output_reviews.csv`。每个 SKU 必须恰好有方形与原生 4:5 两条记录，分别使用 `variant_id=square` 与 `variant_id=feed_4x5_native`；`source_version` 指向原 poster 的版本号，原生 4:5 不虚构独立版本 ID。

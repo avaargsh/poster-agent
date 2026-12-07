@@ -327,6 +327,30 @@ def test_valid_synthetic_bundle_passes_without_quality_score(tmp_path, monkeypat
     assert report["input_sha256"]["batch_journal"] == _sha(bundle["journal"])
 
 
+def test_m6_gate_rejects_changed_original_upload_with_unchanged_csv(tmp_path, monkeypatch):
+    bundle = _bundle(tmp_path, monkeypatch)
+    before = _validate(bundle)
+    assert before["status"] == "PASS"
+    assert before["m5g_input_identity"] == "MATCHED"
+    assert before["matched_m5g_input_count"] == 2
+    manifest_hash = _sha(bundle["manifest"])
+    journal_hash = _sha(bundle["journal"])
+    # Only replace the original upload; the review, imported asset, journal,
+    # manifest text and both rendered outputs retain their original bytes.
+    source = bundle["manifest"].parent / "sku-01.png"
+    _png(source, (128, 160), (232, 89, 42))
+    assert _sha(bundle["manifest"]) == manifest_hash
+    assert _sha(bundle["journal"]) == journal_hash
+
+    result = _validate(bundle)
+    assert result["status"] == "BLOCKED"
+    assert result["m5g_input_identity"] == "BLOCKED"
+    assert result["matched_m5g_input_count"] == 1
+    assert result["expected_output_count"] == 4
+    assert any("当前 M5g 输入 product_sha256" in error for error in result["errors"])
+    assert any("当前 M5g 输入 request_sha256" in error for error in result["errors"])
+
+
 def test_cohort_id_must_bind_current_journal_sha(tmp_path, monkeypatch):
     bundle = _bundle(tmp_path, monkeypatch)
     wrong_id = "m6-" + "0" * 12
