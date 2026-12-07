@@ -22,7 +22,7 @@ def test_paused_render_does_not_block_independent_document_commit(confirmed_case
     first = manager.create_confirmed_template_candidate(**args)
     raw = args["product_bytes"]
     policy = manager.brand_registry().resolve(args["brand_pin"])
-    second_title = "新品 ABC"
+    second_title = "新品 A" if title_node(first).plain_text != "新品 A" else "新品 AA"
     facts = inputs_for_product(second_title, args["price"], raw, args["cta"])
     preview = compose_branded_template_png(
         builtin_catalog(),
