@@ -98,6 +98,41 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  sqlite-render-isolation-contract:
+    # Explicit RED/GREEN contract lane, independent of the baseline sampler.
+    if: >-
+      ${{ github.event_name == 'pull_request' &&
+          github.event.action == 'labeled' &&
+          github.event.label.name == 'ci:sql-static-candidate' &&
+          github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: sqlite-render-isolation-contract-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    env:
+      UV_PYTHON: "3.12.16"
+      SOURCE_HEAD: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Set up pinned uv
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Run exact-source render isolation contract
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_HEAD"
+          uv python install "$UV_PYTHON"
+          uv lock --check
+          uv sync --locked --extra mcp
+          uv --offline run --no-sync python -m pytest -q -x tests/test_design_versioned_render_isolation.py
+
   template-brand-benchmark:
     # Only an explicit full dispatch or maintainer label on a same-repo PR.
     # No model calls, GPUs, credential persistence or write permissions.
