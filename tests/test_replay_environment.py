@@ -12,10 +12,10 @@ def test_environment_guard(tmp_path):
         path.write_bytes(label.encode())
         files[label] = path
     identity = [
-        f'{hashlib.sha256(b"lock").hexdigest()}  uv.lock',
-        f'{hashlib.sha256(b"font").hexdigest()}  '
+        f"{hashlib.sha256(b'lock').hexdigest()}  uv.lock",
+        f"{hashlib.sha256(b'font').hexdigest()}  "
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
-        f'{hashlib.sha256(b"brand").hexdigest()}  docs/examples/brand-registry.synthetic.json',
+        f"{hashlib.sha256(b'brand').hexdigest()}  docs/examples/brand-registry.synthetic.json",
         "Python 3.12.16",
         "CairoSVG 2.9.1 Pillow 13.0.0",
     ]

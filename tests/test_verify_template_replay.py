@@ -46,7 +46,9 @@ def test_all_twelve_real_png_files_match(replay):
     assert result["scope"] == "png_file_identity_only"
 
 
-@pytest.mark.parametrize("defect", ["missing", "swap", "fake", "dimensions", "duplicate", "symlink"])
+@pytest.mark.parametrize(
+    "defect", ["missing", "swap", "fake", "dimensions", "duplicate", "symlink"]
+)
 def test_invalid_evidence_fails_closed(replay, defect):
     reference, root = replay
     path = root / "case-0" / "baseline.png"
