@@ -281,6 +281,17 @@ jobs:
           docker compose exec -T poster python -m scripts.verify_real_ocr_evidence --probe /tmp/ocr-infer.json --image data/examples/sample_preview.png --expected-platform Linux --output /tmp/ocr-verified.json
       - name: Verify FontTools notices in the final image
         run: docker compose exec -T poster /app/.venv/bin/python -m scripts.verify_fonttools_notices
+      - name: Verify targeted OpenSSL update in final runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker compose exec -T poster sh -ec '
+            for package in libssl3t64 openssl openssl-provider-legacy; do
+              test "$(dpkg-query -W -f="\${Version}" "$package")" = "3.5.10-1~deb13u1"
+            done
+          '
+          docker compose exec -T poster openssl version
+          docker compose exec -T poster /app/.venv/bin/python -c 'import ssl; assert ssl.OPENSSL_VERSION_INFO[:3] == (3, 5, 10), ssl.OPENSSL_VERSION; print(ssl.OPENSSL_VERSION); ssl.create_default_context()'
       - name: Capture exact runtime package inventory
         shell: bash
         env:
