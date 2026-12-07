@@ -139,3 +139,13 @@ def test_external_workflow_actions_use_full_commit_shas():
                 action = step.get("uses", "")
                 if action and not action.startswith(("./", "docker://")):
                     assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", action), (path.name, action)
+
+
+def test_real_ocr_checkout_is_read_only_and_manual_only():
+    ci = workflow("real-ocr.yml")
+    assert set(ci["on"]) == {"workflow_dispatch"}
+    assert ci["permissions"] == {"contents": "read"}
+    steps = ci["jobs"]["real-ocr"]["steps"]
+    checkouts = [step for step in steps if step.get("uses", "").startswith("actions/checkout@")]
+    assert len(checkouts) == 1
+    assert checkouts[0]["with"]["persist-credentials"] == "false"
