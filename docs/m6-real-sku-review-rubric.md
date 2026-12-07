@@ -221,7 +221,20 @@ uv run --locked python -m scripts.prepare_m6_review \
   --apply
 ```
 
-脚本严格使用 M5g 账本记录的原始海报版本（当前 M5g 版本为 v1），不读取可能已被后续编辑推进到 v2/v3 的 latest 指针；若账本指定版本缺失或损坏，则保留缺失输出记录，不回退到新版本。导出前还会将原始产品图、背景图、v1 PNG/规格和可选 Logo 与 M5g 创建时的执行凭据逐一核对；即使文件仍是可解码图片，只要内容被替换也会被标记为缺失证据。注意：现有 M5j `--batch-journal` 流程按每个 SKU 的最新版本审计，M6 最终门禁也要求评审版本仍是最新版本。因此若 M5g 完成后已创建 v2，评审包仍会保留 v1，但 M5j/M6 评分门禁会阻止将过期版本计入分数；不要绕过该门禁。若要评估新生成的 v2，应以新的 manifest 路径和新批次账本启动独立 M5g 批次。历史版本的独立 M5j 评分仍是后续工作。脚本直接复制该版本的方形 PNG，并复用 `/exports/feed_4x5_native` 的同一导出处理函数生成原生版。**不会创建第二个 FastAPI 工作进程，也不会请求运行中的本地 HTTP 服务**，所以工作台保持打开时仍可离线准备评审包。不会修改原海报或生成新版本。生成结果包含 `images/`、`m6_cohort_registry.csv`、`m6_output_reviews.csv` 和 `m6_preparation.json`。
+默认模式严格使用 M5g 账本记录的原始海报版本（当前为 v1），不读取后续编辑的 latest 指针；若原始版本缺失或损坏，则保留缺失输出记录，不回退。导出前核对原始产品、背景、v1 PNG、规格及可选 Logo/抠图与原始执行凭据。脚本复用原生 4:5 导出函数，不启动第二个 FastAPI 工作进程，不修改海报或生成新版本。输出包含 `images/`、`m6_cohort_registry.csv`、`m6_output_reviews.csv`、`m6_preparation.json` 及抠图诊断文件。
+
+**修正后的独立复评包（同一 cohort，不覆盖首轮）**：先在任何编辑前用默认模式导出首轮，记录实际人工判断和主动审核时间；保留原始文件。编辑完成后，暂停编辑，通过同一原始 M5g journal、全新目录显式选择最新已发布版本：
+
+```bash
+uv run --locked python -m scripts.prepare_m6_review \
+  --journal data/eval_runs/m6_real_sku_batch_001/batch_import_results.json \
+  --output-dir data/eval_runs/m6_review_corrected_001 \
+  --review-latest --apply
+```
+
+默认仍为 `review_version_policy=BATCH_PINNED`，显式模式标记 `LATEST_PUBLISHED_PER_SKU`。复评包对同一 SKU 一次选定已发布版本并用于两版式，未编辑的 SKU 保持原版本；仍验证原 M5g 产物凭据，不接受 v1 缺失/篡改，也不会回退或自动选择孤立文件。若导出期间检测到版本或数据变化，两版式均保留缺失、未审核行；停止编辑后使用新目录重新准备。抠图诊断仍针对原始 M5g 素材及版本。该 CLI 选项不改变网页默认行为。
+
+复评使用新包的图片和 CSV 重新采集真实 OCR，运行 M5c 人工复核、M5j `--batch-journal` 审计与评分、严格 M6 门禁；仍使用原始 manifest、journal、登记及预检绑定。不得复用首轮 OCR/人工标签，不绕过最新版本要求。两个包的同一 cohort/请求摘要及前后图片、规格哈希用于逐 SKU×版式记录修正时间和次数。包本身只证明本地技术快照，不能证明人工评审、实际修正耗时、OCR 推理或发布质量；历史版本的独立 M5j 评分仍不受支持。
 
 - `cohort_id` 根据完整 M5g batch journal 的 SHA-256 自动生成（`m6-` 加前 12 位），同一批次草稿可保持一致；若账本变化，ID 也随之变化。初始 `source_asset_authorization_status=PENDING`、`distinct_sku_verified=NO`，不能代表授权或商品独立性得到确认；需人工依据本地证据填写。
 - 两种尺寸都预填 `overall_accept=UNVERIFIED`、`overall_reason=NOT_REVIEWED`，审核员与时间为空，绝不伪造人工结论。

@@ -12,7 +12,7 @@ from PIL import Image
 
 from app import native_human_reviews, storage
 from app.schemas import PosterSpec
-from scripts import real_sku_batch
+from scripts import prepare_m6_review, real_sku_batch
 from scripts.prepare_m6_review import PreparationError, prepare_package
 
 
@@ -60,6 +60,7 @@ def test_plan_does_not_render_or_create_any_output(tmp_path, monkeypatch):
     assert plan["cohort_id"].startswith("m6-")
     assert plan["human_review_performed"] is False
     assert plan["paid_model_calls"] == 0
+    assert plan["review_version_policy"] == "BATCH_PINNED"
     assert not output.exists()
 
 
@@ -245,6 +246,97 @@ def test_m6_review_package_does_not_fallback_to_latest_when_pinned_version_is_mi
     assert all(row["source_version"] == "1" for row in reviews)
     assert all(row["output_image_path"] == "" for row in reviews)
     assert all(row["overall_reason"].startswith("OUTPUT_MISSING:SOURCE_INVALID") for row in reviews)
+
+
+def test_review_latest_preserves_first_pass_and_exports_current_version(tmp_path, monkeypatch):
+    journal = _fixture(tmp_path, monkeypatch)
+    journal_bytes = journal.read_bytes()
+    poster_id = json.loads(journal_bytes)["rows"]["sku-test"]["poster_id"]
+    first = tmp_path / "first-pass"
+    initial = prepare_package(journal, first, apply=True)
+    initial_files = {p.relative_to(first): p.read_bytes() for p in first.rglob("*") if p.is_file()}
+    _publish_later_version(poster_id)
+    final = tmp_path / "corrected"
+    plan = prepare_package(journal, final, review_latest=True)
+    assert plan["review_version_policy"] == "LATEST_PUBLISHED_PER_SKU"
+    assert not final.exists()
+    report = prepare_package(journal, final, apply=True, review_latest=True)
+    reviews = _csv_rows(final / "m6_output_reviews.csv")
+    square, native = reviews
+    assert report["review_version_policy"] == "LATEST_PUBLISHED_PER_SKU"
+    assert report["cohort_id"] == initial["cohort_id"]
+    assert report["source_batch_journal_sha256"] == initial["source_batch_journal_sha256"]
+    assert report["missing_output_count"] == 0
+    assert {row["source_version"] for row in reviews} == {"2"}
+    assert all(row["overall_accept"] == "UNVERIFIED" for row in reviews)
+    expected_square_sha = hashlib.sha256(
+        storage.version_path(poster_id, 2).read_bytes()
+    ).hexdigest()
+    assert square["output_image_sha256"] == expected_square_sha
+    context = native_human_reviews.context(poster_id, 2, "test-reviewer")
+    assert native["source_square_image_sha256"] == context["source_image_sha256"]
+    assert native["spec_sha256"] == context["spec_sha256"]
+    assert journal.read_bytes() == journal_bytes
+    final_first_files = {
+        p.relative_to(first): p.read_bytes() for p in first.rglob("*") if p.is_file()
+    }
+    assert initial_files == final_first_files
+    assert storage.view(poster_id)["version"] == 2
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_review_latest_does_not_fallback_when_required_version_is_missing(
+    tmp_path, monkeypatch, version
+):
+    journal = _fixture(tmp_path, monkeypatch)
+    poster_id = json.loads(journal.read_bytes())["rows"]["sku-test"]["poster_id"]
+    _publish_later_version(poster_id)
+    storage.version_path(poster_id, version).unlink()
+    output = tmp_path / "missing-version"
+    result = prepare_package(journal, output, apply=True, review_latest=True)
+    reviews = _csv_rows(output / "m6_output_reviews.csv")
+    assert result["missing_output_count"] == 2
+    assert len(reviews) == 2
+    assert all(row["overall_accept"] == "UNVERIFIED" for row in reviews)
+    assert all(not row["output_image_path"] for row in reviews)
+    assert not list((output / "images").glob("*.png"))
+
+
+def test_review_latest_rejects_version_change_during_export(tmp_path, monkeypatch):
+    journal = _fixture(tmp_path, monkeypatch)
+    poster_id = json.loads(journal.read_bytes())["rows"]["sku-test"]["poster_id"]
+    _publish_later_version(poster_id)
+    original_download = prepare_m6_review.download_channel_export
+
+    def edit_during_export(pid, version, variant):
+        response = original_download(pid, version, variant)
+        assert version == 2
+        _publish_later_version(pid)
+        return response
+
+    monkeypatch.setattr(prepare_m6_review, "download_channel_export", edit_during_export)
+    output = tmp_path / "raced-review"
+    result = prepare_package(journal, output, apply=True, review_latest=True)
+    reviews = _csv_rows(output / "m6_output_reviews.csv")
+    assert storage.view(poster_id)["version"] == 3
+    assert result["missing_output_count"] == 2
+    assert len(reviews) == 2
+    assert all(row["overall_reason"] == "OUTPUT_MISSING:SOURCE_CHANGED" for row in reviews)
+    assert not list((output / "images").glob("*.png"))
+
+
+def test_review_latest_rejects_invalid_published_spec(tmp_path, monkeypatch):
+    journal = _fixture(tmp_path, monkeypatch)
+    poster_id = json.loads(journal.read_bytes())["rows"]["sku-test"]["poster_id"]
+    _publish_later_version(poster_id)
+    (storage.poster_dir(poster_id) / "versions" / "v2.json").write_text("[]", encoding="utf-8")
+    output = tmp_path / "invalid-spec"
+    result = prepare_package(journal, output, apply=True, review_latest=True)
+    rows = _csv_rows(output / "m6_output_reviews.csv")
+    assert result["missing_output_count"] == 2
+    assert len(rows) == 2
+    assert all(not row["output_image_path"] for row in rows)
+    assert all(row["overall_reason"].startswith("OUTPUT_MISSING:SOURCE_INVALID") for row in rows)
 
 
 @pytest.mark.parametrize("artifact", ["product", "render", "spec"])
