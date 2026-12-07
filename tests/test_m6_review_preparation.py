@@ -17,6 +17,8 @@ from scripts import prepare_m6_review, real_sku_batch
 from scripts.prepare_m6_effort_pairs import main as effort_main
 from scripts.prepare_m6_effort_pairs import prepare_effort_pairs
 from scripts.prepare_m6_review import PreparationError, prepare_package
+from scripts.summarize_m6_effort_pairs import main as effort_summary_main
+from scripts.summarize_m6_effort_pairs import summarize_effort_pairs
 from scripts.validate_m6_cohort import M6ValidationError
 
 
@@ -380,13 +382,14 @@ def test_m6_review_package_rejects_receipt_mismatch(
     assert all(row["overall_reason"].startswith("OUTPUT_MISSING:SOURCE_INVALID") for row in reviews)
 
 
-def _packages(tmp_path, monkeypatch):
+def _packages(tmp_path, monkeypatch, *, edit=True):
     journal = _fixture(tmp_path, monkeypatch)
     first = tmp_path / "first"
     final = tmp_path / "final"
     prepare_package(journal, first, apply=True)
     poster_id = json.loads(journal.read_bytes())["rows"]["sku-test"]["poster_id"]
-    _publish_later_version(poster_id)
+    if edit:
+        _publish_later_version(poster_id)
     prepare_package(journal, final, apply=True, review_latest=True)
     return journal, first / "m6_output_reviews.csv", final / "m6_output_reviews.csv", poster_id
 
@@ -485,3 +488,149 @@ def test_effort_pair_cli_writes_complete_private_csv_once(tmp_path, monkeypatch)
         effort_main()
     assert exc.value.code == 2
     assert output.read_bytes() == raw
+
+
+def _write_rows(path, rows):
+    with path.open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def _effort_fixture(tmp_path, monkeypatch, *, edit=True):
+    journal, first, final, _ = _packages(tmp_path, monkeypatch, edit=edit)
+    for path in (first, final):
+        rows = _csv_rows(path)
+        for row in rows:
+            row.update(
+                overall_accept="PASS",
+                reviewer_alias="synthetic-reviewer",
+                reviewed_at_utc="2026-12-07T00:00:00Z",
+            )
+        _write_rows(path, rows)
+    _, rows = prepare_effort_pairs(journal, first, final)
+    path = tmp_path / "measurements.csv"
+    return journal, first, final, path, rows
+
+
+def _record_effort(row, seconds, count):
+    row.update(
+        first_pass_decision="PASS",
+        final_decision="PASS",
+        review_active_seconds="12.5",
+        correction_active_seconds=str(seconds),
+        correction_count=str(count),
+        reviewer_alias="synthetic-reviewer",
+        evidence_ref="synthetic-label-fixture",
+    )
+
+
+def test_effort_summary_preserves_denominator_and_discloses_missing(tmp_path, monkeypatch):
+    journal, first, final, log, rows = _effort_fixture(tmp_path, monkeypatch)
+    _write_rows(log, rows)
+    empty = summarize_effort_pairs(journal, first, final, log)
+    assert empty["first_pass"]["recorded_count"] == 0
+    assert empty["first_pass"]["reported_pass_fraction"] is None
+    assert empty["correction_effort"]["reported_total_active_seconds"] is None
+    _record_effort(rows[0], 25, 2)
+    _write_rows(log, rows)
+    partial = summarize_effort_pairs(journal, first, final, log)
+    assert partial["expected_output_count"] == 2
+    assert partial["first_pass"]["coverage_fraction"] == 0.5
+    assert partial["first_pass"]["reported_pass_fraction"] is None
+    assert partial["correction_effort"]["reported_total_active_seconds"] == 25
+    assert partial["correction_effort"]["missing_count"] == 1
+    first_rows = _csv_rows(first)
+    first_rows[0]["overall_accept"] = "FAIL"
+    _write_rows(first, first_rows)
+    rows[0]["first_pass_decision"] = "FAIL"
+    _record_effort(rows[1], 15, 1)
+    _write_rows(log, rows)
+    full = summarize_effort_pairs(journal, first, final, log)
+    assert full["first_pass"]["reported_pass_fraction"] == 0.5
+    assert full["correction_effort"]["reported_total_active_seconds"] == 40
+    assert full["correction_effort"]["reported_median_active_seconds"] == 20
+    assert full["correction_effort"]["reported_median_correction_count_per_output"] == 1.5
+    assert full["status"] == "OPERATOR_MEASUREMENTS_ONLY_NOT_ATTESTED"
+    assert full["timing_attested"] is False
+    assert full["quality_verified"] is False
+    assert full["approved_for_publication"] is False
+    assert "synthetic-reviewer" not in json.dumps(full)
+    assert "sku-test" not in json.dumps(full)
+    _write_rows(log, rows[1:])
+    with pytest.raises(M6ValidationError):
+        summarize_effort_pairs(journal, first, final, log)
+
+
+def test_effort_summary_distinguishes_explicit_zero_from_blank(tmp_path, monkeypatch):
+    journal, first, final, log, rows = _effort_fixture(tmp_path, monkeypatch, edit=False)
+    _record_effort(rows[0], 0, 0)
+    _record_effort(rows[1], 0, 0)
+    rows[1]["correction_active_seconds"] = ""
+    _write_rows(log, rows)
+    report = summarize_effort_pairs(journal, first, final, log)
+    assert report["correction_effort"]["recorded_count"] == 1
+    assert report["correction_effort"]["reported_total_active_seconds"] == 0
+    assert report["correction_effort"]["reported_median_active_seconds"] == 0
+    assert report["correction_effort"]["reported_zero_correction_outputs"] == 1
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("first_spec_sha256", "a" * 64),
+        ("first_pass_decision", "FAIL"),
+        ("reviewer_alias", "other-reviewer"),
+        ("review_active_seconds", "NaN"),
+        ("correction_active_seconds", "-1"),
+        ("correction_count", "1.5"),
+        ("correction_count", "0"),
+    ],
+)
+def test_effort_summary_rejects_wrong_identity_decision_or_number(
+    tmp_path, monkeypatch, field, value
+):
+    journal, first, final, log, rows = _effort_fixture(tmp_path, monkeypatch)
+    _record_effort(rows[0], 25, 2)
+    rows[0][field] = value
+    _write_rows(log, rows)
+    with pytest.raises(M6ValidationError):
+        summarize_effort_pairs(journal, first, final, log)
+
+
+def test_effort_summary_rejects_zero_for_changed_output(tmp_path, monkeypatch):
+    journal, first, final, log, rows = _effort_fixture(tmp_path, monkeypatch)
+    _record_effort(rows[0], 0, 0)
+    _write_rows(log, rows)
+    with pytest.raises(M6ValidationError, match="零修正"):
+        summarize_effort_pairs(journal, first, final, log)
+
+
+def test_effort_summary_cli_only_publishes_new_output(tmp_path, monkeypatch):
+    journal, first, final, log, rows = _effort_fixture(tmp_path, monkeypatch)
+    _write_rows(log, rows)
+    destination = tmp_path / "summary.json"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "summarize_m6_effort_pairs",
+            "--journal",
+            str(journal),
+            "--first-reviews",
+            str(first),
+            "--final-reviews",
+            str(final),
+            "--measurements",
+            str(log),
+            "--output",
+            str(destination),
+        ],
+    )
+    assert effort_summary_main() == 0
+    original = destination.read_bytes()
+    assert json.loads(original)["first_pass"]["reported_pass_fraction"] is None
+    with pytest.raises(SystemExit) as exc:
+        effort_summary_main()
+    assert exc.value.code == 2
+    assert destination.read_bytes() == original

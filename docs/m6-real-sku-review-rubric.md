@@ -331,6 +331,28 @@ PNG/规格摘要，重新渲染原生 4:5 并比较字节；不接受漏行、�
 `UNMEASURED_WORKSHEET`，并不替代最终 M6 门禁或人工测量认证。真实 SKU
 登记表与审核包均不得上传到 Git。
 
+**匿名汇总已录入的人工观测。** 首轮和最终评审 CSV 应保留实际的人工总体
+结论、审核员代号及 UTC 审核时间。填写配对登记表后，用同一 journal 和
+两个审核包重新核对，再生成匿名 JSON（不输出 SKU、审核员或证据引用内容）：
+
+```bash
+uv run --locked python -m scripts.summarize_m6_effort_pairs \
+  --journal data/eval_runs/m6_real_sku_batch_001/batch_import_results.json \
+  --first-reviews data/eval_runs/m6_review_package_001/m6_output_reviews.csv \
+  --final-reviews data/eval_runs/m6_review_corrected_001/m6_output_reviews.csv \
+  --measurements data/eval_runs/m6_effort_001/effort_pairs.csv \
+  --output data/eval_runs/m6_effort_001/effort_summary.json
+```
+
+每个 SKU×版式的身份列必须匹配原始已验证快照；人工结论须与对应评审表
+一致，同一行使用同一审核员，且需实际证据引用。耗时为非负有限秒数
+（至多三位小数），次数为非负整数。缺失记录留空，明确无修正才记录 0 秒、
+0 次及不变的图片、规格、判断；共享修正的实际主动时间不得重复归入两个
+版式，无法归因则留空。首轮覆盖不足 100% 时，完整通过率为 null；修正
+耗时总量/中位数及每输出次数中位数仅覆盖已记录的行，不外推缺失行。
+状态 `OPERATOR_MEASUREMENTS_ONLY_NOT_ATTESTED` 表示本地一致性与人工自报，
+不能认证身份、授权、耗时、OCR 或真实质量，不能替代最终 M6 验收。
+
 ### 网页逐 SKU OCR 对照检查
 
 当一个已完成的批次已准备 M6 审核包，并且保存了 `m6_paddle_ocr_evidence.json`，可在同一批次点击「查看逐 SKU OCR 核对」。服务器使用已有的 `verify_ocr_capture` 对整个冻结 cohort、评审 CSV 和 OCR 声明执行一致性检查，然后对所选 SKU 的方形/原生 4:5 两张原始 PNG 再做 SHA-256 核验。界面同步展示 CSV 人工标签（标题、价格、价格位置、总体状态）、OCR 文本、置信度和检测框坐标。可以在 SKU 下拉列表中切换；不会向服务发送任意文件路径。
