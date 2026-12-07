@@ -252,7 +252,6 @@ class TemplateEditStudyTests(unittest.TestCase):
             report(self.key, [sheet], rejected, evidence_dir=evidence)
         self.assertFalse(rejected.exists())
 
-
     def render_study(self):
         """Generate test PNGs and a committed key without running any actual editor."""
         payload = json.loads(self.key.read_text())
