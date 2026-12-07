@@ -54,7 +54,7 @@ jobs:
       UV_PYTHON: "3.12.16"
     steps:
       - name: Checkout exact merge ref or dispatch revision
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -119,7 +119,7 @@ jobs:
           mv "$REPORT_DIR/report.tmp" "$REPORT_DIR/verified_summary.json"
       - name: Archive benchmark evidence (synthetic only)
         if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: template-brand-benchmark
           path: ${{ runner.temp }}/template-brand-benchmark/
@@ -127,7 +127,7 @@ jobs:
           retention-days: 3
       - name: Archive verified benchmark comparison
         if: ${{ always() && steps.benchmark_reference.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: template-benchmark-reference-report
           path: ${{ runner.temp }}/template-benchmark-reference-report/verified_summary.json
@@ -159,7 +159,7 @@ jobs:
       SOURCE_HEAD: ${{ github.event.pull_request.head.sha }}
     steps:
       - name: Checkout exact merge ref
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -200,7 +200,7 @@ jobs:
           cat "$REPLAY_DIR/verified_summary.json"
       - name: Archive synthetic reconstruction evidence
         if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: template-snapshot-replay
           path: ${{ runner.temp }}/template-snapshot-replay/
@@ -220,7 +220,7 @@ jobs:
       cancel-in-progress: true
     steps:
       - name: Checkout source (PR merge ref or manually dispatched ref)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - name: Record tested merge-ref identity
@@ -282,7 +282,7 @@ jobs:
         run: uv run --locked python -m scripts.run_image_benchmark --ocr none
       - name: Upload code-rendered PNG fixtures and offline benchmark
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.level == 'full' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: m3b-rendered-png-fixtures
           path: data/eval_runs/m3b_images/
@@ -296,7 +296,7 @@ jobs:
       # Manual full workflows retain their original single-ref semantics.
       - name: Checkout exact PR source head
         if: ${{ github.event_name == 'pull_request' }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
@@ -332,11 +332,11 @@ jobs:
         working-directory: frontend
     steps:
       - name: Checkout PR merge ref or manually dispatched ref
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - name: Setup project Node version and dependency cache
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
           cache: npm
@@ -353,7 +353,7 @@ jobs:
           test -z "$(git ls-files --others --exclude-standard -- ../app/templates/index.html ../app/static/workbench ../app/templates/canvas.html ../app/static/canvas)"
       - name: Preserve rebuilt merge artifacts on drift
         if: ${{ failure() && steps.verify_merge.outcome == 'failure' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: frontend-rebuild-merge-${{ github.sha }}
           path: |
@@ -372,7 +372,7 @@ jobs:
           retention-days: 1
       - name: Checkout exact PR source head
         if: ${{ github.event_name == 'pull_request' }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
@@ -391,7 +391,7 @@ jobs:
           test -z "$(git ls-files --others --exclude-standard -- ../app/templates/index.html ../app/static/workbench ../app/templates/canvas.html ../app/static/canvas)"
       - name: Preserve rebuilt head artifacts on drift
         if: ${{ failure() && steps.verify_head.outcome == 'failure' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: frontend-rebuild-head-${{ github.event.pull_request.head.sha }}
           path: |
@@ -424,7 +424,7 @@ jobs:
       cancel-in-progress: true
     steps:
       - name: Checkout exact PR source
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
@@ -491,7 +491,7 @@ jobs:
             http://127.0.0.1:8765 "$BROWSER_TMP/react-workbench"
       - name: Upload React workbench browser screenshots
         if: ${{ always() && env.BROWSER_TMP != '' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: react-workbench-browser-e2e
           path: ${{ env.BROWSER_TMP }}/react-workbench/
@@ -528,7 +528,7 @@ jobs:
         run: uv run --no-sync --with 'playwright>=1.55,<2' python tests/browser_brand_canvas.py
       - name: Archive Canvas browser evidence (synthetic data only)
         if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: canvas-repair-browser-evidence
           path: ${{ runner.temp }}/poster-canvas-screenshots/*.png
