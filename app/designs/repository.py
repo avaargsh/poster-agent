@@ -1505,6 +1505,49 @@ class DesignRepository:
         except sqlite3.Error:
             raise StorageError() from None
 
+    def _versioned_command_context(
+        self,
+        connection: sqlite3.Connection,
+        document_id: str,
+        batch: CommandBatch,
+        fingerprint: str,
+        profile: FontProfile | None,
+        brand_registry: BrandRegistry | None,
+    ) -> VersionedEditResult | tuple[VersionedRevision, Catalog, bytes, VersionedRevision]:
+        root, catalog, product, head = self._versioned_edit_context(connection, document_id)
+        existing = connection.execute(
+            """SELECT fingerprint, revision FROM design_versioned_edits
+               WHERE document_id=? AND command_id=?""",
+            (document_id, batch.command_id),
+        ).fetchone()
+        if existing is not None:
+            if existing["fingerprint"] != fingerprint:
+                raise IdempotencyConflictError()
+            return VersionedEditResult(
+                self._load_versioned_revision(connection, root, catalog, existing["revision"]),
+                True,
+            )
+        if batch.expected_revision != head:
+            raise RevisionConflictError()
+        if head >= MAX_VERSIONED_REVISIONS:
+            raise InvalidCommandError("VERSIONED_HISTORY_LIMIT")
+        if profile is None:
+            raise InvalidCommandError(
+                "brand preview unavailable", code="BRAND_PREVIEW_UNAVAILABLE"
+            )
+        if brand_registry is None:
+            raise BrandRegistryUnavailable()
+        policy = root.document.brand_policy
+        if (
+            type(profile) is not FontProfile
+            or profile.fingerprint != root.preview.receipt.font.fingerprint
+            or type(brand_registry) is not BrandRegistry
+            or brand_registry.resolve(policy.pin) != policy
+        ):
+            raise InvalidCommandError("VERSIONED_EDIT_PROFILE_CHANGED")
+        current = self._load_versioned_revision(connection, root, catalog, head)
+        return root, catalog, product, current
+
     def apply_versioned_commands(
         self,
         document_id: str,
@@ -1513,72 +1556,69 @@ class DesignRepository:
         profile: FontProfile | None,
         brand_registry: BrandRegistry | None,
     ) -> VersionedEditResult:
-        """Trusted local, revision-bound copy/restore transaction; never legacy approval."""
+        """Trusted local copy/restore; only the final authoritative append holds a write lock."""
         if not _valid_document_id(document_id):
             raise NotFoundError()
         batch = checked_versioned_batch(batch)
         fingerprint = _fingerprint(batch)
+        operation = batch.operations[0]
+        prepared = None
         try:
+            if isinstance(operation, SetText):
+                # Snapshot first, close the read connection before CPU rendering.
+                with self._connect() as connection:
+                    connection.execute("BEGIN")
+                    snapshot = self._versioned_command_context(
+                        connection, document_id, batch, fingerprint, profile, brand_registry
+                    )
+                    if isinstance(snapshot, VersionedEditResult):
+                        return snapshot
+                root, catalog, product, current = snapshot
+                text = requested_title(current.document, operation)
+                if text == title_node(current.document).plain_text:
+                    raise InvalidCommandError("VERSIONED_NO_CHANGE")
+                cta = next(
+                    (node.plain_text for node in root.document.nodes if node.role == "cta"),
+                    None,
+                )
+                candidate = compose_native_template_candidate(
+                    catalog,
+                    root.document.source.binding,
+                    title=text,
+                    price=root.document.facts.price,
+                    product=product,
+                    profile=profile,
+                    registry=brand_registry,
+                    brand_pin=root.document.brand_policy.pin,
+                    cta=cta,
+                )
+                document = candidate.document.model_copy(
+                    update={"document_id": document_id, "revision": batch.expected_revision + 1}
+                )
+                preview = NativePreviewArtifact.from_candidate(candidate, profile)
+                prepared = (root, catalog, product, current, document, preview)
+
             with self._write_transaction() as connection:
-                root, catalog, product, head = self._versioned_edit_context(connection, document_id)
-                existing = connection.execute(
-                    """SELECT fingerprint, revision FROM design_versioned_edits
-                       WHERE document_id=? AND command_id=?""",
-                    (document_id, batch.command_id),
-                ).fetchone()
-                if existing is not None:
-                    if existing["fingerprint"] != fingerprint:
-                        raise IdempotencyConflictError()
-                    return VersionedEditResult(
-                        self._load_versioned_revision(
-                            connection, root, catalog, existing["revision"]
-                        ),
-                        True,
-                    )
-                if batch.expected_revision != head:
-                    raise RevisionConflictError()
-                if head >= MAX_VERSIONED_REVISIONS:
-                    raise InvalidCommandError("VERSIONED_HISTORY_LIMIT")
-                if profile is None:
-                    raise InvalidCommandError(
-                        "brand preview unavailable", code="BRAND_PREVIEW_UNAVAILABLE"
-                    )
-                if brand_registry is None:
-                    raise BrandRegistryUnavailable()
+                # Repeat every authoritative check, including replay before CAS.
+                context = self._versioned_command_context(
+                    connection, document_id, batch, fingerprint, profile, brand_registry
+                )
+                if isinstance(context, VersionedEditResult):
+                    return context
+                root, catalog, product, current = context
+                head = current.document.revision
                 policy = root.document.brand_policy
-                if (
-                    type(profile) is not FontProfile
-                    or profile.fingerprint != root.preview.receipt.font.fingerprint
-                    or type(brand_registry) is not BrandRegistry
-                    or brand_registry.resolve(policy.pin) != policy
-                ):
-                    raise InvalidCommandError("VERSIONED_EDIT_PROFILE_CHANGED")
-                current = self._load_versioned_revision(connection, root, catalog, head)
-                operation = batch.operations[0]
                 restored_from = None
-                if isinstance(operation, SetText):
-                    text = requested_title(current.document, operation)
-                    if text == title_node(current.document).plain_text:
-                        raise InvalidCommandError("VERSIONED_NO_CHANGE")
-                    cta = next(
-                        (node.plain_text for node in root.document.nodes if node.role == "cta"),
-                        None,
-                    )
-                    candidate = compose_native_template_candidate(
-                        catalog,
-                        root.document.source.binding,
-                        title=text,
-                        price=root.document.facts.price,
-                        product=product,
-                        profile=profile,
-                        registry=brand_registry,
-                        brand_pin=policy.pin,
-                        cta=cta,
-                    )
-                    document = candidate.document.model_copy(
-                        update={"document_id": document_id, "revision": head + 1}
-                    )
-                    preview = NativePreviewArtifact.from_candidate(candidate, profile)
+                if prepared is not None:
+                    old_root, old_catalog, old_product, old_current, document, preview = prepared
+                    pin = root.document.source.binding
+                    if (
+                        root != old_root
+                        or current != old_current
+                        or product != old_product
+                        or catalog.export_record(pin) != old_catalog.export_record(pin)
+                    ):
+                        raise RevisionConflictError()
                 else:
                     restored_from = operation.revision
                     if not 1 <= restored_from < head:

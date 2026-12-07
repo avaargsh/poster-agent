@@ -65,8 +65,10 @@ def test_real_versioned_contention(confirmed_case, monkeypatch, writers, shared)
             with original_transaction() as connection:
                 acquired = perf_counter_ns()
                 state.sample["transaction_entry_ms"] = (acquired - start) / 1_000_000
+                state.in_write = True
                 yield connection
         finally:
+            state.in_write = False
             if acquired is not None:
                 state.sample["transaction_ms"] = _ms(acquired)
 
@@ -75,7 +77,10 @@ def test_real_versioned_contention(confirmed_case, monkeypatch, writers, shared)
         try:
             return original_compose(*args, **kwargs)
         finally:
-            state.sample["compose_ms"] += _ms(start)
+            elapsed = _ms(start)
+            state.sample["compose_ms"] += elapsed
+            if state.in_write:
+                state.sample["compose_in_write_ms"] += elapsed
 
     ready = Barrier(writers, timeout=20)
 
@@ -86,7 +91,13 @@ def test_real_versioned_contention(confirmed_case, monkeypatch, writers, shared)
             1,
             SetText(node_id=title_node(root).node_id, text="新品 XYZ ABC"),
         )
-        state.sample = {"compose_ms": 0.0}
+        state.in_write = False
+        state.sample = {
+            "compose_ms": 0.0,
+            "compose_in_write_ms": 0.0,
+            "transaction_ms": 0.0,
+            "transaction_entry_ms": 0.0,
+        }
         ready.wait()
         start = perf_counter_ns()
         try:
@@ -116,10 +127,14 @@ def test_real_versioned_contention(confirmed_case, monkeypatch, writers, shared)
             n for n in root.nodes if n.role != "title"
         ]
     for row in observations:
-        assert 0 <= row["compose_ms"] <= row["transaction_ms"] <= row["operation_ms"]
+        assert 0 <= row["compose_ms"] <= row["operation_ms"]
+        assert 0 <= row["transaction_ms"] <= row["operation_ms"]
         assert row["transaction_entry_ms"] >= 0
+        assert row["compose_in_write_ms"] == 0
+        if row["status"] == "committed":
+            assert row["compose_ms"] > 0 and row["transaction_ms"] > 0
     report = {
-        "scope": "real_repository_synthetic_fixture_one_round",
+        "scope": "real_repository_synthetic_fixture_one_round_render_outside_write",
         "sqlite": sqlite3.sqlite_version,
         "writers": writers,
         "shared_document": shared,

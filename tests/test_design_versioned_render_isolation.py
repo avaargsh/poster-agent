@@ -2,7 +2,9 @@
 
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
-from threading import Event
+from threading import Event, Lock
+
+import pytest
 
 from test_design_branded_composite import brand_face as brand_face
 from test_design_branded_composite import kit as kit
@@ -12,6 +14,7 @@ from test_design_versioned_edits import batch, edit_counts, title_node
 
 from app.designs import repository as repository_module
 from app.designs.commands import SetText
+from app.designs.errors import IdempotencyConflictError, RevisionConflictError
 from app.designs.poster_composite import compose_branded_template_png
 from app.designs.slot_binding import inputs_for_product
 from app.designs.template_catalog import builtin_catalog
@@ -89,3 +92,61 @@ def test_paused_render_does_not_block_independent_document_commit(confirmed_case
         assert [n for n in persisted.nodes if n.role != "title"] == [
             n for n in root.nodes if n.role != "title"
         ]
+
+
+@pytest.mark.parametrize("same_command", [True, False])
+def test_prepared_render_rechecks_replay_and_revision(confirmed_case, monkeypatch, same_command):
+    manager, args, _, _ = confirmed_case
+    root = manager.create_confirmed_template_candidate(**args)
+    entered, release = Event(), Event()
+    first_call = Lock()
+    compose = repository_module.compose_native_template_candidate
+
+    def paused_once(*args, **kwargs):
+        if first_call.acquire(blocking=False):
+            entered.set()
+            assert release.wait(timeout=20), "test did not release renderer"
+        return compose(*args, **kwargs)
+
+    monkeypatch.setattr(repository_module, "compose_native_template_candidate", paused_once)
+    original = batch(
+        "race_original",
+        1,
+        SetText(node_id=title_node(root).node_id, text="新品 XYZ ABC"),
+    )
+    competing = (
+        original
+        if same_command
+        else batch("race_other", 1, SetText(node_id=title_node(root).node_id, text="新品 XYZ"))
+    )
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(
+            manager.apply_versioned_commands,
+            root.document_id,
+            original,
+            profile=args["profile"],
+        )
+        try:
+            assert entered.wait(timeout=15)
+            winner = manager.apply_versioned_commands(
+                root.document_id, competing, profile=args["profile"]
+            )
+            assert not winner.replayed
+            assert edit_counts(manager) == (1, 1)
+        finally:
+            release.set()
+        if same_command:
+            replay = pending.result(timeout=20)
+            assert replay.replayed and replay.revision == winner.revision
+        else:
+            with pytest.raises(RevisionConflictError):
+                pending.result(timeout=20)
+    different = batch(
+        competing.command_id,
+        1,
+        SetText(node_id=title_node(root).node_id, text="新品 AA"),
+    )
+    with pytest.raises(IdempotencyConflictError):
+        manager.apply_versioned_commands(root.document_id, different, profile=args["profile"])
+    assert edit_counts(manager) == (1, 1)
+    assert manager.repository().get_versioned_revision(root.document_id) == winner.revision
