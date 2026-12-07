@@ -202,3 +202,30 @@ modified concurrently; this is not a hostile filesystem sandbox. This checks
 byte consistency and row binding, not valid PNG decoding, snapshot semantics,
 trace event truth, identity of a human, or independent quality acceptance.
 Keep these separate gates open.
+
+### Historical synthetic replay file-identity check
+
+The checked-in `docs/examples/template-replay-reference.synthetic.json` pins six
+regression cases (one per candidate layout) from historical CPU archive
+[16026481521](https://github.com/avaargsh/poster-agent/actions/runs/47742458336/artifacts/16026481521).
+The twelve hashes were independently cross-checked against the archived CSV.
+The manifest is historical evidence, not a new render, a human review pack,
+or a production baseline.
+
+After independently reconstructing and rendering persisted initial designs
+under the recorded environment, save the actual PNG files in a private
+directory as `<case_id>/baseline.png` and `<case_id>/candidate.png`.
+
+```bash
+uv run --no-sync python -m scripts.verify_template_replay \
+  --reference docs/examples/template-replay-reference.synthetic.json \
+  --reference-sha256 e94ece1c9f99b2b505123e410885cc70b875e80c90a0323daab06fb62196bff7 \
+  --render-dir /path/to/private/reconstructed-renders
+```
+
+Use an independently recorded manifest pin, not a hash derived from a possibly
+modified manifest at verification time. Success establishes twelve matching PNG
+file identities and decoded dimensions, not render execution provenance,
+editable snapshot identity, human work, or release readiness. Missing images
+or mismatched bytes remain unverified; never substitute fixture images or
+change expected hashes to force a pass. The archive contains digests, not PNGs.
