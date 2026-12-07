@@ -291,7 +291,16 @@ jobs:
             done
           '
           docker compose exec -T poster openssl version
-          docker compose exec -T poster /app/.venv/bin/python -c 'import ssl; assert ssl.OPENSSL_VERSION_INFO[:3] == (3, 5, 10), ssl.OPENSSL_VERSION; print(ssl.OPENSSL_VERSION); ssl.create_default_context()'
+          docker compose exec -T poster /app/.venv/bin/python - <<'PY'
+          import ssl
+
+          # OpenSSL 3 encodes MNN00PP0; CPython 3.12 retains its legacy five-part tuple.
+          print(ssl.OPENSSL_VERSION, ssl.OPENSSL_VERSION_INFO, hex(ssl.OPENSSL_VERSION_NUMBER))
+          assert ssl.OPENSSL_VERSION_NUMBER == 0x305000A0, ssl.OPENSSL_VERSION
+          assert ssl.OPENSSL_VERSION.split()[:2] == ["OpenSSL", "3.5.10"], ssl.OPENSSL_VERSION
+          ssl.create_default_context()
+          print("PASS: exact OpenSSL runtime version and TLS context")
+          PY
       - name: Capture exact runtime package inventory
         shell: bash
         env:
