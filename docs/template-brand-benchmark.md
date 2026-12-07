@@ -176,3 +176,29 @@ sheets and reveal keys private. Digests are locally recorded claims, not proof
 of actual interactions or independent review; verify their bytes and review
 outcomes separately. No actual human results, OCR/VLM quality, approval or
 production readiness are asserted by the collector or its synthetic tests.
+
+### Optional receipt-byte verification
+
+For each attempted task, keep private files under
+`<evidence-dir>/<operator_id>/<case_id>/<side>/`: `start.json`,
+`trace.json`, and `final.png` (required for COMPLETED, optional for FAILED).
+The trace JSON must have integer `schema_version: 1` and a `task` object
+containing every normalized CSV field except `task_trace_sha256`, with string
+values. Other private trace fields may be retained. Hash the trace file only
+after writing it; this avoids a self-referential digest.
+
+```bash
+python -m scripts.summarize_template_edit_study report \\
+  --key private-key.json --tasks tasks-op-01.csv \\
+  --evidence-dir private-receipts --output verified-edit-summary.json
+```
+
+Without the option, reports explicitly say `SYNTAX_ONLY`. With it, all
+attempted rows must match actual file bytes and trace task metadata before any
+report is written; an all-skip study says `NO_ATTEMPTS`. The report records
+`verified_attempts` but no operator identifiers or private paths. Files are
+bounded and symlinks refused. Use a private directory that is not being
+modified concurrently; this is not a hostile filesystem sandbox. This checks
+byte consistency and row binding, not valid PNG decoding, snapshot semantics,
+trace event truth, identity of a human, or independent quality acceptance.
+Keep these separate gates open.

@@ -20,6 +20,7 @@ from scripts.summarize_template_blind_review import (
     _read,
     read_key,
 )
+from scripts.template_edit_receipts import verify_task_receipts
 
 FIELDS = [
     "pack_id",
@@ -72,7 +73,7 @@ def _number(value: str, *, zero_allowed: bool, field: str) -> int:
     return int(value)
 
 
-def _parse_sheet(path: Path, cases: dict, pack_id: str):
+def _parse_sheet(path: Path, cases: dict, pack_id: str, evidence_dir: Path | None = None):
     reader = csv.DictReader(io.StringIO(_read(path), newline=""), strict=True)
     if reader.fieldnames != FIELDS:
         raise InvalidReview("CSV columns do not match the observed-task sheet")
@@ -115,6 +116,8 @@ def _parse_sheet(path: Path, cases: dict, pack_id: str):
             "elapsed_ms": _number(row["elapsed_ms"], zero_allowed=False, field="elapsed_ms"),
             "edit_actions": _number(row["edit_actions"], zero_allowed=True, field="edit_actions"),
         }
+        if evidence_dir is not None:
+            verify_task_receipts(evidence_dir, row)
     if tasks.keys() != expected:
         raise InvalidReview("missing tasks; record SKIP explicitly")
     for case_id in cases:
@@ -133,7 +136,9 @@ def read_tasks(key: Path, path: Path):
     return _parse_sheet(path, cases, pack_id)
 
 
-def report(key: Path, sheets: list[Path], output: Path) -> dict:
+def report(
+    key: Path, sheets: list[Path], output: Path, *, evidence_dir: Path | None = None
+) -> dict:
     """Report descriptive matched task costs, not estimates or quality claims."""
     if not 1 <= len(sheets) <= MAX_BALLOTS:
         raise InvalidReview("supply one or more complete operator sheets")
@@ -145,7 +150,7 @@ def report(key: Path, sheets: list[Path], output: Path) -> dict:
     attempted_effort = {method: Counter() for method in METHODS}
     differences = {metric: defaultdict(list) for metric in EFFORT}
     for path in sheets:
-        operator, tasks = _parse_sheet(path, cases, pack_id)
+        operator, tasks = _parse_sheet(path, cases, pack_id, evidence_dir)
         if operator in operators:
             raise InvalidReview("duplicate operator sheet")
         operators.add(operator)
@@ -172,7 +177,13 @@ def report(key: Path, sheets: list[Path], output: Path) -> dict:
                 outcomes["candidate_only"] += 1
             else:
                 outcomes["neither_completed"] += 1
+    attempted = sum(attempted_effort[method]["attempts"] for method in METHODS)
+    verification = "SYNTAX_ONLY"
+    if evidence_dir is not None:
+        verification = "FILE_BYTES_AND_TRACE_FIELDS" if attempted else "NO_ATTEMPTS"
     result = {
+        "receipt_verification": verification,
+        "verified_attempts": attempted if evidence_dir is not None else 0,
         "pack_id": pack_id,
         "reveal_key_sha256": key_digest,
         "cases": len(cases),
@@ -204,7 +215,8 @@ def report(key: Path, sheets: list[Path], output: Path) -> dict:
             for metric, by_case in differences.items()
         },
         "limits": [
-            "Self-reported observed task records; trace digests are syntax-checked, not attested.",
+            "Self-reported task records; receipt verification does not attest human authorship.",
+            "File mode verifies bytes and trace fields, not semantic snapshot or PNG validity.",
             "Completion requires separate review of the final PNG and retained task trace.",
             "Only both-completed pairs contribute to candidate-minus-baseline cost deltas.",
             "Attempted effort totals include failed attempts; denominators can differ.",
@@ -227,12 +239,13 @@ def main() -> None:
         command.add_argument("--output", required=True, type=Path)
     blank.add_argument("--operator-id", required=True)
     summary.add_argument("--tasks", required=True, action="append", type=Path)
+    summary.add_argument("--evidence-dir", type=Path)
     args = parser.parse_args()
     try:
         if args.command == "prepare":
             prepare(args.key, args.operator_id, args.output)
         else:
-            report(args.key, args.tasks, args.output)
+            report(args.key, args.tasks, args.output, evidence_dir=args.evidence_dir)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"editing study rejected: {exc}\n")
 

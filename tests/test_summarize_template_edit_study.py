@@ -1,6 +1,7 @@
 """Offline protocol tests; all task records are synthetic test fixtures."""
 
 import csv
+import hashlib
 import json
 import subprocess
 import sys
@@ -218,6 +219,35 @@ class TemplateEditStudyTests(unittest.TestCase):
         with self.assertRaises(InvalidReview):
             prepare(self.key, "op-1", output)
         self.assertFalse(output.exists())
+
+    def test_report_file_mode_rejects_tampered_receipts(self):
+        evidence = self.root / "receipts"
+        rows = self.rows()
+        for row in rows:
+            task = evidence / row["operator_id"] / row["case_id"] / row["side"]
+            task.mkdir(parents=True)
+            for name, field in (
+                ("start.json", "start_snapshot_sha256"),
+                ("final.png", "final_png_sha256"),
+            ):
+                data = b"synthetic test fixture"
+                (task / name).write_bytes(data)
+                row[field] = hashlib.sha256(data).hexdigest()
+            trace = {k: v for k, v in row.items() if k != "task_trace_sha256"}
+            data = json.dumps({"schema_version": 1, "task": trace}).encode()
+            (task / "trace.json").write_bytes(data)
+            row["task_trace_sha256"] = hashlib.sha256(data).hexdigest()
+        sheet = self.write(rows)
+        plain = report(self.key, [sheet], self.root / "syntax.json")
+        self.assertEqual(plain["receipt_verification"], "SYNTAX_ONLY")
+        verified = report(self.key, [sheet], self.root / "verified.json", evidence_dir=evidence)
+        self.assertEqual(verified["receipt_verification"], "FILE_BYTES_AND_TRACE_FIELDS")
+        self.assertEqual(verified["verified_attempts"], 4)
+        (evidence / "op-1" / "P01" / "A" / "final.png").write_bytes(b"tampered")
+        rejected = self.root / "rejected.json"
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            report(self.key, [sheet], rejected, evidence_dir=evidence)
+        self.assertFalse(rejected.exists())
 
 
 if __name__ == "__main__":
