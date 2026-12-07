@@ -122,6 +122,31 @@ M6 报告增加 `m5g_input_identity`（`MATCHED` / `BLOCKED`）和
 目录路径的幂等键；迁移证据目录时仍需满足其余产物路径门禁。该门禁不执行 OCR、
 不检查人工授权声明的真实性，也不代表真实商品质量通过。
 
+### 正式试验的生成前登记门禁（PA-PERF-05J）
+
+先填充 M5g 清单和 M6 登记表，暂用同一个非空的 cohort ID。执行只读输入门禁：
+
+```bash
+uv run --locked python -m scripts.preflight_m6_inputs \
+  --manifest data/real_trial/real_skus.csv \
+  --registry data/real_trial/m6_cohort_registry.csv \
+  --output data/real_trial/m6_input_preflight.json
+```
+
+该命令复用 M5g 实际源图解码、路径、SKU 和规格校验，以及最终 M6 的登记字段规则。
+要求至少 20 个 SKU、完整授权声明、登记覆盖、源图摘要匹配和人工独立性复核；
+重图和覆盖不足的提醒保留在报告中。仅当返回 `READY_FOR_LOCAL_BATCH`
+时再由操作者考虑显式执行 M5g `--apply`。它不是对普通技术试验的强制门禁，
+不证明声明真实，也不调用任何模型。格式错误会拒绝执行；含有效输入但存在
+登记缺口的报告返回 `BLOCKED` 并保留预期 SKU / 输出分母。
+
+保存生成前的报告，不覆盖历史记录。完成 M5g 后，最终 registry 的
+`cohort_id` 必须改为由当前 journal SHA-256 派生的 `m6-<12位摘要>`，
+保留原先的登记表副本。前置与最终 M6 报告中的 `m5g_request_set_sha256`
+应一致（完整请求摘要集合的稳定哈希，含源图、Logo、抠图及生成参数）；
+若不一致，停止并核对冻结素材，而非更新旧报告。前置报告不是签名授权、
+真实 OCR、视觉质量、人工耗时或生产放行证据。
+
 ### M6 每个输出的人工评审工作表
 
 使用 [M6 输出评审模板](../evals/templates/m6_output_review_template.csv)，另存为本地 `data/real_trial/m6_output_reviews.csv`。每个 SKU 必须恰好有方形与原生 4:5 两条记录，分别使用 `variant_id=square` 与 `variant_id=feed_4x5_native`；`source_version` 指向原 poster 的版本号，原生 4:5 不虚构独立版本 ID。

@@ -26,33 +26,23 @@ from app.batch_artifact_integrity import BatchArtifactIntegrityError, verify_bat
 from app.strict_json import loads_strict_json
 from evals.native_batch_scope import load_batch_scope
 from scripts.m5g_input_identity import mismatched_inputs
+from scripts.m6_registry import (
+    MIN_SKUS,
+    REGISTRY_FIELDS,
+    SKU,
+    inspect_registry,
+    request_set_sha256,
+)
 from scripts.real_sku_batch import BatchError, preflight
 from scripts.verify_m6_ocr_capture import OCRCaptureEvidenceError, verify_ocr_capture
 
 SCHEMA = "m6-validation-1"
-MIN_SKUS = 20
 MAX_REVIEWED_PNG_BYTES = 20 * 1024 * 1024
 SHA = re.compile(r"^[0-9a-f]{64}$")
-SKU = re.compile(r"^[A-Za-z0-9_-]{2,64}$")
 VERSION = re.compile(r"^[1-9][0-9]*$")
 LABELS = frozenset({"PASS", "FAIL", "UNVERIFIED"})
 VARIANTS = ("square", "feed_4x5_native")
 
-REGISTRY_FIELDS = (
-    "cohort_id",
-    "sku_id",
-    "product_category",
-    "product_family_id",
-    "variant_or_packaging_condition",
-    "source_asset_authorization_status",
-    "authorization_evidence_ref",
-    "logo_authorization_status",
-    "source_image_sha256",
-    "distinct_sku_verified",
-    "duplicate_source_image_reviewed",
-    "reviewer_alias",
-    "notes",
-)
 REVIEW_FIELDS = (
     "cohort_id",
     "sku_id",
@@ -384,77 +374,20 @@ def validate_bundle(
             "M5j readiness 未明确声明 OCR runtime attestation 为 false；人工核对报告来源"
         )
 
-    cohort_ids = {row["cohort_id"] for row in registry_rows if row["cohort_id"]}
-    if len(cohort_ids) != 1 or any(not row["cohort_id"] for row in registry_rows):
-        errors.append("M6 registry 必须使用且仅使用一个非空 cohort_id")
-    cohort_id = next(iter(cohort_ids), "")
-    expected_cohort_id = "m6-" + journal_sha[:12]
-    if cohort_id and cohort_id != expected_cohort_id:
-        errors.append("M6 cohort_id 必须由当前 M5g journal SHA-256 派生")
-    registry_by_sku: dict[str, dict] = {}
-    for index, row in enumerate(registry_rows, start=2):
-        sku = row["sku_id"]
-        if not SKU.fullmatch(sku):
-            errors.append(f"registry 第 {index} 行 sku_id 不合法")
-            continue
-        if sku in registry_by_sku:
-            errors.append(f"registry 中 sku_id 重复：{sku}")
-            continue
-        registry_by_sku[sku] = row
-        if sku not in expected_skus:
-            errors.append(f"registry 含冻结 M5g CSV 之外的 SKU：{sku}")
-            continue
-        prepared_item = prepared_by_sku[sku]
-        journal_item = journal_rows.get(sku, {})
-        if row["source_asset_authorization_status"] != "AUTHORIZED":
-            errors.append(f"{sku}: 商品素材授权状态不是 AUTHORIZED")
-        if not row["authorization_evidence_ref"]:
-            errors.append(f"{sku}: 缺少本地授权证据引用")
-        if row["logo_authorization_status"] not in {"AUTHORIZED", "NOT_APPLICABLE"}:
-            errors.append(f"{sku}: Logo 授权状态无效")
-        if (
-            prepared_item.get("logo_sha256") is None
-            and row["logo_authorization_status"] != "NOT_APPLICABLE"
-        ):
-            errors.append(f"{sku}: M5g 未使用 Logo，registry 应标 NOT_APPLICABLE")
-        if (
-            prepared_item.get("logo_sha256") is not None
-            and row["logo_authorization_status"] != "AUTHORIZED"
-        ):
-            errors.append(f"{sku}: M5g 使用了 Logo，但 registry 未标 AUTHORIZED")
-        if row["source_image_sha256"] != journal_item.get("product_sha256"):
-            errors.append(f"{sku}: registry 源图 SHA-256 与 M5g journal 不一致")
-        if not _is_sha(row["source_image_sha256"]):
-            errors.append(f"{sku}: registry 源图 SHA-256 格式无效")
-        if row["distinct_sku_verified"] != "YES":
-            errors.append(f"{sku}: distinct_sku_verified 必须是 YES")
-        if row["duplicate_source_image_reviewed"] != "YES":
-            errors.append(f"{sku}: duplicate_source_image_reviewed 必须是 YES")
-        for field in (
-            "product_category",
-            "product_family_id",
-            "variant_or_packaging_condition",
-            "reviewer_alias",
-        ):
-            if not row[field]:
-                errors.append(f"{sku}: registry 字段 {field} 不能为空")
-
-    if set(registry_by_sku) != expected_skus:
-        errors.append("M6 registry 的 SKU 集合必须与冻结 M5g CSV 完全一致")
-    if len(registry_rows) != len(expected_skus):
-        errors.append("M6 registry 必须恰好每个 SKU 一行")
-    if len({row["product_category"] for row in registry_rows if row["product_category"]}) < 2:
-        warnings.append("cohort 只记录到一种商品类别；请确认样本覆盖是否足够多样")
-    if len({row["product_family_id"] for row in registry_rows if row["product_family_id"]}) < 2:
-        warnings.append("cohort 只记录到一个商品家族；请确认是否把近似变体误当成独立样本")
-
-    source_hashes = [
-        record.get("product_sha256", "")
-        for record in journal_rows.values()
+    source_hash_by_sku = {
+        sku: record.get("product_sha256", "")
+        for sku, record in journal_rows.items()
         if isinstance(record, dict)
-    ]
-    if len(set(source_hashes)) < len(source_hashes):
-        warnings.append("不同 SKU 存在重复源图 SHA-256；已保留样本，但需在最终汇总中报告")
+    }
+    source_hashes = list(source_hash_by_sku.values())
+    cohort_id, registry_errors, registry_warnings = inspect_registry(
+        registry_rows,
+        prepared_by_sku,
+        source_hash_by_sku,
+        expected_cohort_id="m6-" + journal_sha[:12],
+    )
+    errors.extend(registry_errors)
+    warnings.extend(registry_warnings)
 
     if len(review_rows) != 2 * len(expected_skus):
         errors.append(
@@ -688,6 +621,7 @@ def validate_bundle(
         "expected_sku_count": len(expected_skus),
         "m5g_input_identity": "MATCHED" if matched_m5g_inputs == len(expected_skus) else "BLOCKED",
         "matched_m5g_input_count": matched_m5g_inputs,
+        "m5g_request_set_sha256": request_set_sha256(prepared_by_sku),
         "registry_row_count": len(registry_rows),
         "expected_output_count": 2 * len(expected_skus),
         "review_row_count": len(review_rows),

@@ -351,6 +351,73 @@ def test_m6_gate_rejects_changed_original_upload_with_unchanged_csv(tmp_path, mo
     assert any("当前 M5g 输入 request_sha256" in error for error in result["errors"])
 
 
+def test_m6_pre_generation_gate_does_not_create_posters(tmp_path, monkeypatch):
+    from scripts.preflight_m6_inputs import preflight_sources
+
+    monkeypatch.setenv("POSTER_DATA_DIR", str(tmp_path / "store"))
+    monkeypatch.setenv("POSTER_EXECUTION_DB", str(tmp_path / "executions.sqlite3"))
+    source = tmp_path / "input"
+    manifest = source / "real_skus.csv"
+    entries = []
+    registry_rows = []
+    for index in range(2):
+        sku = f"sku-{index}"
+        image = source / f"{sku}.png"
+        _png(image, (128, 160), (20 + index, 70, 140))
+        entries.append(
+            {"sku_id": sku, "product_image": image.name, "title": "测试商品", "price": "99"}
+        )
+        registry_rows.append(
+            dict.fromkeys(REGISTRY_FIELDS, "")
+            | {
+                "cohort_id": "pending-fixture",
+                "sku_id": sku,
+                "product_category": f"category-{index}",
+                "product_family_id": f"family-{index}",
+                "variant_or_packaging_condition": "fixture",
+                "source_asset_authorization_status": "AUTHORIZED",
+                "authorization_evidence_ref": "test-only",
+                "logo_authorization_status": "NOT_APPLICABLE",
+                "source_image_sha256": _sha(image),
+                "distinct_sku_verified": "YES",
+                "duplicate_source_image_reviewed": "YES",
+                "reviewer_alias": "fixture-reviewer",
+            }
+        )
+    _write_csv(manifest, ["sku_id", "product_image", "title", "price"], entries)
+    registry = source / "registry.csv"
+    _write_csv(registry, REGISTRY_FIELDS, registry_rows)
+
+    too_small = preflight_sources(manifest, registry)
+    assert too_small["status"] == "BLOCKED"
+    assert too_small["expected_output_count"] == 4
+    assert too_small["minimum_skus_required"] == 20
+    ready = preflight_sources(manifest, registry, min_skus=2)
+    assert ready["status"] == "READY_FOR_LOCAL_BATCH"
+    assert ready["authorization_attested"] is False
+    assert ready["ocr_inference_performed"] is False
+    assert ready["paid_model_calls"] == 0
+    assert not storage.root().exists()
+    assert not (tmp_path / "executions.sqlite3").exists()
+
+    _png(source / "sku-0.png", (128, 160), (200, 70, 140))
+    drift = preflight_sources(manifest, registry, min_skus=2)
+    assert drift["status"] == "BLOCKED"
+    assert drift["m5g_request_set_sha256"] != ready["m5g_request_set_sha256"]
+    assert any("当前 M5g 输入" in error for error in drift["errors"])
+
+
+def test_preflight_request_commitment_matches_final_m6_report(tmp_path, monkeypatch):
+    from scripts.preflight_m6_inputs import preflight_sources
+
+    bundle = _bundle(tmp_path, monkeypatch)
+    preflight = preflight_sources(bundle["manifest"], bundle["registry"], min_skus=2)
+    final = _validate(bundle)
+    assert preflight["status"] == "READY_FOR_LOCAL_BATCH"
+    assert final["status"] == "PASS"
+    assert preflight["m5g_request_set_sha256"] == final["m5g_request_set_sha256"]
+
+
 def test_cohort_id_must_bind_current_journal_sha(tmp_path, monkeypatch):
     bundle = _bundle(tmp_path, monkeypatch)
     wrong_id = "m6-" + "0" * 12
