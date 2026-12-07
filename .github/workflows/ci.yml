@@ -80,6 +80,8 @@ jobs:
           }
           fetch_artifact default 16048317534 62280c276abdc26add19ce515e7660ac39d8fe426e1280358eaae461cb923881
           fetch_artifact ocr 16047904833 ecbedf3cec95d6d7ed5cba171ce3250d6cbe5386a920506db6bf66ef9cd0e9a3
+          fetch_artifact clean-default 16050826112 e0e342054ff5eec609b8d7b8934b86d6a65ebcadc79c8cfca986e6f4c065be45
+          fetch_artifact clean-ocr 16050806856 b6b7f7044022bf686652360d1deee8c5a84fa1cf40eaaa34e50e7711946b4c7d
           python3 - "$AUDIT_DIR" <<'PY'
           import hashlib
           import json
@@ -89,7 +91,7 @@ jobs:
           from pathlib import Path
 
           root = Path(sys.argv[1])
-          for target in ("default", "ocr"):
+          for target in ("default", "ocr", "clean-default", "clean-ocr"):
               with zipfile.ZipFile(root / f"{target}.zip") as archive:
                   assert archive.testzip() is None
                   names = archive.namelist()
@@ -107,9 +109,12 @@ jobs:
                       hashes[name] = digest
                   assert set(hashes) == expected - {"SHA256SUMS"}
                   identity = archive.read("identity.txt").decode()
-                  assert "source=e09cd4c6f7fb0d69b1805579416af83409899eee" in identity.splitlines()
-                  assert "run_id=47795253301" in identity.splitlines()
-                  assert f"target={target}" in identity.splitlines()
+                  clean = target.startswith("clean-")
+                  source = "af0cc535d98cff87db5ec6cb88be9c2d05aaee2f" if clean else "e09cd4c6f7fb0d69b1805579416af83409899eee"
+                  run_id = "47798773963" if clean else "47795253301"
+                  assert f"source={source}" in identity.splitlines()
+                  assert f"run_id={run_id}" in identity.splitlines()
+                  assert f"target={target.removeprefix('clean-')}" in identity.splitlines()
                   image_id = next(line.split("=", 1)[1] for line in identity.splitlines() if line.startswith("image_id="))
                   native = json.loads(archive.read("syft.json"))
                   assert native["source"]["metadata"]["imageID"] in (image_id, image_id.removeprefix("sha256:"))
@@ -137,14 +142,14 @@ jobs:
           "$tool_dir/grype" db status -o json > "$AUDIT_DIR/db-status-before.json"
           find "$GRYPE_DB_CACHE_DIR" -type f -name '*.db' -print0 | sort -z | xargs -0 -r sha256sum > "$AUDIT_DIR/db-hashes-before.txt"
           test -s "$AUDIT_DIR/db-hashes-before.txt"
-      - name: Scan both exact SBOMs using the same database
+      - name: Scan four exact SBOMs using the same database
         shell: bash
         env:
           GRYPE_DB_AUTO_UPDATE: "false"
         run: |
           set -euo pipefail
           grype="$RUNNER_TEMP/grype-pinned/grype"
-          for target in default ocr; do
+          for target in default ocr clean-default clean-ocr; do
             "$grype" "sbom:$AUDIT_DIR/$target.syft.json" -o json > "$AUDIT_DIR/$target.grype.json"
           done
           "$grype" db status -o json > "$AUDIT_DIR/db-status-after.json"
@@ -157,8 +162,8 @@ jobs:
           from pathlib import Path
 
           root = Path(sys.argv[1])
-          report = {"scope": "historical_300_exact_sbom_vulnerability_baseline", "release_gate": "HOLD"}
-          for target in ("default", "ocr"):
+          report = {"scope": "historical_300_and_clean_302_exact_sbom_paired_vulnerability_comparison", "release_gate": "HOLD"}
+          for target in ("default", "ocr", "clean-default", "clean-ocr"):
               data = json.loads((root / f"{target}.grype.json").read_text())
               assert isinstance(data["matches"], list)
               assert data["descriptor"]["version"] == "0.122.0"
