@@ -21,3 +21,11 @@ Exact source 846a081c9cce3d08ef48ee7761643825164024c5, focused run [47786542681]
 - Adapt measurement instrumentation to record total compose and compose inside write transaction separately; the current baseline test intentionally asserts compose occurs within the write duration. Preserve the baseline artifact and compare exact revisions in balanced, matched environments with repeated runs. No assumed gain from the current 53.60% share.
 
 No model calls, GPU, customer data, main writes or publication. Independent review and #227 publication HOLD remain in effect.
+
+## Controlled comparison candidate
+
+The separate historical five-round archives show the two-independent-writer P95 regression is concentrated in optimized round 1 (396.70 ms), with rounds 2–5 maxima 197.75, 199.53, 199.88, 205.53 ms versus baseline 257–261 ms. Committed transaction P50 changes from 127.94 to 51.47 ms. Retain every observation; do not discard the first round or attribute the difference to a particular mechanism without matched evidence.
+
+This branch adds an explicitly requested one-runner experiment. Fixed baseline `f2c6584f27ed09d7b043460541c2b5889691f264` and candidate `6ce208a77226ca8444fef41ffb532d2bf9ea42df` have identical uv.lock and pyproject.toml; compare exact bytes again on the runner. Use the candidate's single locked interpreter from both separate working directories, fresh fixture processes, one recorded warmup per source, four serial AB/BA paired rounds. Expected measured observations: 64 scenario records / 240 operations across both versions; warmups recorded separately (16 scenarios / 60 operations). Keep all raw logs and environment/source identity; compare within-round and pooled scenario distributions, not individual thread identities. Warmup records are diagnostics, never silently discarded from an existing historical result.
+
+The existing ci:controlled-benchmark label is additionally restricted to this experiment branch to avoid accidentally executing the unrelated template benchmark after later consolidation. The workflow itself is only a candidate; hosted execution and archive integrity must be verified. This is not an execution attestation, production load test, or release gate.

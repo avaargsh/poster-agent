@@ -98,6 +98,103 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  sqlite-controlled-comparison:
+    # Separate opt-in CPU experiment. Both exact sources run serially on one runner.
+    if: >-
+      ${{ github.event_name == 'pull_request' &&
+          github.event.action == 'labeled' &&
+          github.event.label.name == 'ci:controlled-benchmark' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.head.ref == 'perf/sqlite-controlled-comparison-288' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: sqlite-controlled-comparison-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    env:
+      UV_PYTHON: "3.12.16"
+      BASELINE_HEAD: f2c6584f27ed09d7b043460541c2b5889691f264
+      CANDIDATE_HEAD: 6ce208a77226ca8444fef41ffb532d2bf9ea42df
+      HARNESS_HEAD: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Checkout exact baseline
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: f2c6584f27ed09d7b043460541c2b5889691f264
+          path: baseline
+          persist-credentials: false
+      - name: Checkout exact candidate
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: 6ce208a77226ca8444fef41ffb532d2bf9ea42df
+          path: candidate
+          persist-credentials: false
+      - name: Set up pinned uv
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: true
+          cache-dependency-glob: candidate/uv.lock
+      - name: Install one shared locked environment
+        working-directory: candidate
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_HEAD"
+          test "$(git -C ../baseline rev-parse HEAD)" = "$BASELINE_HEAD"
+          cmp uv.lock ../baseline/uv.lock
+          cmp pyproject.toml ../baseline/pyproject.toml
+          uv python install "$UV_PYTHON"
+          uv lock --check
+          uv sync --locked --extra mcp --no-install-project
+      - name: Capture warmups and four balanced paired rounds
+        shell: bash
+        env:
+          EVIDENCE_DIR: ${{ runner.temp }}/sqlite-controlled-comparison
+        run: |
+          set -euo pipefail
+          mkdir "$EVIDENCE_DIR"
+          interpreter="$GITHUB_WORKSPACE/candidate/.venv/bin/python"
+          export PATH="$GITHUB_WORKSPACE/candidate/.venv/bin:$PATH"
+          unset PYTHONPATH
+          {
+            printf 'baseline=%s\ncandidate=%s\nharness=%s\nworkflow_checkout=%s\nrun_id=%s\nrun_attempt=%s\n' "$BASELINE_HEAD" "$CANDIDATE_HEAD" "$HARNESS_HEAD" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+            printf 'schedule=AB,BA,AB,BA\nwarmups=baseline,candidate\n'
+            sha256sum baseline/uv.lock candidate/uv.lock baseline/pyproject.toml candidate/pyproject.toml
+            sha256sum baseline/tests/test_design_versioned_contention_probe.py candidate/tests/test_design_versioned_contention_probe.py
+            uname -srm
+            lscpu
+            free -m
+            "$interpreter" -c 'import sys, sqlite3; print(sys.version); print("SQLite", sqlite3.sqlite_version)'
+          } > "$EVIDENCE_DIR/identity.txt"
+          run_observation() {
+            local side="$1" phase="$2"
+            local log="$EVIDENCE_DIR/$phase-$side.log"
+            (
+              cd "$GITHUB_WORKSPACE/$side"
+              "$interpreter" -m pytest -q -s tests/test_design_versioned_contention_probe.py
+            ) | tee "$log"
+            test "$(grep -c 'SQLITE_V3_PROBE ' "$log")" -eq 8
+          }
+          run_observation baseline warmup
+          run_observation candidate warmup
+          for round in 1 2 3 4; do
+            if (( round % 2 == 1 )); then
+              run_observation baseline "round-$round"
+              run_observation candidate "round-$round"
+            else
+              run_observation candidate "round-$round"
+              run_observation baseline "round-$round"
+            fi
+          done
+          test "$(grep -h 'SQLITE_V3_PROBE ' "$EVIDENCE_DIR"/round-*.log | wc -l)" -eq 64
+          test "$(grep -h 'SQLITE_V3_PROBE ' "$EVIDENCE_DIR"/warmup-*.log | wc -l)" -eq 16
+      - name: Archive successful paired observations and warmups
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sqlite-controlled-comparison-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/sqlite-controlled-comparison/
+          if-no-files-found: error
+          retention-days: 7
+
   sqlite-render-isolation-contract:
     # Explicit RED/GREEN contract lane, independent of the baseline sampler.
     if: >-
