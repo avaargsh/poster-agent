@@ -44,16 +44,25 @@ def kit():
 
 
 @pytest.mark.parametrize("index", range(6))
-def test_actual_brand_pixels(brand_face, kit, index):
+def test_actual_brand_pixels(brand_face, kit, index, monkeypatch):
     catalog = builtin_catalog()
     pin = catalog.bindings()[index]
     raw, facts = product()
     result = compose_branded_template_png(
         catalog, pin, facts, raw, brand_face, kit=kit, brand_pin=kit.binding
     )
-    assert result == compose_branded_template_png(
-        catalog, pin, facts, raw, brand_face, kit=kit, brand_pin=kit.binding
-    )
+    original_open = Image.open
+
+    def reject_final_decode(fp, *args, **kwargs):
+        if isinstance(fp, BytesIO) and fp.getvalue() == result.poster.png:
+            pytest.fail("fresh final PNG must not be decoded a second time")
+        return original_open(fp, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Image, "open", reject_final_decode)
+        assert result == compose_branded_template_png(
+            catalog, pin, facts, raw, brand_face, kit=kit, brand_pin=kit.binding
+        )
     assert result.brand == kit.binding
     assert result.font_fingerprint == brand_face.fingerprint
     assert len(result.receipt_sha256) == 64
