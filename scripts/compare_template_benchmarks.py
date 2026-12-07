@@ -202,7 +202,9 @@ def main():
     parser.add_argument("--candidate-sha256", required=True)
     args = parser.parse_args()
     try:
-        report = compare(args.reference, args.reference_sha256, args.candidate, args.candidate_sha256)
+        report = compare(
+            args.reference, args.reference_sha256, args.candidate, args.candidate_sha256
+        )
     except (OSError, ValueError) as exc:
         parser.exit(2, f"comparison rejected: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))
