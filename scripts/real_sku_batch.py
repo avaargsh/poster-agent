@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import csv
 import hashlib
 import io
 import json
@@ -28,6 +27,8 @@ from app.compositor import validate_square_layout
 from app.cutout_service import CutoutRejected, verify_candidate
 from app.main import MAX_UPLOAD, app, read_upload
 from app.schemas import PosterSpec
+from scripts.m5g_input_identity import MAX_MANIFEST_BYTES as MAX_MANIFEST_BYTES
+from scripts.m5g_input_identity import read_manifest_snapshot
 
 REQUIRED = frozenset({"sku_id", "product_image", "title", "price"})
 OPTIONAL = frozenset(
@@ -53,7 +54,6 @@ IMAGE_TYPES = {
 }
 SKU_ID = re.compile(r"^[A-Za-z0-9_-]{2,64}$")
 MAX_ROWS = 100
-MAX_MANIFEST_BYTES = 1024 * 1024
 SCHEMA = "m5g-1"
 
 
@@ -97,21 +97,14 @@ def preflight(csv_path: Path) -> tuple[str, list[dict]]:
     if not csv_path.is_file():
         raise BatchError("CSV 清单必须是普通文件")
     base = csv_path.parent
-    # Hash and parse the same bounded snapshot, never a second file read.
-    with csv_path.open("rb") as handle:
-        raw_csv = handle.read(MAX_MANIFEST_BYTES + 1)
-    if not 0 < len(raw_csv) <= MAX_MANIFEST_BYTES:
-        raise BatchError("CSV 清单为空或超过 1 MiB")
     try:
-        reader = csv.DictReader(io.StringIO(raw_csv.decode("utf-8-sig"), newline=""), strict=True)
-        columns = reader.fieldnames
-        if not columns or not REQUIRED.issubset(columns):
-            raise BatchError("CSV 必须包含 sku_id, product_image, title, price")
-        if len(set(columns)) != len(columns) or set(columns) - ALLOWED:
-            raise BatchError("CSV 含重复或不支持的列；禁止设置 background_mode")
-        records = list(reader)
-    except (UnicodeDecodeError, csv.Error) as exc:
-        raise BatchError("CSV 清单不是合法 UTF-8 CSV") from exc
+        raw_csv, columns, records = read_manifest_snapshot(csv_path)
+    except ValueError as exc:
+        raise BatchError(str(exc)) from exc
+    if not columns or not REQUIRED.issubset(columns):
+        raise BatchError("CSV 必须包含 sku_id, product_image, title, price")
+    if len(set(columns)) != len(columns) or set(columns) - ALLOWED:
+        raise BatchError("CSV 含重复或不支持的列；禁止设置 background_mode")
     if not records or len(records) > MAX_ROWS:
         raise BatchError("每个批次应包含 1–100 行 SKU")
 
@@ -270,18 +263,35 @@ def run_batch(
     apply: bool = False,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     manage_lifespan: bool = True,
+    m6_registry: Path | None = None,
+    m6_preflight_report: Path | None = None,
 ) -> dict:
+    if (m6_registry is None) != (m6_preflight_report is None):
+        raise BatchError("正式 M6 试验必须同时提供登记表与预检报告")
     manifest_sha, prepared = preflight(manifest)
+    m6_gate = None
+    if m6_registry is not None and m6_preflight_report is not None:
+        from scripts.preflight_m6_inputs import verify_frozen_preflight
+
+        try:
+            m6_gate = verify_frozen_preflight(
+                manifest_sha, prepared, m6_registry, m6_preflight_report
+            )
+        except (OSError, ValueError) as exc:
+            raise BatchError(f"正式 M6 试验预检绑定失败：{exc}") from exc
     output_dir = output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     output = output_dir / "batch_import_results.json"
     if output.is_symlink():
         raise BatchError("批次账本不能是符号链接")
     expected_sku_ids = [item["sku_id"] for item in prepared]
-    if apply and output.exists():
+    existing_journal = apply and output.exists()
+    if existing_journal:
         state = json.loads(output.read_text(encoding="utf-8"))
         if state.get("manifest_sha256") != manifest_sha:
             raise BatchError("导入清单已经变化；请使用新批次目录，不允许覆盖已有记录")
+        if state.get("m6_preflight") != m6_gate:
+            raise BatchError("现有批次的 M6 前置报告绑定不一致；拒绝续跑")
         if (
             state.get("schema_version") != SCHEMA
             or state.get("mode") != "apply"
@@ -307,11 +317,23 @@ def run_batch(
             "rows": {},
         }
     if apply:
+        if m6_gate is not None:
+            state["m6_preflight"] = m6_gate
         state["expected_sku_ids"] = expected_sku_ids
         state["expected_sku_count"] = len(expected_sku_ids)
         # Persist incomplete state after each SKU; only the final successful
         # pass may publish a completed batch journal.
         state["completed"] = False
+        if m6_gate is not None and not existing_journal:
+            from scripts.validate_m6_cohort import _publish_report
+
+            # Preserve the binding before the first creation API request.
+            # An interrupted or competing publisher must not silently change it.
+            payload = (json.dumps(state, ensure_ascii=False, indent=2) + "\n").encode()
+            try:
+                _publish_report(output, payload)
+            except (OSError, ValueError) as exc:
+                raise BatchError(f"正式 M6 初始账本保存失败：{exc}") from exc
 
     plan = {
         "schema_version": SCHEMA,
@@ -322,6 +344,8 @@ def run_batch(
         "unique_source_files": len({p["product_sha256"] for p in prepared}),
         "sku_ids": [p["sku_id"] for p in prepared],
     }
+    if m6_gate is not None:
+        plan["m6_preflight"] = m6_gate
     if not apply:
         _write_json_atomic(output_dir / "batch_preflight.json", plan)
         return plan
@@ -429,6 +453,10 @@ def main() -> int:
     )
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, default=Path("data/eval_runs/m5g_import"))
+    parser.add_argument("--m6-registry", type=Path, help="Frozen M6 cohort registry")
+    parser.add_argument(
+        "--m6-preflight-report", type=Path, help="Frozen READY_FOR_LOCAL_BATCH report"
+    )
     parser.add_argument(
         "--apply",
         action="store_true",
@@ -436,7 +464,13 @@ def main() -> int:
     )
     args = parser.parse_args()
     try:
-        result = run_batch(args.manifest, args.output_dir, apply=args.apply)
+        result = run_batch(
+            args.manifest,
+            args.output_dir,
+            apply=args.apply,
+            m6_registry=args.m6_registry,
+            m6_preflight_report=args.m6_preflight_report,
+        )
     except (BatchError, OSError) as exc:
         parser.exit(2, f"批量导入未完成：{exc}\n")
     print(json.dumps(result, ensure_ascii=False, indent=2))

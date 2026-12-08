@@ -73,7 +73,14 @@ def _number(value: str, *, zero_allowed: bool, field: str) -> int:
     return int(value)
 
 
-def _parse_sheet(path: Path, cases: dict, pack_id: str, evidence_dir: Path | None = None):
+def _parse_sheet(
+    path: Path,
+    cases: dict,
+    pack_id: str,
+    evidence_dir: Path | None = None,
+    *,
+    require_render_receipts: bool = False,
+):
     reader = csv.DictReader(io.StringIO(_read(path), newline=""), strict=True)
     if reader.fieldnames != FIELDS:
         raise InvalidReview("CSV columns do not match the observed-task sheet")
@@ -117,7 +124,12 @@ def _parse_sheet(path: Path, cases: dict, pack_id: str, evidence_dir: Path | Non
             "edit_actions": _number(row["edit_actions"], zero_allowed=True, field="edit_actions"),
         }
         if evidence_dir is not None:
-            verify_task_receipts(evidence_dir, row)
+            expected_start = None
+            if require_render_receipts:
+                expected_start = cases[row["case_id"]].display_png_hashes.get(row["side"])
+                if expected_start is None:
+                    raise InvalidReview("missing committed starting PNG digest")
+            verify_task_receipts(evidence_dir, row, expected_start_png_sha256=expected_start)
     if tasks.keys() != expected:
         raise InvalidReview("missing tasks; record SKIP explicitly")
     for case_id in cases:
@@ -137,9 +149,16 @@ def read_tasks(key: Path, path: Path):
 
 
 def report(
-    key: Path, sheets: list[Path], output: Path, *, evidence_dir: Path | None = None
+    key: Path,
+    sheets: list[Path],
+    output: Path,
+    *,
+    evidence_dir: Path | None = None,
+    require_render_receipts: bool = False,
 ) -> dict:
     """Report descriptive matched task costs, not estimates or quality claims."""
+    if require_render_receipts and evidence_dir is None:
+        raise InvalidReview("render receipt verification requires --evidence-dir")
     if not 1 <= len(sheets) <= MAX_BALLOTS:
         raise InvalidReview("supply one or more complete operator sheets")
     cases, key_digest, pack_id = _bound_key(key)
@@ -150,7 +169,9 @@ def report(
     attempted_effort = {method: Counter() for method in METHODS}
     differences = {metric: defaultdict(list) for metric in EFFORT}
     for path in sheets:
-        operator, tasks = _parse_sheet(path, cases, pack_id, evidence_dir)
+        operator, tasks = _parse_sheet(
+            path, cases, pack_id, evidence_dir, require_render_receipts=require_render_receipts
+        )
         if operator in operators:
             raise InvalidReview("duplicate operator sheet")
         operators.add(operator)
@@ -181,6 +202,8 @@ def report(
     verification = "SYNTAX_ONLY"
     if evidence_dir is not None:
         verification = "FILE_BYTES_AND_TRACE_FIELDS" if attempted else "NO_ATTEMPTS"
+        if attempted and require_render_receipts:
+            verification = "PACK_BOUND_PNG_BYTES_AND_TRACE_FIELDS"
     result = {
         "receipt_verification": verification,
         "verified_attempts": attempted if evidence_dir is not None else 0,
@@ -216,7 +239,12 @@ def report(
         },
         "limits": [
             "Self-reported task records; receipt verification does not attest human authorship.",
-            "File mode verifies bytes and trace fields, not semantic snapshot or PNG validity.",
+            (
+                "Render receipt mode decodes start/final PNGs and binds start PNG to the pack; "
+                "it does not prove snapshot-to-render execution or semantic validity."
+                if require_render_receipts
+                else "File mode checks bytes and trace fields, not snapshot or PNG validity."
+            ),
             "Completion requires separate review of the final PNG and retained task trace.",
             "Only both-completed pairs contribute to candidate-minus-baseline cost deltas.",
             "Attempted effort totals include failed attempts; denominators can differ.",
@@ -240,12 +268,23 @@ def main() -> None:
     blank.add_argument("--operator-id", required=True)
     summary.add_argument("--tasks", required=True, action="append", type=Path)
     summary.add_argument("--evidence-dir", type=Path)
+    summary.add_argument(
+        "--require-render-receipts",
+        action="store_true",
+        help="also verify pack-bound start.png and decode every retained start/final PNG",
+    )
     args = parser.parse_args()
     try:
         if args.command == "prepare":
             prepare(args.key, args.operator_id, args.output)
         else:
-            report(args.key, args.tasks, args.output, evidence_dir=args.evidence_dir)
+            report(
+                args.key,
+                args.tasks,
+                args.output,
+                evidence_dir=args.evidence_dir,
+                require_render_receipts=args.require_render_receipts,
+            )
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"editing study rejected: {exc}\n")
 

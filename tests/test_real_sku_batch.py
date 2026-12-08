@@ -39,6 +39,7 @@ def _manifest(folder, entries):
 def batch_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("POSTER_DATA_DIR", str(tmp_path / "store"))
     monkeypatch.setenv("POSTER_EXECUTION_DB", str(tmp_path / "executions.sqlite3"))
+    monkeypatch.setenv("POSTER_CHECKPOINT_DB", str(tmp_path / "checkpoints.sqlite3"))
     samples = tmp_path / "samples"
     samples.mkdir()
     (samples / "sku_one.png").write_bytes(_png((60, 110, 195, 255)))
@@ -84,6 +85,24 @@ def test_default_preflight_checks_entire_cohort_without_creating_posters(
     assert not (output / "batch_import_results.json").exists()
     assert not storage.root().exists()
     assert not (tmp_path / "executions.sqlite3").exists()
+
+
+def test_preflight_hashes_and_parses_single_manifest_snapshot(batch_dir, monkeypatch):
+    manifest = _manifest(batch_dir, _rows())
+    expected = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    original_open = Path.open
+    reads = []
+
+    def track_manifest_reads(path, *args, **kwargs):
+        if path == manifest:
+            reads.append(args)
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", track_manifest_reads)
+    digest, prepared = batch.preflight(manifest)
+    assert digest == expected
+    assert [item["sku_id"] for item in prepared] == ["sku-one", "sku-two"]
+    assert reads == [("rb",)]
 
 
 def test_apply_creates_two_local_posters_and_rerun_reuses_ids(
@@ -310,24 +329,6 @@ def test_batch_rejects_symlinked_manifest_and_result_journal(batch_dir, tmp_path
     with pytest.raises(batch.BatchError, match="符号链接"):
         batch.run_batch(manifest, output, apply=True)
     assert not storage.root().exists()
-
-
-def test_preflight_hashes_and_parses_single_manifest_snapshot(batch_dir, monkeypatch):
-    manifest = _manifest(batch_dir, _rows())
-    expected = hashlib.sha256(manifest.read_bytes()).hexdigest()
-    original_open = Path.open
-    reads = []
-
-    def track_manifest_reads(path, *args, **kwargs):
-        if path == manifest:
-            reads.append(args)
-        return original_open(path, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "open", track_manifest_reads)
-    digest, prepared = batch.preflight(manifest)
-    assert digest == expected
-    assert [item["sku_id"] for item in prepared] == ["sku-one", "sku-two"]
-    assert reads == [("rb",)]
 
 
 @pytest.mark.parametrize("raw", [b"", b"x" * (batch.MAX_MANIFEST_BYTES + 1)])

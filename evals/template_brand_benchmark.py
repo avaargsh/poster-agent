@@ -20,8 +20,10 @@ from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
 from typing import Callable
-from xml.etree import ElementTree
+from xml.etree.ElementTree import ParseError
 
+from defusedxml.common import DefusedXmlException
+from defusedxml.ElementTree import fromstring
 from PIL import Image, ImageColor
 
 from app.designs.brand_kit import (
@@ -206,7 +208,7 @@ def _baseline_text_overflow(document, profile: FontProfile) -> bool | None:
 def _embedded_product_matches(svg: str, raw: bytes) -> bool:
     """Check that the fixed-template SVG embeds the exact source product pixels."""
     try:
-        root = ElementTree.fromstring(svg)
+        root = fromstring(svg, forbid_dtd=True, forbid_entities=True, forbid_external=True)
         images = list(root.iter(_SVG_NS + "image"))
         if len(images) != 1:
             return False
@@ -221,7 +223,7 @@ def _embedded_product_matches(svg: str, raw: bytes) -> bool:
                 source.size == rendered.size
                 and source.convert("RGBA").tobytes() == rendered.convert("RGBA").tobytes()
             )
-    except (ElementTree.ParseError, ValueError, OSError):
+    except (ParseError, DefusedXmlException, ValueError, OSError):
         return False
 
 

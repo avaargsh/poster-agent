@@ -2,12 +2,15 @@
 
 import csv
 import hashlib
+import io
 import json
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+from PIL import Image
 
 from scripts.summarize_template_blind_review import derive_pack_id
 from scripts.summarize_template_edit_study import (
@@ -248,6 +251,108 @@ class TemplateEditStudyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "digest mismatch"):
             report(self.key, [sheet], rejected, evidence_dir=evidence)
         self.assertFalse(rejected.exists())
+
+    def render_study(self):
+        """Generate test PNGs and a committed key without running any actual editor."""
+        payload = json.loads(self.key.read_text())
+        evidence = self.root / "renders"
+        rendered = {}
+        for case in payload["cases"]:
+            for side, color in (("A", "red"), ("B", "blue")):
+                stream = io.BytesIO()
+                Image.new("RGB", (8, 8), color).save(stream, format="PNG")
+                rendered[(case["case"], side)] = stream.getvalue()
+                case["images"][side]["display_png"] = hashlib.sha256(stream.getvalue()).hexdigest()
+        self.pack_id = payload["pack_id"] = derive_pack_id(payload)
+        self.key.write_text(json.dumps(payload))
+        rows = self.rows()
+        for row in rows:
+            task = evidence / row["operator_id"] / row["case_id"] / row["side"]
+            task.mkdir(parents=True)
+            data = rendered[(row["case_id"], row["side"])]
+            (task / "start.png").write_bytes(data)
+            for name, field, raw in (
+                ("start.json", "start_snapshot_sha256", b'{"fixture":true}'),
+                ("final.png", "final_png_sha256", data),
+            ):
+                (task / name).write_bytes(raw)
+                row[field] = hashlib.sha256(raw).hexdigest()
+            trace = json.dumps(
+                {
+                    "schema_version": 1,
+                    "task": {k: v for k, v in row.items() if k != "task_trace_sha256"},
+                }
+            ).encode()
+            (task / "trace.json").write_bytes(trace)
+            row["task_trace_sha256"] = hashlib.sha256(trace).hexdigest()
+        return evidence, self.write(rows)
+
+    def test_render_mode_reports_verified_attempts_without_private_details(self):
+        evidence, sheet = self.render_study()
+        output = self.root / "renders.json"
+        result = report(
+            self.key, [sheet], output, evidence_dir=evidence, require_render_receipts=True
+        )
+        self.assertEqual(result["receipt_verification"], "PACK_BOUND_PNG_BYTES_AND_TRACE_FIELDS")
+        self.assertEqual(result["verified_attempts"], 4)
+        self.assertNotIn("op-1", output.read_text())
+        self.assertNotIn("display_png", output.read_text())
+
+    def test_render_mode_rejects_cross_side_png_and_writes_nothing(self):
+        evidence, sheet = self.render_study()
+        pair = evidence / "op-1" / "P01"
+        (pair / "A" / "start.png").write_bytes((pair / "B" / "start.png").read_bytes())
+        output = self.root / "rejected.json"
+        with self.assertRaisesRegex(ValueError, "digest mismatch: start.png"):
+            report(self.key, [sheet], output, evidence_dir=evidence, require_render_receipts=True)
+        self.assertFalse(output.exists())
+
+    def test_render_mode_requires_evidence_dir_even_for_skip_sheet(self):
+        rows = self.rows()
+        for row in rows:
+            for field in FIELDS[4:]:
+                row[field] = ""
+            row["outcome"] = "SKIP"
+        sheet = self.write(rows)
+        output = self.root / "missing.json"
+        with self.assertRaisesRegex(InvalidReview, "requires --evidence-dir"):
+            report(self.key, [sheet], output, require_render_receipts=True)
+        self.assertFalse(output.exists())
+        evidence = self.root / "receipts"
+        evidence.mkdir()
+        result = report(
+            self.key, [sheet], output, evidence_dir=evidence, require_render_receipts=True
+        )
+        self.assertEqual(result["receipt_verification"], "NO_ATTEMPTS")
+        self.assertEqual(result["verified_attempts"], 0)
+
+    def test_render_mode_cli(self):
+        evidence, sheet = self.render_study()
+        output = self.root / "strict.json"
+        cmd = [
+            sys.executable,
+            "-m",
+            "scripts.summarize_template_edit_study",
+            "report",
+            "--key",
+            str(self.key),
+            "--tasks",
+            str(sheet),
+            "--output",
+            str(output),
+            "--require-render-receipts",
+        ]
+        rejected = subprocess.run(cmd, capture_output=True, check=False)
+        self.assertEqual(rejected.returncode, 2, rejected.stderr)
+        self.assertFalse(output.exists())
+        accepted = subprocess.run(
+            [*cmd, "--evidence-dir", str(evidence)], capture_output=True, check=False
+        )
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        self.assertEqual(
+            json.loads(output.read_text())["receipt_verification"],
+            "PACK_BOUND_PNG_BYTES_AND_TRACE_FIELDS",
+        )
 
 
 if __name__ == "__main__":

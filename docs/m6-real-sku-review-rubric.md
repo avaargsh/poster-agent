@@ -91,7 +91,7 @@ M6 准备包现在会额外产生 `m6_cutout_evidence.json`、`m6_cutout_reviews
 
 模板只有表头，不能直接执行 `--apply`。填入至少 20 个不同 SKU 后，先运行 M5g 默认预检，再在检查通过后显式执行 `--apply`。
 
-**2. M6 cohort registry**：使用 [M6 cohort 注册表模板](../evals/templates/m6_cohort_registry_template.csv)，另存为本地 `data/real_trial/m6_cohort_registry.csv`。这是人工治理清单，**不传给 M5g 导入器**；必须恰好每个 SKU 一行，且 `sku_id` 集合与 M5g CSV、完成账本的 `expected_sku_ids` 完全一致。
+**2. M6 cohort registry**：使用 [M6 cohort 注册表模板](../evals/templates/m6_cohort_registry_template.csv)，另存为本地 `data/real_trial/m6_cohort_registry.csv`。这是人工治理清单，**不混入 M5g 生成清单**；必须恰好每个 SKU 一行，且 `sku_id` 集合与 M5g CSV、完成账本的 `expected_sku_ids` 完全一致。
 
 | 字段 | 约束 |
 | --- | --- |
@@ -108,6 +108,71 @@ M6 准备包现在会额外产生 `m6_cutout_evidence.json`、`m6_cutout_reviews
 | `reviewer_alias` / `notes` | 审核员代号与简短说明；不填写敏感客户信息 |
 
 `authorization_evidence_ref` 对已授权素材必须非空，但只写本地授权记录的路径/编号，不复制授权文件内容。cohort registry 是人工维护的治理记录；现有脚本不会自动验证其真实性，它不是签名来源证明。
+
+### M5g 原始输入与已有账本的漂移门禁（PA-PERF-05I）
+
+M5g CLI 与 Web 导入均限制清单为 1 MiB。M5g 预检只从同一份有界 CSV 字节快照计算 SHA-256 并解析记录，拒绝
+非法编码、错误列数以及超过 1 MiB 的清单。M6 在验证既有批次时重新执行
+预检，逐 SKU 核对原图、Logo、可选抠图和完整请求摘要与 M5g journal。
+即使 CSV 文本和历史输出保持不变，替换原图或 Logo 等输入也会阻断验收。
+准备评审包和最终校验均拒绝两次读取间发生变化的账本；请恢复冻结输入或开始新批次，不能通过改写账本补救。
+
+M6 报告增加 `m5g_input_identity`（`MATCHED` / `BLOCKED`）和
+`matched_m5g_input_count`。不一致的 SKU 仍保留在预期输出分母中；
+不得通过重写历史 journal 或摘要来消除不一致。该输入身份比较不绑定依赖
+目录路径的幂等键；迁移证据目录时仍需满足其余产物路径门禁。该门禁不执行 OCR、
+不检查人工授权声明的真实性，也不代表真实商品质量通过。
+
+### 正式试验的生成前登记门禁（PA-PERF-05J）
+
+先填充 M5g 清单和 M6 登记表，暂用同一个非空的 cohort ID。执行只读输入门禁：
+
+```bash
+uv run --locked python -m scripts.preflight_m6_inputs \
+  --manifest data/real_trial/real_skus.csv \
+  --registry data/real_trial/m6_cohort_registry.csv \
+  --output data/real_trial/m6_input_preflight.json
+```
+
+该命令复用 M5g 实际源图解码、路径、SKU 和规格校验，以及最终 M6 的登记字段规则。
+要求至少 20 个 SKU、完整授权声明、登记覆盖、源图摘要匹配和人工独立性复核；
+重图和覆盖不足的提醒保留在报告中。仅当返回 `READY_FOR_LOCAL_BATCH`
+时再由操作者考虑显式执行 M5g `--apply`。它不是对普通技术试验的强制门禁，
+不证明声明真实，也不调用任何模型。格式错误会拒绝执行；含有效输入但存在
+登记缺口的报告返回 `BLOCKED` 并保留预期 SKU / 输出分母。
+
+正式本地试验应使用同一份登记表和预检报告执行 M5g 计划，然后在人工确认授权后加上 `--apply`：
+
+```bash
+uv run --locked python -m scripts.real_sku_batch \
+  --manifest data/real_trial/real_skus.csv \
+  --output-dir data/eval_runs/m6_real_sku_batch_001 \
+  --m6-registry data/real_trial/m6_cohort_registry.csv \
+  --m6-preflight-report data/real_trial/m6_input_preflight.json
+```
+
+两个 M6 参数必须同时提供。生成前使用同一份 M5g 已校验输入重新计算登记规则和
+完整报告，不接受旧报告、伪造通过状态或登记内容漂移。计划及正式执行账本中的
+`m6_preflight` 记录原报告、原登记和完整请求集合的 SHA-256。首次创建 API 请求之前
+写入未完成的正式账本，防止进程中断后丢失绑定。续跑必须提供
+同一报告原始字节及登记文件；不得省略参数，也不得将已开始的普通技术批次追认为
+正式 M6 批次。未提供两个 M6 参数的普通技术试验保持旧行为。此绑定不认证授权真伪，
+也不能证明底层幂等 API 返回的海报是否是本次新生成；需要新生成时使用新清单路径和新目录。
+
+保存生成前的报告，不覆盖历史记录。完成 M5g 后，最终 registry 的
+`cohort_id` 必须改为由当前 journal SHA-256 派生的 `m6-<12位摘要>`，
+保留原先的登记表副本，其他登记字段内容不得更改。正式账本的最终
+`validate_m6_cohort` 命令必须在现有参数之外追加
+`--m6-registry <原登记表>` 和 `--m6-preflight-report <原预检报告>`。
+最终 `--registry` 则指向使用 journal 派生 ID 的登记表。
+最终门禁重新核对原始预检报告、原登记 SHA-256、完整请求集合和最终登记内容，
+并记录 `m6_preflight_binding=MATCHED_FROZEN_INPUTS` 与两个原始文件摘要；
+缺失、漂移或摘要不一致为 `BLOCKED`。旧技术账本保持传统元数据门禁，
+但报告标记 `NOT_RECORDED`，禁止事后补写绑定追认为正式试验。
+前置与最终 M6 报告中的 `m5g_request_set_sha256`
+应一致（完整请求摘要集合的稳定哈希，含源图、Logo、抠图及生成参数）；
+若不一致，停止并核对冻结素材，而非更新旧报告。前置报告不是签名授权、
+真实 OCR、视觉质量、人工耗时或生产放行证据。
 
 ### M6 每个输出的人工评审工作表
 
@@ -157,7 +222,20 @@ uv run --locked python -m scripts.prepare_m6_review \
   --apply
 ```
 
-脚本严格使用 M5g 账本记录的原始海报版本（当前 M5g 版本为 v1），不读取可能已被后续编辑推进到 v2/v3 的 latest 指针；若账本指定版本缺失或损坏，则保留缺失输出记录，不回退到新版本。导出前还会将原始产品图、背景图、v1 PNG/规格和可选 Logo 与 M5g 创建时的执行凭据逐一核对；即使文件仍是可解码图片，只要内容被替换也会被标记为缺失证据。注意：现有 M5j `--batch-journal` 流程按每个 SKU 的最新版本审计，M6 最终门禁也要求评审版本仍是最新版本。因此若 M5g 完成后已创建 v2，评审包仍会保留 v1，但 M5j/M6 评分门禁会阻止将过期版本计入分数；不要绕过该门禁。若要评估新生成的 v2，应以新的 manifest 路径和新批次账本启动独立 M5g 批次。历史版本的独立 M5j 评分仍是后续工作。脚本直接复制该版本的方形 PNG，并复用 `/exports/feed_4x5_native` 的同一导出处理函数生成原生版。**不会创建第二个 FastAPI 工作进程，也不会请求运行中的本地 HTTP 服务**，所以工作台保持打开时仍可离线准备评审包。不会修改原海报或生成新版本。生成结果包含 `images/`、`m6_cohort_registry.csv`、`m6_output_reviews.csv` 和 `m6_preparation.json`。
+默认模式严格使用 M5g 账本记录的原始海报版本（当前为 v1），不读取后续编辑的 latest 指针；若原始版本缺失或损坏，则保留缺失输出记录，不回退。导出前核对原始产品、背景、v1 PNG、规格及可选 Logo/抠图与原始执行凭据。脚本复用原生 4:5 导出函数，不启动第二个 FastAPI 工作进程，不修改海报或生成新版本。输出包含 `images/`、`m6_cohort_registry.csv`、`m6_output_reviews.csv`、`m6_preparation.json` 及抠图诊断文件。
+
+**修正后的独立复评包（同一 cohort，不覆盖首轮）**：先在任何编辑前用默认模式导出首轮，记录实际人工判断和主动审核时间；保留原始文件。编辑完成后，暂停编辑，通过同一原始 M5g journal、全新目录显式选择最新已发布版本：
+
+```bash
+uv run --locked python -m scripts.prepare_m6_review \
+  --journal data/eval_runs/m6_real_sku_batch_001/batch_import_results.json \
+  --output-dir data/eval_runs/m6_review_corrected_001 \
+  --review-latest --apply
+```
+
+默认仍为 `review_version_policy=BATCH_PINNED`，显式模式标记 `LATEST_PUBLISHED_PER_SKU`。复评包对同一 SKU 一次选定已发布版本并用于两版式，未编辑的 SKU 保持原版本；仍验证原 M5g 产物凭据，不接受 v1 缺失/篡改，也不会回退或自动选择孤立文件。若导出期间检测到版本或数据变化，两版式均保留缺失、未审核行；停止编辑后使用新目录重新准备。抠图诊断仍针对原始 M5g 素材及版本。该 CLI 选项不改变网页默认行为。
+
+复评使用新包的图片和 CSV 重新采集真实 OCR，运行 M5c 人工复核、M5j `--batch-journal` 审计与评分、严格 M6 门禁；仍使用原始 manifest、journal、登记及预检绑定。不得复用首轮 OCR/人工标签，不绕过最新版本要求。两个包的同一 cohort/请求摘要及前后图片、规格哈希用于逐 SKU×版式记录修正时间和次数。包本身只证明本地技术快照，不能证明人工评审、实际修正耗时、OCR 推理或发布质量；历史版本的独立 M5j 评分仍不受支持。
 
 - `cohort_id` 根据完整 M5g batch journal 的 SHA-256 自动生成（`m6-` 加前 12 位），同一批次草稿可保持一致；若账本变化，ID 也随之变化。初始 `source_asset_authorization_status=PENDING`、`distinct_sku_verified=NO`，不能代表授权或商品独立性得到确认；需人工依据本地证据填写。
 - 两种尺寸都预填 `overall_accept=UNVERIFIED`、`overall_reason=NOT_REVIEWED`，审核员与时间为空，绝不伪造人工结论。
@@ -216,6 +294,66 @@ uv run --locked python -m scripts.summarize_m6_operator_quality \
 这个命令不会打开商品图片、执行模型推理或使用网络。它验证最终 CSV 的 SHA-256 与 M6 报告完全一致、两版式的 SKU 分母不缺失、OCR 声明与冻结源已匹配，再统计人工标注的四类结果（PASS、FAIL、UNVERIFIED、适用字段 N/A）。报告汇总方形与原生 4:5 各自的人工通过和已判定覆盖比例、每个字段的状态，以及同一 SKU 两版式都被标记 PASS 的数量和占比。字段分母排除 N/A，但保留 UNVERIFIED；整图和配对分母始终保留全部预期输出。
 
 输出文件不包含 SKU ID、路径、商品名称、审核员代号、人工备注或原始 OCR 内容，只包含汇总计数、比例与输入哈希。汇总 `status=OPERATOR_LABELS_ONLY_NOT_ATTESTED`，明确标记未独立验证的人工声明；即使 SKU 数达到 20，也不能自行断言素材确已授权、OCR 真正运行或海报质量合格，更不是投放许可。任一证据不一致或输出文件已存在时会拒绝生成或覆盖，原始数据不变。
+
+匿名汇总保留正式生成前绑定状态 `m6_preflight_binding`。若为
+`MATCHED_FROZEN_INPUTS`，还要求至少 20 SKU、完整 M5g 输入身份覆盖及原登记、
+原预检报告、请求集合三个有效摘要，并将摘要带入汇总。旧报告或未绑定技术批次
+标为 `NOT_RECORDED`；状态为 BLOCKED、未知或摘要不完整时拒绝汇总。
+该状态仍只是本地证据一致性，不是正式执行时间或授权的独立证明。
+
+**首轮通过率与人工修正成本单独测量。** 当前汇总只统计最终审核版本的标签，
+明确输出 `first_pass_quality_measured=false` 和
+`human_correction_effort_measured=false`。正式试验时应在首次修改前冻结
+两版式的图片/规格摘要和人工首轮判断，逐 SKU×版式记录实际人工审核秒数、
+实际修正秒数及修正次数（未测留空，不填写 0）；修正完成后保留最终摘要
+与判断。不把 OCR/模型推理、排队等待或机器渲染时间算作人工修正时间，
+不从审核 UTC 时间戳或最终 PASS 倒推耗时。先报告 40 张应测输出的覆盖率
+和首轮通过率，再报告有实际记录的人工修正时间中位数与总量；缺失观测
+必须单列。当前工具不采集或认证这些人工时长。
+
+**生成私有前后快照配对登记 CSV。** 实时记录人工测量后，可将首轮和修正后
+的独立审核包绑定到同一原始 M5g journal，避免手抄图片或规格摘要：
+
+```bash
+uv run --locked python -m scripts.prepare_m6_effort_pairs \
+  --journal data/eval_runs/m6_real_sku_batch_001/batch_import_results.json \
+  --first-reviews data/eval_runs/m6_review_package_001/m6_output_reviews.csv \
+  --final-reviews data/eval_runs/m6_review_corrected_001/m6_output_reviews.csv \
+  --output data/eval_runs/m6_effort_001/effort_pairs.csv
+```
+
+在停止编辑并使用同一渲染环境的前提下，命令要求首轮 v1、终稿当前已发布
+版本、两份独立目录、原始执行凭据与完整 SKU×版式集合一致。逐张核对实际
+PNG/规格摘要，重新渲染原生 4:5 并比较字节；不接受漏行、重复、旧版本、
+任意外部图片路径或无法复现的快照。结果仅为私有配对登记表，包含前后版本
+与摘要，人工结论、审核秒数、修正秒数和次数全部留空。按 SKU×版式从
+实际实时记录转填，不从版本差推算人工次数/耗时；不执行 OCR 或模型。
+输出不覆盖已有文件，stdout 提供输入与登记表 SHA-256；状态始终为
+`UNMEASURED_WORKSHEET`，并不替代最终 M6 门禁或人工测量认证。真实 SKU
+登记表与审核包均不得上传到 Git。
+
+**匿名汇总已录入的人工观测。** 首轮和最终评审 CSV 应保留实际的人工总体
+结论、审核员代号及 UTC 审核时间。填写配对登记表后，用同一 journal 和
+两个审核包重新核对，再生成匿名 JSON（不输出 SKU、审核员或证据引用内容）：
+
+```bash
+uv run --locked python -m scripts.summarize_m6_effort_pairs \
+  --journal data/eval_runs/m6_real_sku_batch_001/batch_import_results.json \
+  --first-reviews data/eval_runs/m6_review_package_001/m6_output_reviews.csv \
+  --final-reviews data/eval_runs/m6_review_corrected_001/m6_output_reviews.csv \
+  --measurements data/eval_runs/m6_effort_001/effort_pairs.csv \
+  --output data/eval_runs/m6_effort_001/effort_summary.json
+```
+
+每个 SKU×版式的身份列必须匹配原始已验证快照；人工结论须与对应评审表
+一致，同一行使用同一审核员，且需实际证据引用。耗时为非负有限秒数
+（至多三位小数），次数为非负整数。缺失记录留空，明确无修正才记录 0 秒、
+0 次及不变的图片、规格、判断；共享修正的实际主动时间不得重复归入两个
+版式，无法归因则留空。首轮覆盖不足 100% 时，完整通过率为 null；修正
+耗时总量/中位数及每输出次数中位数仅覆盖已记录的行，不外推缺失行。
+状态 `OPERATOR_MEASUREMENTS_ONLY_NOT_ATTESTED` 表示本地一致性与人工自报，
+不能认证身份、授权、耗时、OCR 或真实质量，不能替代最终 M6 验收。
+
 
 ### 两名审核员的一致性分析（不合并标签、不自动裁决）
 
@@ -384,7 +522,6 @@ uv run --locked python -m scripts.validate_m6_cohort \
 
 商品素材有两种文件身份：M5g 账本的 `product_sha256` 对应原始上传文件，M5j native manifest 的同名字段对应渲染使用的规范化 `assets/product.png`。JPEG 转 PNG 或 RGB 转 RGBA 后，字节哈希正常情况下会变化。最终门禁先验证不可变创建凭据，再将 M5j 哈希与已验证的 PNG 素材比较；原始文件仍按原始清单、账本及 registry 单独核对。不得通过修改账本、人工替换 M5j 哈希或关闭完整性检查来绕过失败。
 
-**M5g 输入快照：** CLI 清单和 Web 导入均限制 CSV 为 1 MiB；清单哈希与解析使用同一份字节。M6 重新预检当前 CSV 引用的原始商品图、可选 Logo、抠图与请求摘要，逐 SKU 对比已完成账本；报告中的 `m5g_input_identity` 和 `matched_m5g_input_count` 记录匹配情况。即使 CSV 与账本文件未修改，任何引用素材替换也会阻塞通过，原有输出分母保持不变。准备评审包和最终校验均拒绝两次读取间发生变化的账本；请恢复冻结输入或开始新批次，不能通过改写账本补救。
 
 **评审 PNG 文件边界：** M6 校验最多读取每张 20 MiB 的本地 PNG，空文件或超限文件必须 `BLOCKED`；拒绝直接以符号链接指定的图片文件，避免审核路径被悄然重定向。校验先有界读取一次图片字节，然后对同一份字节计算 SHA-256 并由 Pillow 解码，避免哈希与解码期间分别重开路径导致结果不一致。只有 PNG 格式且尺寸与目标版式相符时才做完整像素解码。文件哈希和解码合法仍不等于商品视觉保真或真实 OCR 验收。
 

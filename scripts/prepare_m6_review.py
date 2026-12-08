@@ -29,6 +29,7 @@ from app.cutout_quality import (
 from app.cutout_quality import (
     evidence_from_pngs,
 )
+from app.schemas import PosterSpec
 from app.strict_json import loads_strict_json
 from evals.native_batch_scope import MAX_JOURNAL_BYTES, load_batch_scope
 from scripts.validate_m6_cohort import REGISTRY_FIELDS, REVIEW_FIELDS
@@ -73,7 +74,9 @@ def _write_csv(path: Path, fields: tuple[str, ...], rows: list[dict]) -> None:
         writer.writerows(rows)
 
 
-def prepare_package(journal: Path, output_dir: Path, *, apply: bool = False) -> dict:
+def prepare_package(
+    journal: Path, output_dir: Path, *, apply: bool = False, review_latest: bool = False
+) -> dict:
     """Reuse existing artifacts without changing poster storage or review state."""
     journal = Path(journal).resolve(strict=True)
     scope = load_batch_scope(journal)
@@ -94,6 +97,7 @@ def prepare_package(journal: Path, output_dir: Path, *, apply: bool = False) -> 
         "schema_version": SCHEMA,
         "cohort_id": cohort_id,
         "mode": "apply" if apply else "check",
+        "review_version_policy": "LATEST_PUBLISHED_PER_SKU" if review_latest else "BATCH_PINNED",
         "source_batch_journal_sha256": scope["source_batch_journal_sha256"],
         "source_manifest_sha256": scope["source_manifest_sha256"],
         "batch_sku_count": len(items),
@@ -177,21 +181,31 @@ def prepare_package(journal: Path, output_dir: Path, *, apply: bool = False) -> 
             pinned_version = record.get("version")
             if type(pinned_version) is not int or pinned_version < 1:
                 raise PreparationError("M5g 记录的海报版本号非法")
-            current = storage.version_view(pid, pinned_version)
-            version = str(pinned_version)
+            selected_version = storage.view(pid)["version"] if review_latest else pinned_version
+            if type(selected_version) is not int or selected_version < pinned_version:
+                raise PreparationError("当前已发布版本号非法")
+            version = str(selected_version)
+            current = storage.version_view(pid, selected_version)
             if current["background_mode"] != "local":
                 raise PreparationError("背景不是 local，拒绝混入免费基线")
             spec_path = storage.poster_dir(pid) / "versions" / f"v{version}.json"
+            square_path = storage.version_path(pid, selected_version)
+            if spec_path.is_symlink() or square_path.is_symlink():
+                raise PreparationError("拒绝通过符号链接读取评审版本")
             spec_raw = spec_path.read_bytes()
-            spec = json.loads(spec_raw)
-            if spec.get("background_mode") != "local":
+            decoded_spec = json.loads(spec_raw)
+            if not isinstance(decoded_spec, dict):
+                raise PreparationError("当前评审规格不是 JSON object")
+            PosterSpec.model_validate(decoded_spec)
+            if decoded_spec.get("background_mode") != "local":
                 raise PreparationError("规格中的背景模式不是 local")
+            spec = decoded_spec
             spec_sha = _sha(spec_raw)
-            square_data = storage.version_path(pid, int(version)).read_bytes()
+            square_data = square_path.read_bytes()
             if not _image_ok(square_data, (1024, 1024)):
                 raise PreparationError("当前方图不是有效的 1024x1024 PNG")
             square_sha = _sha(square_data)
-        except (FileNotFoundError, OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
+        except (OSError, ValueError, KeyError, TypeError) as exc:
             problem = f"SOURCE_INVALID:{type(exc).__name__}"
 
         common = {
@@ -265,7 +279,7 @@ def prepare_package(journal: Path, output_dir: Path, *, apply: bool = False) -> 
                     {
                         "sku_id": sku,
                         "poster_id": pid,
-                        "source_version": int(version),
+                        "source_version": record["version"],
                         "metrics": metrics,
                         "comparison_image_path": name,
                     }
@@ -278,20 +292,12 @@ def prepare_package(journal: Path, output_dir: Path, *, apply: bool = False) -> 
                     {
                         "sku_id": sku,
                         "poster_id": pid,
-                        "source_version": int(version),
+                        "source_version": record["version"],
                         "error": f"INVALID_CUTOUT_EVIDENCE:{type(exc).__name__}",
                     }
                 )
         cutout_rows.append(cutout_row)
 
-        square_name = f"images/{sku}-square.png"
-        (output_dir / square_name).write_bytes(square_data)
-        square_row.update(
-            {
-                "output_image_path": square_name,
-                "output_image_sha256": square_sha,
-            }
-        )
         # Reuse the same export handler as the API without starting another
         # ASGI lifespan. The live local workbench may own the worker locks.
         try:
@@ -304,6 +310,35 @@ def prepare_package(journal: Path, output_dir: Path, *, apply: bool = False) -> 
             native_bytes = response.body
             export_status = response.status_code
             export_headers = response.headers
+        if review_latest:
+            # The original receipt remains authoritative even for a later review.
+            # Do not mix a square/spec snapshot with a native render if an edit
+            # or a local artifact change was observed during export.
+            try:
+                verify_batch_artifact(pid, record)
+                if (
+                    storage.view(pid)["version"] != int(version)
+                    or spec_path.is_symlink()
+                    or square_path.is_symlink()
+                    or _sha(spec_path.read_bytes()) != spec_sha
+                    or _sha(square_path.read_bytes()) != square_sha
+                ):
+                    raise PreparationError("评审版本在导出过程中变化")
+            except (OSError, ValueError, KeyError, TypeError):
+                for row in (square_row, native_row):
+                    row["overall_reason"] = "OUTPUT_MISSING:SOURCE_CHANGED"
+                missing_images += 2
+                export_failures.append({"sku_id": sku, "reason": "SOURCE_CHANGED"})
+                review_rows.extend((square_row, native_row))
+                continue
+        square_name = f"images/{sku}-square.png"
+        (output_dir / square_name).write_bytes(square_data)
+        square_row.update(
+            {
+                "output_image_path": square_name,
+                "output_image_sha256": square_sha,
+            }
+        )
         if (
             export_status == 200
             and export_headers.get("x-source-image-sha256") == square_sha
@@ -385,9 +420,16 @@ def main() -> int:
         default=Path("data/eval_runs/m6_review_package_001"),
     )
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument(
+        "--review-latest",
+        action="store_true",
+        help="Freeze a separate unreviewed snapshot of the latest published version of each SKU",
+    )
     args = parser.parse_args()
     try:
-        result = prepare_package(args.journal, args.output_dir, apply=args.apply)
+        result = prepare_package(
+            args.journal, args.output_dir, apply=args.apply, review_latest=args.review_latest
+        )
     except (PreparationError, OSError, ValueError, KeyError) as exc:
         parser.exit(2, f"M6 离线准备失败：{exc}\n")
     print(json.dumps(result, ensure_ascii=False, indent=2))

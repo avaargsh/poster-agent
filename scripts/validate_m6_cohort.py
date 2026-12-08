@@ -8,8 +8,6 @@ calls a model, uploads files, or computes a product-quality score.
 from __future__ import annotations
 
 import argparse
-import csv
-import hashlib
 import io
 import json
 import os
@@ -23,35 +21,27 @@ from PIL import Image
 
 from app import storage
 from app.batch_artifact_integrity import BatchArtifactIntegrityError, verify_batch_artifact
-from app.strict_json import loads_strict_json
 from evals.native_batch_scope import load_batch_scope
+from scripts.m5g_input_identity import mismatched_inputs
+from scripts.m6_evidence_io import M6ValidationError, _read_csv, _read_json, _sha
+from scripts.m6_registry import (
+    MIN_SKUS,
+    REGISTRY_FIELDS,
+    SKU,
+    inspect_registry,
+    request_set_sha256,
+)
+from scripts.preflight_m6_inputs import verify_final_preflight
 from scripts.real_sku_batch import BatchError, preflight
 from scripts.verify_m6_ocr_capture import OCRCaptureEvidenceError, verify_ocr_capture
 
 SCHEMA = "m6-validation-1"
-MIN_SKUS = 20
 MAX_REVIEWED_PNG_BYTES = 20 * 1024 * 1024
 SHA = re.compile(r"^[0-9a-f]{64}$")
-SKU = re.compile(r"^[A-Za-z0-9_-]{2,64}$")
 VERSION = re.compile(r"^[1-9][0-9]*$")
 LABELS = frozenset({"PASS", "FAIL", "UNVERIFIED"})
 VARIANTS = ("square", "feed_4x5_native")
 
-REGISTRY_FIELDS = (
-    "cohort_id",
-    "sku_id",
-    "product_category",
-    "product_family_id",
-    "variant_or_packaging_condition",
-    "source_asset_authorization_status",
-    "authorization_evidence_ref",
-    "logo_authorization_status",
-    "source_image_sha256",
-    "distinct_sku_verified",
-    "duplicate_source_image_reviewed",
-    "reviewer_alias",
-    "notes",
-)
 REVIEW_FIELDS = (
     "cohort_id",
     "sku_id",
@@ -105,57 +95,8 @@ FIELD_LABELS = (
 )
 
 
-class M6ValidationError(ValueError):
-    """A local evidence package cannot be validated safely."""
-
-
-def _sha(raw: bytes) -> str:
-    return hashlib.sha256(raw).hexdigest()
-
-
 def _is_sha(value: str) -> bool:
     return bool(SHA.fullmatch(value or ""))
-
-
-def _read_csv(path: Path, fields: tuple[str, ...], label: str):
-    path = path.resolve(strict=True)
-    raw = path.read_bytes()
-    if not raw or len(raw) > 2_000_000:
-        raise M6ValidationError(f"{label} CSV 为空或超过 2 MB")
-    try:
-        # One bounded byte snapshot serves both the digest and the parser.
-        # Reopening path here could parse a different CSV than the hashed one.
-        reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
-        header = reader.fieldnames
-        if not header or len(header) != len(set(header)) or set(header) != set(fields):
-            raise M6ValidationError(
-                f"{label} CSV 表头不匹配；缺失列={sorted(set(fields) - set(header or []))}，"
-                f"额外列={sorted(set(header or []) - set(fields))}"
-            )
-        rows = []
-        for line, row in enumerate(reader, start=2):
-            if None in row or any(value is None for value in row.values()):
-                raise M6ValidationError(f"{label} CSV 第 {line} 行列数与表头不一致")
-            rows.append({key: (value or "").strip() for key, value in row.items()})
-    except (UnicodeDecodeError, csv.Error) as exc:
-        raise M6ValidationError(f"{label} CSV 不是合法 UTF-8 CSV") from exc
-    if not rows:
-        raise M6ValidationError(f"{label} CSV 没有数据行")
-    return path, rows, _sha(raw)
-
-
-def _read_json(path: Path, label: str) -> tuple[Path, dict, str]:
-    path = path.resolve(strict=True)
-    raw = path.read_bytes()
-    if not raw or len(raw) > 2_000_000:
-        raise M6ValidationError(f"{label} JSON 为空或超过 2 MB")
-    try:
-        value = loads_strict_json(raw)
-    except (UnicodeDecodeError, ValueError) as exc:
-        raise M6ValidationError(f"{label} 不是严格合法 UTF-8 JSON：{exc}") from exc
-    if not isinstance(value, dict):
-        raise M6ValidationError(f"{label} 顶层必须是 JSON object")
-    return path, value, _sha(raw)
 
 
 def _utc_timestamp(value: str) -> bool:
@@ -228,6 +169,8 @@ def validate_bundle(
     ocr_evidence: Path | None = None,
     require_ocr_evidence: bool = False,
     ocr_source_reviews: Path | None = None,
+    m6_registry: Path | None = None,
+    m6_preflight_report: Path | None = None,
 ) -> dict:
     """Validate the full M6 local evidence bundle without mutating its inputs."""
     manifest_path = Path(manifest)
@@ -307,26 +250,18 @@ def validate_bundle(
     # version. They do not prove that the original M5g product/background/receipt
     # remains unchanged. Reuse the same v1 integrity check as M6 preparation.
     normalized_product_shas: dict[str, str] = {}
-    matched_m5g_input_count = 0
+    matched_m5g_inputs = 0
     for sku in sorted(expected_skus):
         journal_item = journal_rows.get(sku)
         if not isinstance(journal_item, dict):
             errors.append(f"{sku}: M5g journal 缺少有效产物记录")
             continue
-        # CSV bytes alone do not bind referenced uploads. Compare the original
-        # input identities, not normalized render assets or path-scoped keys.
-        current = prepared_by_sku[sku]
-        before_mismatch = len(errors)
-        for journal_field, input_field in (
-            ("product_sha256", "product_sha256"),
-            ("logo_sha256", "logo_sha256"),
-            ("product_cutout_sha256", "cutout_sha256"),
-            ("request_sha256", "request_sha256"),
-        ):
-            if journal_item.get(journal_field) != current.get(input_field):
-                errors.append(f"{sku}: 当前 M5g 输入 {journal_field} 与原始账本不一致")
-        if len(errors) == before_mismatch:
-            matched_m5g_input_count += 1
+        mismatches = mismatched_inputs(prepared_by_sku[sku], journal_item)
+        if mismatches:
+            for field in mismatches:
+                errors.append(f"{sku}: 当前 M5g 输入 {field} 与原始账本不一致")
+        else:
+            matched_m5g_inputs += 1
         poster_id = journal_item.get("poster_id")
         if not isinstance(poster_id, str):
             errors.append(f"{sku}: M5g journal poster_id 无效")
@@ -394,77 +329,39 @@ def validate_bundle(
             "M5j readiness 未明确声明 OCR runtime attestation 为 false；人工核对报告来源"
         )
 
-    cohort_ids = {row["cohort_id"] for row in registry_rows if row["cohort_id"]}
-    if len(cohort_ids) != 1 or any(not row["cohort_id"] for row in registry_rows):
-        errors.append("M6 registry 必须使用且仅使用一个非空 cohort_id")
-    cohort_id = next(iter(cohort_ids), "")
-    expected_cohort_id = "m6-" + journal_sha[:12]
-    if cohort_id and cohort_id != expected_cohort_id:
-        errors.append("M6 cohort_id 必须由当前 M5g journal SHA-256 派生")
-    registry_by_sku: dict[str, dict] = {}
-    for index, row in enumerate(registry_rows, start=2):
-        sku = row["sku_id"]
-        if not SKU.fullmatch(sku):
-            errors.append(f"registry 第 {index} 行 sku_id 不合法")
-            continue
-        if sku in registry_by_sku:
-            errors.append(f"registry 中 sku_id 重复：{sku}")
-            continue
-        registry_by_sku[sku] = row
-        if sku not in expected_skus:
-            errors.append(f"registry 含冻结 M5g CSV 之外的 SKU：{sku}")
-            continue
-        prepared_item = prepared_by_sku[sku]
-        journal_item = journal_rows.get(sku, {})
-        if row["source_asset_authorization_status"] != "AUTHORIZED":
-            errors.append(f"{sku}: 商品素材授权状态不是 AUTHORIZED")
-        if not row["authorization_evidence_ref"]:
-            errors.append(f"{sku}: 缺少本地授权证据引用")
-        if row["logo_authorization_status"] not in {"AUTHORIZED", "NOT_APPLICABLE"}:
-            errors.append(f"{sku}: Logo 授权状态无效")
-        if (
-            prepared_item.get("logo_sha256") is None
-            and row["logo_authorization_status"] != "NOT_APPLICABLE"
-        ):
-            errors.append(f"{sku}: M5g 未使用 Logo，registry 应标 NOT_APPLICABLE")
-        if (
-            prepared_item.get("logo_sha256") is not None
-            and row["logo_authorization_status"] != "AUTHORIZED"
-        ):
-            errors.append(f"{sku}: M5g 使用了 Logo，但 registry 未标 AUTHORIZED")
-        if row["source_image_sha256"] != journal_item.get("product_sha256"):
-            errors.append(f"{sku}: registry 源图 SHA-256 与 M5g journal 不一致")
-        if not _is_sha(row["source_image_sha256"]):
-            errors.append(f"{sku}: registry 源图 SHA-256 格式无效")
-        if row["distinct_sku_verified"] != "YES":
-            errors.append(f"{sku}: distinct_sku_verified 必须是 YES")
-        if row["duplicate_source_image_reviewed"] != "YES":
-            errors.append(f"{sku}: duplicate_source_image_reviewed 必须是 YES")
-        for field in (
-            "product_category",
-            "product_family_id",
-            "variant_or_packaging_condition",
-            "reviewer_alias",
-        ):
-            if not row[field]:
-                errors.append(f"{sku}: registry 字段 {field} 不能为空")
-
-    if set(registry_by_sku) != expected_skus:
-        errors.append("M6 registry 的 SKU 集合必须与冻结 M5g CSV 完全一致")
-    if len(registry_rows) != len(expected_skus):
-        errors.append("M6 registry 必须恰好每个 SKU 一行")
-    if len({row["product_category"] for row in registry_rows if row["product_category"]}) < 2:
-        warnings.append("cohort 只记录到一种商品类别；请确认样本覆盖是否足够多样")
-    if len({row["product_family_id"] for row in registry_rows if row["product_family_id"]}) < 2:
-        warnings.append("cohort 只记录到一个商品家族；请确认是否把近似变体误当成独立样本")
-
-    source_hashes = [
-        record.get("product_sha256", "")
-        for record in journal_rows.values()
+    source_hash_by_sku = {
+        sku: record.get("product_sha256", "")
+        for sku, record in journal_rows.items()
         if isinstance(record, dict)
-    ]
-    if len(set(source_hashes)) < len(source_hashes):
-        warnings.append("不同 SKU 存在重复源图 SHA-256；已保留样本，但需在最终汇总中报告")
+    }
+    source_hashes = list(source_hash_by_sku.values())
+    cohort_id, registry_errors, registry_warnings = inspect_registry(
+        registry_rows,
+        prepared_by_sku,
+        source_hash_by_sku,
+        expected_cohort_id="m6-" + journal_sha[:12],
+    )
+    errors.extend(registry_errors)
+    warnings.extend(registry_warnings)
+
+    preflight_binding = "NOT_RECORDED"
+    preflight_receipt = None
+    try:
+        preflight_receipt = verify_final_preflight(
+            journal_data,
+            manifest_sha,
+            prepared,
+            registry_rows,
+            m6_registry,
+            m6_preflight_report,
+        )
+        if preflight_receipt is not None:
+            preflight_binding = "MATCHED_FROZEN_INPUTS"
+        else:
+            warnings.append("普通技术批次未记录正式 M6 生成前绑定；不可追认正式试验")
+    except (OSError, ValueError) as exc:
+        preflight_binding = "BLOCKED"
+        errors.append(f"M6 正式前置证据门禁失败：{exc}")
 
     if len(review_rows) != 2 * len(expected_skus):
         errors.append(
@@ -700,6 +597,8 @@ def validate_bundle(
         "paid_model_calls": 0,
         "minimum_skus_required": min_skus,
         "expected_sku_count": len(expected_skus),
+        "m5g_request_set_sha256": request_set_sha256(prepared_by_sku),
+        "m6_preflight_binding": preflight_binding,
         "registry_row_count": len(registry_rows),
         "expected_output_count": 2 * len(expected_skus),
         "review_row_count": len(review_rows),
@@ -707,12 +606,12 @@ def validate_bundle(
         "missing_output_count": missing_output_count,
         "m5g_input_identity": (
             "MATCHED"
-            if matched_m5g_input_count == len(expected_skus)
+            if matched_m5g_inputs == len(expected_skus)
             and set(journal_rows) == expected_skus
             and journal_data.get("manifest_sha256") == manifest_sha
             else "BLOCKED"
         ),
-        "matched_m5g_input_count": matched_m5g_input_count,
+        "matched_m5g_input_count": matched_m5g_inputs,
         "field_overall_mismatch_count": field_overall_mismatch_count,
         "distinct_source_image_sha256_count": len(set(source_hashes)),
         "product_category_count": len(
@@ -726,6 +625,14 @@ def validate_bundle(
             "manifest": manifest_sha,
             "batch_journal": journal_sha,
             "cohort_registry": registry_sha,
+            **(
+                {
+                    "m6_preflight_registry": preflight_receipt["registry_sha256"],
+                    "m6_input_preflight": preflight_receipt["report_sha256"],
+                }
+                if preflight_receipt is not None
+                else {}
+            ),
             "output_reviews": reviews_sha,
             **(
                 {"ocr_source_reviews": source_reviews_sha} if ocr_source_reviews is not None else {}
@@ -737,6 +644,8 @@ def validate_bundle(
         "warnings": warnings,
         "errors": errors,
         "limitations": [
+            "Fresh input digest matches do not attest authorization, SKU identity or execution provenance.",
+            "Formal preflight binding verifies local files only; it does not attest chronology or a new generation.",
             "Registry authorization and distinct-SKU fields are operator-supplied assertions, not signed proof.",
             "M5j readiness and optional M6 OCR capture metadata are not cryptographic attestation that a real OCR engine ran.",
             "OCR capture consistency validates local declarations and hashes only; it neither runs PaddleOCR nor checks text accuracy.",
@@ -824,6 +733,12 @@ def main() -> int:
         default=None,
         help="Original frozen OCR-bound CSV, when --reviews is edited",
     )
+    parser.add_argument(
+        "--m6-registry", type=Path, help="Original pre-generation M6 registry (not final registry)"
+    )
+    parser.add_argument(
+        "--m6-preflight-report", type=Path, help="Original frozen M6 input preflight JSON"
+    )
     parser.add_argument("--output", type=Path, required=True, help="Local JSON report destination")
     args = parser.parse_args()
     try:
@@ -838,7 +753,9 @@ def main() -> int:
                 args.readiness,
             )
             + ((args.ocr_evidence,) if args.ocr_evidence else ())
-            + ((args.ocr_source_reviews,) if args.ocr_source_reviews else ()),
+            + ((args.ocr_source_reviews,) if args.ocr_source_reviews else ())
+            + ((args.m6_registry,) if args.m6_registry else ())
+            + ((args.m6_preflight_report,) if args.m6_preflight_report else ()),
         )
     except M6ValidationError as exc:
         parser.error(str(exc))
@@ -853,6 +770,8 @@ def main() -> int:
             ocr_evidence=args.ocr_evidence,
             require_ocr_evidence=args.require_ocr_evidence,
             ocr_source_reviews=args.ocr_source_reviews,
+            m6_registry=args.m6_registry,
+            m6_preflight_report=args.m6_preflight_report,
         )
     except (M6ValidationError, BatchError, OSError, ValueError, json.JSONDecodeError) as exc:
         report = {

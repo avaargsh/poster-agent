@@ -9,7 +9,7 @@ import io
 import json
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from statistics import fmean
 
@@ -40,6 +40,7 @@ class Case:
     source_case: str
     layout: str
     methods: dict[str, str]
+    display_png_hashes: dict[str, str] = field(default_factory=dict)
 
 
 def _read(path: Path) -> str:
@@ -111,15 +112,19 @@ def read_key(path: Path) -> tuple[dict[str, Case], str, str | None]:
         if not isinstance(images, dict) or set(images) != set(SIDES):
             raise InvalidReview("reveal key must have exactly one A and one B")
         methods = {}
+        display_png_hashes = {}
         for side in SIDES:
             image = images[side]
             method = image.get("pipeline") if isinstance(image, dict) else None
             if method not in METHODS:
                 raise InvalidReview("unknown rendering method in reveal key")
             methods[side] = method
+            digest = image.get("display_png")
+            if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest):
+                display_png_hashes[side] = digest
         if set(methods.values()) != set(METHODS):
             raise InvalidReview("each case must compare one baseline and one candidate")
-        cases[case_id] = Case(case_id, source_case, layout, methods)
+        cases[case_id] = Case(case_id, source_case, layout, methods, display_png_hashes)
         source_cases.add(source_case)
     pack_id = payload.get("pack_id")
     if "pack_id" in payload or "pack_nonce" in payload:

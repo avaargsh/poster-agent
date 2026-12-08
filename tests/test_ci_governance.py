@@ -121,6 +121,78 @@ def test_locked_install_supports_source_heads_before_the_mcp_extra(tmp_path, has
     ]
 
 
+def test_controlled_benchmark_is_independent_and_pins_both_worktrees():
+    ci = workflow("ci.yml")
+    assert ci["permissions"] == {"contents": "read"}
+    job = ci["jobs"]["controlled-template-benchmark"]
+    assert " ".join(job["if"].split()) == (
+        "${{ github.event_name == 'pull_request' && "
+        "github.event.action == 'labeled' && "
+        "github.event.label.name == 'ci:controlled-benchmark' && "
+        "github.event.pull_request.head.repo.full_name == github.repository }}"
+    )
+    reference = "d1893d94cb8cabe69a95ebe6f4410f52345f17fa"
+    assert job["env"]["SOURCE_HEAD"] == SOURCE_HEAD
+    assert job["env"]["REFERENCE_HEAD"] == reference
+    assert job["defaults"]["run"]["working-directory"] == "candidate"
+    assert "runner.temp" not in str(job["env"])
+    steps = job["steps"]
+    checkouts = [
+        step["with"] for step in steps if step.get("uses", "").startswith("actions/checkout@")
+    ]
+    assert checkouts == [
+        {"ref": SOURCE_HEAD, "path": "candidate", "persist-credentials": "false"},
+        {"ref": reference, "path": "reference", "persist-credentials": "false"},
+    ]
+    measure = next(step for step in steps if "execute alternating" in step["name"])
+    assert measure["env"]["EVIDENCE_DIR"] == "${{ runner.temp }}/controlled-template-benchmark"
+    commands = "\n".join(step.get("run", "") for step in steps)
+    assert "cmp uv.lock ../reference/uv.lock" in commands
+    assert "cmp pyproject.toml ../reference/pyproject.toml" in commands
+    assert "--no-install-project" in commands
+    assert (
+        "uv --offline run --no-sync python -m scripts.run_controlled_template_benchmark" in commands
+    )
+    for argument in (
+        '--reference-worktree "$GITHUB_WORKSPACE/reference"',
+        '--candidate-worktree "$GITHUB_WORKSPACE/candidate"',
+        '--candidate-sha "$SOURCE_HEAD"',
+        "--rounds 2",
+        'test -s "$EVIDENCE_DIR/experiment/controlled_summary.json"',
+    ):
+        assert argument in commands
+    assert "continue-on-error" not in job
+    assert not any(step.get("continue-on-error") for step in steps)
+    upload = steps[-1]
+    assert upload["if"] == "${{ always() }}"
+    assert upload["with"]["name"] == (
+        "controlled-template-benchmark-${{ github.run_id }}-${{ github.run_attempt }}"
+    )
+    prefix = "${{ runner.temp }}/controlled-template-benchmark/"
+    assert upload["with"]["path"].splitlines() == [
+        prefix + "host_identity.txt",
+        prefix + "experiment/raster_identity.json",
+        prefix + "experiment/*/*.log",
+        prefix + "experiment/*/records/",
+        prefix + "experiment/*/verified_summary.json",
+        prefix + "experiment/controlled_summary.json",
+    ]
+
+
+def test_pixel_probe_is_separate_from_timing_and_historical_gate():
+    job = workflow("ci.yml")["jobs"]["controlled-template-benchmark"]
+    steps = job["steps"]
+    timing = next(step for step in steps if "execute alternating" in step["name"])
+    probe = next(step for step in steps if "decoded pixels" in step["name"])
+    upload = next(step for step in steps if "RGBA digests" in step["name"])
+    assert steps.index(timing) < steps.index(probe) < steps.index(upload)
+    assert probe["if"] == "${{ !cancelled() && steps.controlled_environment.outcome == 'success' }}"
+    assert 'cd "$GITHUB_WORKSPACE/reference"' in probe["run"]
+    assert "candidate/scripts/probe_template_raster_pixels.py" in probe["run"]
+    assert upload["with"]["path"].endswith("/template-raster-pixel-probe/probe.json")
+    assert "raster-pixel-probe" not in steps[-1]["with"]["path"]
+
+
 def test_ci_checkout_steps_do_not_persist_repository_credentials():
     ci = workflow("ci.yml")
     assert ci["permissions"] == {"contents": "read"}

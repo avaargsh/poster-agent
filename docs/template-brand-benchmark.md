@@ -203,6 +203,42 @@ byte consistency and row binding, not valid PNG decoding, snapshot semantics,
 trace event truth, identity of a human, or independent quality acceptance.
 Keep these separate gates open.
 
+### Strict pack-bound rendered receipts (PA-PERF-05H)
+
+For every attempted side, retain an additional `start.png` in the same
+private task directory. Independently render the initial editable snapshot
+and apply the exact review-pack display normalization; the resulting bytes
+must equal the corresponding concealed A/B display PNG committed in the
+private key. Retain the native final PNG as before. A copied review image
+alone is not evidence of reconstructing the initial editable snapshot.
+
+```bash
+uv run --locked python -m scripts.summarize_template_edit_study report \
+  --key private-key.json --tasks tasks-op-01.csv --tasks tasks-op-02.csv \
+  --evidence-dir private-receipts --require-render-receipts \
+  --output strict-edit-summary.json
+```
+
+The opt-in flag requires the evidence directory. It validates all existing
+receipt hashes and trace fields, requires the pack-bound `start.png`,
+and checks PNG structure and full pixel decoding (single frame, at most
+16 Mi pixels) for every attempted starting image and every recorded final
+image. A failed attempt without a final image is still eligible; a
+skipped task requires no image. A successful nonempty report uses
+`PACK_BOUND_PNG_BYTES_AND_TRACE_FIELDS`; an all-skip report remains
+`NO_ATTEMPTS`. A missing, swapped, corrupt, animated or oversized PNG
+rejects the entire report without writing an output. Existing syntax-only
+and byte/trace-only modes retain their original verification levels.
+
+PNG identity and decodability are engineering prerequisites, not evidence
+that the snapshot caused the render, an actual human performed the
+recorded edits, or the final content met the rubric. Keep a distinct
+reviewer, real edit traces and source reconstruction evidence; do not
+substitute synthetic fixtures for actual operators. For authorized real
+SKU trials, follow the separate [M6 cohort protocol](m6-real-sku-review-rubric.md)
+rather than treating these synthetic template studies as real OCR/VLM or
+commercial quality acceptance.
+
 ### Historical synthetic replay file-identity check
 
 The checked-in `docs/examples/template-replay-reference.synthetic.json` pins six
@@ -287,3 +323,206 @@ uv run --no-sync python -m scripts.verify_template_benchmark_reference \
 
 This is a synthetic consistency gate, not a hard timing budget or a claim
 of production readiness. A skipped job or missing report is not a pass.
+
+### Independent controlled CPU artifact gate (PA-PERF-05D)
+
+The separate `ci:controlled-benchmark` label requests a serial CPU pilot on a
+single hosted runner: two distinct exact source checkouts, one locked
+dependency environment, one warmup per side, then two rounds in reference /
+candidate and candidate / reference order. The warmups prime host caches,
+not resident Python processes. The measured latency is the six-template
+candidate rendering path on the two revisions, not the legacy SVG pipeline
+versus Pillow and not end-to-end production latency.
+
+The first hosted pilot [run 47783515393](https://github.com/avaargsh/poster-agent/actions/runs/47783515393)
+used reference `d1893d94cb8cabe69a95ebe6f4410f52345f17fa`, candidate
+`2a79ddbd44ac351850984b042cb4a493590c3786` and workflow merge checkout
+`e7621ca10dacf1deffb5ee29f125394230331529`. Its original
+[ZIP 16043637630](https://github.com/avaargsh/poster-agent/actions/runs/47783515393/artifacts/16043637630)
+has the independently verified SHA-256
+`39d9d38ab74eea2e24c07b41598f3c538130368df2f314291fefc2d018820c3a`.
+
+Verify a downloaded ZIP independently using the digest and exact source,
+workflow checkout, run ID and attempt obtained from the hosted run:
+
+```bash
+uv run --no-sync python -m scripts.verify_controlled_template_benchmark \
+  --archive /path/to/original.zip \
+  --archive-sha256 39d9d38ab74eea2e24c07b41598f3c538130368df2f314291fefc2d018820c3a \
+  --candidate 2a79ddbd44ac351850984b042cb4a493590c3786 \
+  --checkout e7621ca10dacf1deffb5ee29f125394230331529 \
+  --run-id 47783515393 --attempt 1 --rounds 2
+```
+
+The verifier rejects incomplete or additional archive members, invalid or
+duplicate JSON/CSV data, identity mismatch, warmup drift, and changed
+per-observation reports or aggregate statistics. It independently checks
+all six observations against the historical manifest, including the two
+warmups, and recomputes the four measured observations' paired statistics
+from raw CSV data. A failure exits nonzero without emitting a success
+report. For runs with the newer raster diagnostic lane, add
+`--require-raster-identity` for the presence check, or
+`--require-complete-raster-record` to require structured successful
+diagnostics: both Regular/Bold font records, consistent family/style match
+flags, file identities and face indices, and recorded Cairo, Fontconfig,
+FreeType, Pixman and libpng16 library identities. The report distinguishes
+`not_recorded`, `collection_error`, `incomplete` and `complete`. A valid
+fallback is reported explicitly rather than inferred to be an exact match.
+Completeness means that the recorded fields are present and well-formed;
+it is not independent font, glyph, library or execution attestation. The
+first pilot predates that record and is rejected by the strict option.
+
+The first pilot passed independent verification: 720 case observations
+(including warmups), 1440 recorded PNG hash fields, 240 measured paired
+latency ratios (120 per cohort), and zero model calls in the benchmark
+summaries. Candidate/reference paired latency ratios (nearest rank):
+
+| Cohort | P50 | P95 | Pair count |
+| --- | ---: | ---: | ---: |
+| Regression | 0.8654 | 0.8998 | 120 |
+| Challenge | 0.7164 | 0.9060 | 120 |
+
+These are observations on this exact historical pilot, not a causal
+speedup estimate or a release budget. The archive contains records of image
+hashes, not PNG bytes. Additional runners and repetitions, and independent
+native raster provenance, remain unverified. Real OCR/VLM quality, human
+correction effort, customer data, and production readiness remain outside
+the evidence boundary. Do not interpret the pilot as a release decision.
+
+### Repeatability and native raster record (PA-PERF-05E)
+
+A second hosted pilot
+[run 47784728117](https://github.com/avaargsh/poster-agent/actions/runs/47784728117)
+passed on source `373392d8666bbf0fcfa17bf23ceec51c3e59173a` and workflow
+checkout `08d526f3d6110c2900ff0b5286bd34e68caa8f13`. The original
+[ZIP 16042694851](https://github.com/avaargsh/poster-agent/actions/runs/47784728117/artifacts/16042694851)
+was independently verified with SHA-256
+`f12fb58a67f6a1067eb19b554623cef7f3ca8995d81dd7fb2ef3753151d84273`,
+the same pinned historical reference, and `--require-complete-raster-record`.
+It matched all 1440 recorded image hash fields, with zero model calls.
+
+The two source SHAs are distinct. Their Git compare shows only workflow,
+diagnostic/orchestration, verifier, test, and documentation changes; the
+rendering implementation, benchmark case runner, dataset, lockfile, and
+historical manifest were unchanged. Neither run proves a shared host
+across runs: runner CPU models recorded in the archives differ.
+
+| Run | Recorded CPU model (4 vCPU each) | Regression P50 / P95 | Challenge P50 / P95 |
+| --- | --- | ---: | ---: |
+| 47783515393 | AMD EPYC 9V74 | 0.8654 / 0.8998 | 0.7164 / 0.9060 |
+| 47784728117 | AMD EPYC 7763 | 0.8705 / 0.8977 | 0.9097 / 1.0684 |
+
+Both runs have 120 measured pairs per cohort. Regression shows a similar
+observed ratio across the two runners. Challenge is **not a stable gain**:
+the second pilot's second (candidate-first) round P50 was 1.0278, and its
+aggregate P95 was 1.0684. Do not pool these observations as independent
+samples or attribute the difference to CPU model/order; host load and
+other differences are not isolated.
+
+The second ZIP records Noto Sans CJK SC Regular and Bold exact Fontconfig
+matches at face index 2, with the Bold file hash matching the historical
+preview-font pin. It records Cairo 1.18.4, CairoSVG 2.9.1, and digests for
+Cairo, Fontconfig, FreeType, Pixman and libpng16. The complete-record
+validation is structural; no independent native or glyph identity
+attestation is implied. The first ZIP has no comparable native record.
+
+Performance remains observational and is not a release gate. Both
+archives contain hash records, not actual PNG bytes. Before claiming
+robust latency improvement, use more balanced repetitions on controlled
+hardware with comparable native records. Human correction, visual quality,
+actual OCR/VLM inference and production readiness remain unverified.
+
+### Challenge tail decomposition (PA-PERF-05F)
+
+Use the independent verifier's optional `--analyze-challenge-tail` flag to
+derive additional per-round statistics from the same digest-pinned ZIP.
+It pairs by case ID and preserves cohort, template and variant metadata.
+The default verifier contract is unchanged. The fixed-template SVG lane
+is reported separately as context, not a correction factor or a
+controlled negative experiment.
+
+Both original archives were independently reverified and analyzed without
+new rendering or model calls. The 60 paired cases per measured round give
+the following nearest-rank ratios (candidate revision / historical
+revision), with the number of pairs strictly above 1:
+
+| Run | Order | Six-template P50 / P95 | Slower pairs | Fixed SVG P50 / P95 | Slower pairs |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 47783515393 | reference first | 0.7234 / 0.9095 | 0 / 60 | 0.8198 / 1.0741 | 8 / 60 |
+| 47783515393 | candidate first | 0.7125 / 0.8987 | 0 / 60 | 0.8103 / 1.0788 | 9 / 60 |
+| 47784728117 | reference first | 0.8731 / 0.9140 | 0 / 60 | 1.0096 / 1.0495 | 49 / 60 |
+| 47784728117 | candidate first | 1.0278 / 1.0895 | 50 / 60 | 1.2700 / 1.3035 | 60 / 60 |
+
+The last round has slower pairs in all six candidate templates and both
+variants. Counts by Challenge cohort are asset ratio 12/12, long CJK
+3/12, mixed copy 12/12, price/CTA 11/12 and wide Latin 12/12. The largest
+candidate ratio is `challenge-wide_latin-02-A` (hero-square-layout2),
+121.870 to 159.387 ms (1.3078); the corresponding fixed SVG ratio is
+1.2654. The simultaneous broad fixed SVG slowdown suggests investigating
+round/host effects as well as the candidate renderer, not immediately
+optimizing a single template. It is not proof that host load caused
+the change, and dividing one lane's ratio by the other cannot establish
+a corrected speedup. Avoid claiming robust tail improvement until
+additional controlled execution evidence isolates these effects.
+
+The separate post-timing historical SVG/PNG/decoded RGBA probe is a
+diagnostic, not part of the latency samples or a substitute for the
+existing strict historical hash gate, human visual rating or model
+quality acceptance.
+
+### Independent pixel-probe archive check (PA-PERF-05G)
+
+Download the separate `template-raster-pixel-probe-<run>-<attempt>` ZIP,
+obtain its SHA-256 from the Actions artifact record, and run from the
+repository root:
+
+```bash
+python -m scripts.verify_template_raster_pixel_probe \
+  --archive <downloaded-probe.zip> \
+  --archive-sha256 <artifact-sha256>
+```
+
+The independent verifier binds the archive digest, exact one-member ZIP,
+pinned historical source, six exact regression case IDs, template IDs, and
+baseline dimensions to the immutable replay manifest. It rejects malformed
+or duplicate records and reports historical PNG digest matches and
+mismatches without treating a changed PNG digest as a pixel failure. The
+probe ZIP contains digest records only: the expected historical PNG byte
+digests are available, but no historical decoded RGBA digests or actual PNG
+bytes are available in these records. Thus an unmatched PNG digest alone
+cannot establish whether encoding or decoded pixels changed. Compare two
+actual probe records with the existing probe's `--compare` mode only after
+validating their provenance and case records. Associate the downloaded
+archive with its actual Actions run and attempt externally; the probe
+report is not a CI execution attestation or a visual-quality gate.
+
+Hosted [run 47786740669](https://github.com/avaargsh/poster-agent/actions/runs/47786740669)
+(attempt 1, source `c0d6678accb9160e581f9b2338288ad8de78377a`,
+workflow checkout `08a5bf70a3e9dfcb52d807008ce2498acfa09730`) completed
+successfully. Independently downloaded and verified:
+
+- [Pixel-probe ZIP 16044947105](https://github.com/avaargsh/poster-agent/actions/runs/47786740669/artifacts/16044947105),
+  SHA-256 `7c427f7cc7eb0bbf9fb0d465ccfde677fd4d9f7adf7f09a5bb9af23695d7c97d`:
+  all six baseline PNG digest records matched the historical manifest;
+  each also matched all six corresponding regression benchmark records
+  from this run (36 cross-record comparisons).
+- [Controlled ZIP 16044769465](https://github.com/avaargsh/poster-agent/actions/runs/47786740669/artifacts/16044769465),
+  SHA-256 `3ad5f3ddbda31758c0f01469b1d9e3e9c5091379b25a8e789d4900a836a698de`:
+  57 archive members, six verified observations (including two warmups),
+  1440 historical PNG digest fields matched, complete structured native
+  raster record, and zero model calls.
+
+The third pilot recorded an Intel Xeon Platinum 8573C runner:
+
+| Run | Regression P50 / P95 | Challenge P50 / P95 | Measured pairs per cohort |
+| --- | ---: | ---: | ---: |
+| 47786740669 | 0.9083 / 0.9305 | 0.8269 / 0.9404 | 120 |
+
+Challenge candidate ratios above 1 occurred in 0/60 reference-first
+and 1/60 candidate-first pairs. The corresponding fixed SVG counts
+were 8/60 and 10/60. This is an additional observation on a distinct
+runner, not an isolation of the earlier tail regression or a stable
+performance guarantee. The independent probe check matched recorded
+encoded PNG digests but did not obtain PNG bytes or historical RGBA
+digests. No real OCR/VLM, human correction, visual-review, or production
+readiness gate changes as a result.
