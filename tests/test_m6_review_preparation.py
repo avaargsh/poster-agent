@@ -12,7 +12,7 @@ from PIL import Image
 
 from app import native_human_reviews, storage
 from app.schemas import PosterSpec
-from scripts import real_sku_batch
+from scripts import prepare_m6_review, real_sku_batch
 from scripts.prepare_m6_review import PreparationError, prepare_package
 
 
@@ -282,3 +282,17 @@ def test_m6_review_package_rejects_receipt_mismatch(
     assert all(row["output_image_path"] == "" for row in reviews)
     assert all(row["output_image_sha256"] == "" for row in reviews)
     assert all(row["overall_reason"].startswith("OUTPUT_MISSING:SOURCE_INVALID") for row in reviews)
+
+
+def test_review_preparation_rejects_journal_change_after_scope_snapshot(tmp_path, monkeypatch):
+    journal = _fixture(tmp_path, monkeypatch)
+    original_load_scope = prepare_m6_review.load_batch_scope
+
+    def mutate_after_scope(path):
+        scope = original_load_scope(path)
+        path.write_bytes(path.read_bytes() + b"\n")
+        return scope
+
+    monkeypatch.setattr(prepare_m6_review, "load_batch_scope", mutate_after_scope)
+    with pytest.raises(PreparationError, match="账本在读取过程中变化"):
+        prepare_package(journal, tmp_path / "review")

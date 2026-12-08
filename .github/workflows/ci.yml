@@ -25,6 +25,7 @@ on:
       - "tests/**"
       - "scripts/**"
       - "evals/**"
+      - "docs/examples/template-benchmark-reference.synthetic.json"
       - "pyproject.toml"
       - "uv.lock"
       - ".python-version"
@@ -36,6 +37,176 @@ permissions:
   contents: read
 
 jobs:
+  template-brand-benchmark:
+    # Only an explicit full dispatch or maintainer label on a same-repo PR.
+    # No model calls, GPUs, credential persistence or write permissions.
+    if: >-
+      ${{ (github.event_name == 'workflow_dispatch' && inputs.level == 'full') ||
+          (github.event_name == 'pull_request' && github.event.action == 'labeled' &&
+           github.event.label.name == 'ci:benchmark' &&
+           github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: template-brand-benchmark-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
+    env:
+      UV_PYTHON: "3.12.16"
+    steps:
+      - name: Checkout exact merge ref or dispatch revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Setup pinned uv
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install locked CPU raster dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk fontconfig libcairo2
+          uv python install "$UV_PYTHON"
+          uv lock --check
+          uv sync --locked --extra mcp --extra raster
+          uv --offline --no-cache sync --locked --extra mcp --extra raster --check
+      - name: Run paired CPU benchmark with actual PNG rasterization
+        env:
+          POSTER_DESIGN_BRAND_REGISTRY_FILE: docs/examples/brand-registry.synthetic.json
+          POSTER_TEMPLATE_PREVIEW_FONT_FILE: /usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc
+          POSTER_TEMPLATE_PREVIEW_FONT_INDEX: "2"
+          POSTER_TEMPLATE_PREVIEW_FONT_WEIGHT: "700"
+          BENCHMARK_DIR: ${{ runner.temp }}/template-brand-benchmark
+          BENCHMARK_PR_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          export POSTER_TEMPLATE_PREVIEW_FONT_SHA256="$(sha256sum "$POSTER_TEMPLATE_PREVIEW_FONT_FILE" | cut -d ' ' -f1)"
+          mkdir -p "$BENCHMARK_DIR"
+          {
+            printf 'checked_out=%s\nsource=%s\n' "$(git rev-parse HEAD)" "$BENCHMARK_PR_HEAD"
+            sha256sum uv.lock "$POSTER_TEMPLATE_PREVIEW_FONT_FILE" "$POSTER_DESIGN_BRAND_REGISTRY_FILE"
+            uv run --no-sync python --version
+            uv run --no-sync python -c 'import cairosvg, PIL; print("CairoSVG", cairosvg.__version__, "Pillow", PIL.__version__)'
+          } > "$BENCHMARK_DIR/run_identity.txt"
+          uv run --no-sync python -m scripts.run_template_brand_benchmark --output-dir "$BENCHMARK_DIR"
+          test -s "$BENCHMARK_DIR/template_brand_benchmark_summary.json"
+          test -s "$BENCHMARK_DIR/template_brand_benchmark_cases.csv"
+          test "$(wc -l < "$BENCHMARK_DIR/template_brand_benchmark_cases.csv")" -eq 61
+          uv run --no-sync python -m scripts.run_template_brand_benchmark --dataset challenge --profile --output-dir "$BENCHMARK_DIR"
+          test -s "$BENCHMARK_DIR/challenge/template_brand_benchmark_summary.json"
+          test -s "$BENCHMARK_DIR/challenge/template_brand_benchmark_cases.csv"
+          test -s "$BENCHMARK_DIR/challenge/template_brand_profile.json"
+          test "$(wc -l < "$BENCHMARK_DIR/challenge/template_brand_benchmark_cases.csv")" -eq 61
+      - name: Verify benchmark against pinned historical reference
+        id: benchmark_reference
+        shell: bash
+        env:
+          REFERENCE_SHA256: 01ff51b44c19d1fe6002c7910aa0bba92d0e5cae6e45f9e0b4d591db9b60bda6
+          BENCHMARK_DIR: ${{ runner.temp }}/template-brand-benchmark
+          REPORT_DIR: ${{ runner.temp }}/template-benchmark-reference-report
+          SOURCE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p "$REPORT_DIR"
+          uv run --no-sync python -m scripts.verify_template_benchmark_reference \
+            --reference docs/examples/template-benchmark-reference.synthetic.json \
+            --reference-sha256 "$REFERENCE_SHA256" \
+            --benchmark-dir "$BENCHMARK_DIR" \
+            --source "$SOURCE_HEAD" --checkout "$GITHUB_SHA" \
+            > "$REPORT_DIR/report.tmp"
+          mv "$REPORT_DIR/report.tmp" "$REPORT_DIR/verified_summary.json"
+      - name: Archive benchmark evidence (synthetic only)
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: template-brand-benchmark
+          path: ${{ runner.temp }}/template-brand-benchmark/
+          if-no-files-found: error
+          retention-days: 3
+      - name: Archive verified benchmark comparison
+        if: ${{ always() && steps.benchmark_reference.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: template-benchmark-reference-report
+          path: ${{ runner.temp }}/template-benchmark-reference-report/verified_summary.json
+          if-no-files-found: error
+          retention-days: 3
+
+  template-snapshot-replay:
+    # Historical evidence gate, independent of the ordinary CPU benchmark.
+    # Explicit same-repository PR label only; no model calls or deployment.
+    if: >-
+      ${{ github.event_name == 'pull_request' &&
+          github.event.action == 'labeled' &&
+          (github.event.label.name == 'ci:template-replay' ||
+           (github.event.label.name == 'ci:benchmark' &&
+            contains(github.event.pull_request.labels.*.name, 'ci:template-replay'))) &&
+          github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: template-snapshot-replay-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    env:
+      UV_PYTHON: "3.12.16"
+      POSTER_DESIGN_BRAND_REGISTRY_FILE: docs/examples/brand-registry.synthetic.json
+      POSTER_TEMPLATE_PREVIEW_FONT_FILE: /usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc
+      POSTER_TEMPLATE_PREVIEW_FONT_INDEX: "2"
+      POSTER_TEMPLATE_PREVIEW_FONT_WEIGHT: "700"
+      REFERENCE_SHA256: e94ece1c9f99b2b505123e410885cc70b875e80c90a0323daab06fb62196bff7
+      SOURCE_HEAD: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Checkout exact merge ref
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Setup pinned uv
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install historical locked CPU environment
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk fontconfig libcairo2
+          uv python install "$UV_PYTHON"
+          uv lock --check
+          uv sync --locked --extra mcp --extra raster
+          uv --offline --no-cache sync --locked --extra mcp --extra raster --check
+      - name: Reconstruct six persisted synthetic snapshot pairs
+        shell: bash
+        env:
+          REPLAY_DIR: ${{ runner.temp }}/template-snapshot-replay
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p "$REPLAY_DIR"
+          export POSTER_TEMPLATE_PREVIEW_FONT_SHA256="$(sha256sum "$POSTER_TEMPLATE_PREVIEW_FONT_FILE" | cut -d ' ' -f1)"
+          {
+            printf 'checked_out=%s\nsource=%s\n' "$(git rev-parse HEAD)" "$SOURCE_HEAD"
+            sha256sum uv.lock "$POSTER_TEMPLATE_PREVIEW_FONT_FILE" "$POSTER_DESIGN_BRAND_REGISTRY_FILE"
+            uv run --no-sync python --version
+            uv run --no-sync python -c 'import cairosvg, PIL; print("CairoSVG", cairosvg.__version__, "Pillow", PIL.__version__)'
+          } > "$REPLAY_DIR/run_identity.txt"
+          uv run --no-sync python -m scripts.replay_template_snapshots \
+            --reference docs/examples/template-replay-reference.synthetic.json \
+            --reference-sha256 "$REFERENCE_SHA256" \
+            --output-dir "$REPLAY_DIR/reconstructed" \
+            > "$REPLAY_DIR/summary.tmp"
+          mv "$REPLAY_DIR/summary.tmp" "$REPLAY_DIR/verified_summary.json"
+          cat "$REPLAY_DIR/verified_summary.json"
+      - name: Archive synthetic reconstruction evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: template-snapshot-replay
+          path: ${{ runner.temp }}/template-snapshot-replay/
+          if-no-files-found: warn
+          retention-days: 3
+
   python-tests:
     # Other label changes do not allocate a runner. Only ci:run asks for tests.
     if: >-
@@ -49,7 +220,9 @@ jobs:
       cancel-in-progress: true
     steps:
       - name: Checkout source (PR merge ref or manually dispatched ref)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Record tested merge-ref identity
         if: ${{ github.event_name == 'pull_request' }}
         run: |
@@ -109,7 +282,7 @@ jobs:
         run: uv run --locked python -m scripts.run_image_benchmark --ocr none
       - name: Upload code-rendered PNG fixtures and offline benchmark
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.level == 'full' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: m3b-rendered-png-fixtures
           path: data/eval_runs/m3b_images/
@@ -123,9 +296,10 @@ jobs:
       # Manual full workflows retain their original single-ref semantics.
       - name: Checkout exact PR source head
         if: ${{ github.event_name == 'pull_request' }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
       - name: Verify exact PR head and rerun locked quick suite
         if: ${{ github.event_name == 'pull_request' }}
         run: |
@@ -158,9 +332,11 @@ jobs:
         working-directory: frontend
     steps:
       - name: Checkout PR merge ref or manually dispatched ref
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Setup project Node version and dependency cache
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
           cache: npm
@@ -177,7 +353,7 @@ jobs:
           test -z "$(git ls-files --others --exclude-standard -- ../app/templates/index.html ../app/static/workbench ../app/templates/canvas.html ../app/static/canvas)"
       - name: Preserve rebuilt merge artifacts on drift
         if: ${{ failure() && steps.verify_merge.outcome == 'failure' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: frontend-rebuild-merge-${{ github.sha }}
           path: |
@@ -196,9 +372,10 @@ jobs:
           retention-days: 1
       - name: Checkout exact PR source head
         if: ${{ github.event_name == 'pull_request' }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
       - name: Test and build exact PR head
         if: ${{ github.event_name == 'pull_request' }}
         run: |
@@ -214,7 +391,7 @@ jobs:
           test -z "$(git ls-files --others --exclude-standard -- ../app/templates/index.html ../app/static/workbench ../app/templates/canvas.html ../app/static/canvas)"
       - name: Preserve rebuilt head artifacts on drift
         if: ${{ failure() && steps.verify_head.outcome == 'failure' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: frontend-rebuild-head-${{ github.event.pull_request.head.sha }}
           path: |
@@ -247,9 +424,10 @@ jobs:
       cancel-in-progress: true
     steps:
       - name: Checkout exact PR source
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
       - name: Setup pinned uv and dependency cache
         uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
@@ -313,7 +491,7 @@ jobs:
             http://127.0.0.1:8765 "$BROWSER_TMP/react-workbench"
       - name: Upload React workbench browser screenshots
         if: ${{ always() && env.BROWSER_TMP != '' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: react-workbench-browser-e2e
           path: ${{ env.BROWSER_TMP }}/react-workbench/
@@ -331,6 +509,10 @@ jobs:
       - name: Exercise versioned square templates in real Chromium
         timeout-minutes: 5
         run: uv run --no-sync --with 'playwright>=1.55,<2' python tests/browser_square_layout_editor.py
+      - name: Exercise the read-only template picker over HTTP in real Chromium
+        if: ${{ hashFiles('tests/browser_canvas_template_preview.py') != '' }}
+        timeout-minutes: 5
+        run: uv run --no-sync --with 'playwright>=1.55,<2' python tests/browser_canvas_template_preview.py
       - name: Exercise editable canvas and recovery in real Chromium
         timeout-minutes: 5
         env:
@@ -339,9 +521,14 @@ jobs:
           uv run --no-sync --with 'playwright>=1.55,<2' python tests/browser_canvas_workspace.py
           test -s "$POSTER_CANVAS_SCREENSHOT_DIR/repair-session-evidence.png"
           test -s "$POSTER_CANVAS_SCREENSHOT_DIR/repair-session-stopped.png"
+      - name: Exercise trusted V2 brand canvas in real Chromium
+        timeout-minutes: 5
+        env:
+          PYTHONPATH: .
+        run: uv run --no-sync --with 'playwright>=1.55,<2' python tests/browser_brand_canvas.py
       - name: Archive Canvas browser evidence (synthetic data only)
         if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: canvas-repair-browser-evidence
           path: ${{ runner.temp }}/poster-canvas-screenshots/*.png
@@ -362,6 +549,11 @@ jobs:
           uv sync --locked --extra mcp --extra raster
           uv --offline --no-cache sync --locked --extra mcp --extra raster --check
           uv run --no-sync python -c 'import cairosvg; assert cairosvg.__version__ == "2.9.1"; print("Locked Canvas rasterizer:", cairosvg.__version__)'
+      - name: Exercise branded template PNG previews in real Chromium
+        timeout-minutes: 5
+        env:
+          PYTHONPATH: .
+        run: uv run --no-sync --with 'playwright>=1.55,<2' python tests/browser_brand_template_preview.py
       - name: Exercise exact-version canvas confirmation and export
         if: ${{ hashFiles('tests/browser_canvas_export.py') != '' }}
         run: |
@@ -397,3 +589,100 @@ jobs:
       - name: Exercise AI task lifecycle with local CLI stand-in
         if: ${{ hashFiles('tests/browser_canvas_agent.py') != '' }}
         run: uv run --no-sync --with 'playwright>=1.55,<2' python tests/browser_canvas_agent.py
+
+  sqlite-contention-evidence:
+    if: >-
+      ${{ github.event_name == 'pull_request' &&
+          github.event.action == 'labeled' &&
+          github.event.label.name == 'ci:focused-regression-evidence' &&
+          github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: sqlite-contention-evidence-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    env:
+      UV_PYTHON: "3.12.16"
+      SOURCE_HEAD: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Set up pinned uv
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install locked CPU test environment
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_HEAD"
+          uv python install "$UV_PYTHON"
+          uv lock --check
+          uv sync --locked --extra mcp
+      - name: Capture exact identity and uncaptured synthetic fixture observations
+        shell: bash
+        env:
+          EVIDENCE_DIR: ${{ runner.temp }}/sqlite-contention-evidence
+        run: |
+          set -euo pipefail
+          mkdir "$EVIDENCE_DIR"
+          {
+            printf 'source=%s\nworkflow_checkout=%s\nrun_id=%s\nrun_attempt=%s\n' "$SOURCE_HEAD" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+            sha256sum uv.lock tests/test_design_versioned_contention_probe.py
+            uname -srm
+            nproc
+            uv --offline run --no-sync python -c 'import sys, sqlite3; print(sys.version); print("SQLite", sqlite3.sqlite_version)'
+            printf 'rounds=5\n'
+          } > "$EVIDENCE_DIR/identity.txt"
+          for round in 1 2 3 4 5; do
+            log="$EVIDENCE_DIR/round-$round.log"
+            uv --offline run --no-sync python -m pytest -q -s tests/test_design_versioned_contention_probe.py | tee "$log"
+            test "$(grep -c 'SQLITE_V3_PROBE ' "$log")" -eq 8
+          done
+          test "$(grep -h 'SQLITE_V3_PROBE ' "$EVIDENCE_DIR"/round-*.log | wc -l)" -eq 40
+      - name: Archive successful focused evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sqlite-contention-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/sqlite-contention-evidence/
+          if-no-files-found: error
+          retention-days: 7
+
+  sqlite-render-isolation-contract:
+    # Explicit RED/GREEN contract lane, independent of the baseline sampler.
+    if: >-
+      ${{ github.event_name == 'pull_request' &&
+          github.event.action == 'labeled' &&
+          github.event.label.name == 'ci:sql-static-candidate' &&
+          github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: sqlite-render-isolation-contract-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    env:
+      UV_PYTHON: "3.12.16"
+      SOURCE_HEAD: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Set up pinned uv
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Run exact-source render isolation contract
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_HEAD"
+          uv python install "$UV_PYTHON"
+          uv lock --check
+          uv sync --locked --extra mcp
+          uv --offline run --no-sync python -m pytest -q -x tests/test_design_versioned_render_isolation.py
+

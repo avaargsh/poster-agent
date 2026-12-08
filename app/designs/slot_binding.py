@@ -50,6 +50,17 @@ class BoundInstance:
     slots: tuple[BoundSlot, ...]
 
 
+def inputs_for_product(
+    title: str, price: Decimal, raw: bytes, cta: str | None = None
+) -> TemplateInputs:
+    """Construct the same content-addressed input identity for preview and confirmation."""
+
+    if type(raw) is not bytes or not 1 <= len(raw) <= MAX_BYTES:
+        raise BindingError("invalid asset size or type")
+    digest = hashlib.sha256(raw).hexdigest()
+    return TemplateInputs(title, price, "asset_" + digest[:48], digest, cta)
+
+
 def _inspect_image(inputs: TemplateInputs, raw: bytes) -> AssetReceipt:
     if type(raw) is not bytes or not 1 <= len(raw) <= MAX_BYTES:
         raise BindingError("invalid asset size or type")
