@@ -1,5 +1,6 @@
 """Paired synthetic evaluation for the fixed-template and brand-template paths."""
 
+import base64
 import hashlib
 import json
 from collections import Counter
@@ -20,6 +21,7 @@ from app.designs.rendering import render_svg
 from app.designs.service import DesignManager
 from app.designs.template_catalog import builtin_catalog
 from evals.template_brand_benchmark import (
+    _embedded_product_matches,
     _run_baseline,
     _run_candidate,
     build_cases,
@@ -68,6 +70,25 @@ def kit():
         font_weights=(700,),
         logo=None,
     )
+
+
+@pytest.mark.parametrize(
+    ("declaration", "use_entity", "expected"),
+    [
+        ("", False, True),
+        ("<!DOCTYPE svg>", False, False),
+        ('<!DOCTYPE svg [<!ENTITY payload "{data}">]>', True, False),
+        ('<!DOCTYPE svg SYSTEM "urn:poster-agent:external-dtd">', False, False),
+    ],
+)
+def test_embedded_product_matches_rejects_dtd_and_entities(declaration, use_entity, expected):
+    raw = build_cases()[0].product_bytes
+    data = "data:image/png;base64," + base64.b64encode(raw).decode("ascii")
+    prefix = declaration.format(data=data)
+    href = "&payload;" if use_entity else data
+    svg = f'{prefix}<svg xmlns="http://www.w3.org/2000/svg"><image href="{href}"/></svg>'
+
+    assert _embedded_product_matches(svg, raw) is expected
 
 
 def test_dataset_is_thirty_briefs_with_two_variants_balanced_over_six_templates():
