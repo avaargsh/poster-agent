@@ -84,11 +84,11 @@ jobs:
           RUN python -m venv /opt/toolchain && mkdir /opt/build-wheels \
               && /opt/toolchain/bin/python -m pip --isolated --disable-pip-version-check download \
                 --no-cache-dir --only-binary=:all: --no-deps --index-url https://pypi.org/simple --dest /opt/build-wheels \
-                pip==25.1.1 setuptools==59.2.0 wheel==0.45.1 scikit-build==0.18.1 packaging==25.0 distro==1.9.0 \
+                pip==25.1.1 setuptools==75.8.2 wheel==0.45.1 scikit-build==0.18.1 packaging==25.0 distro==1.9.0 \
               && (cd /opt/build-wheels && sha256sum *.whl > SHA256SUMS) \
               && /opt/toolchain/bin/python -m pip --isolated --disable-pip-version-check install \
                 --no-index --find-links /opt/build-wheels --no-deps \
-                pip==25.1.1 setuptools==59.2.0 wheel==0.45.1 scikit-build==0.18.1 packaging==25.0 distro==1.9.0
+                pip==25.1.1 setuptools==75.8.2 wheel==0.45.1 scikit-build==0.18.1 packaging==25.0 distro==1.9.0
           DOCKER
           docker build --platform linux/amd64 --tag poster-ocr-opencv-probe:local "$work/context"
           docker image inspect --format '{{.Id}}' poster-ocr-opencv-probe:local > "$work/evidence/toolchain-image.txt"
@@ -111,13 +111,30 @@ jobs:
           export CMAKE_BUILD_PARALLEL_LEVEL=4 CMAKE_GENERATOR=Ninja
           printf '%s\n' "$CMAKE_ARGS" > /work/evidence/cmake-args.txt
           cd /work/output
-          python -m venv --system-site-packages build-env
+          python -m venv build-env
           # Copy the explicitly versioned build tool packages from the prepared image, not an index.
           build-env/bin/python -m pip --isolated --disable-pip-version-check install \
             --no-index --no-deps --find-links /opt/build-wheels \
-            pip==25.1.1 setuptools==59.2.0 wheel==0.45.1 scikit-build==0.18.1 packaging==25.0 distro==1.9.0
+            pip==25.1.1 setuptools==75.8.2 wheel==0.45.1 scikit-build==0.18.1 packaging==25.0 distro==1.9.0
           build-env/bin/python -m pip --isolated --disable-pip-version-check install --no-index --no-deps \
             /work/inputs/numpy-2.5.4-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
+          # Upstream sdist pins setuptools==59.2.0, which failed to import build_meta
+          # on CPython 3.12 in the first diagnostic. This is an explicit build-only
+          # override, with unchanged source and runtime dependencies; not a release recipe.
+          build-env/bin/python - <<'PYBUILD'
+          import importlib.metadata as metadata
+          import setuptools.build_meta
+          import tarfile
+          import tomllib
+          from pathlib import Path
+          with tarfile.open("/work/inputs/opencv-contrib-python-4.10.0.84.tar.gz") as tar:
+              entries = [m for m in tar.getmembers() if len(Path(m.name).parts) == 2 and Path(m.name).name == "pyproject.toml"]
+              assert len(entries) == 1 and entries[0].isfile()
+              project = tomllib.loads(tar.extractfile(entries[0]).read().decode("utf-8"))
+              assert "setuptools==59.2.0" in project["build-system"]["requires"]
+          assert metadata.version("setuptools") == "75.8.2"
+          print("BUILD_BACKEND_OVERRIDE=upstream_59.2.0_to_diagnostic_75.8.2; import OK")
+          PYBUILD
           # No network, no implicit dependency resolution and no model download.
           mkdir wheelhouse
           build-env/bin/python -m pip --isolated --disable-pip-version-check wheel --no-build-isolation --no-deps --no-index \
@@ -212,6 +229,7 @@ jobs:
               "wheel_name": wheel.name, "wheel_sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
               "native_files_checked": len(native), "ffmpeg_backend": False, "ffmpeg_dynamic_matches": 0,
               "image_checks": ["color", "threshold", "contours", "resize", "perspective", "png_roundtrip", "contrib_thinning", "dnn_namespace"],
+              "build_backend_override": "setuptools 59.2.0 -> 75.8.2 (diagnostic only)",
               "model_calls": 0, "actual_ocr_verified": False, "full_image_sbom_verified": False,
           }
           Path("/work/evidence/summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")
