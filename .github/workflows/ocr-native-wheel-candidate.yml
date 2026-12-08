@@ -1,0 +1,427 @@
+name: OCR native wheel candidate (validation only)
+
+# Deliberate bounded CPU experiment; no product lock changes or published wheel.
+on:
+  pull_request:
+    types: [labeled]
+    paths:
+      - .github/workflows/ocr-native-wheel-candidate.yml
+
+permissions:
+  contents: read
+
+jobs:
+  opencv-no-ffmpeg:
+    if: >-
+      ${{ github.event_name == 'pull_request' &&
+          github.event.action == 'labeled' &&
+          github.event.label.name == 'ci:ocr-opencv-no-ffmpeg' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.head.ref == 'validation/release-security-preflight-d18c03d' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      SOURCE_SHA: 65cf18871f16322a168e9057fdafda7e77447b94
+      OPENCV_SDIST_SHA: 4a3eae0ed9cadf1abe9293a6938a25a540e2fd6d7fc308595caa5896c8b36a0c
+      NUMPY_WHEEL_SHA: fbde6962867ee75b48b0ee29b2b9372ec5d617799dbaf38e82dc0596f2f7738a
+      # OpenCV 4.10.0 DownloadADE.cmake MD5 and independently published AlmaLinux source SHA-512.
+      ADE_MD5: dbb095a8bf3008e91edbbf45d8d34885
+      ADE_SHA512: f6f87be8932c0c0ca40bec20b750ab3df27dac44f4507211c29c60f42160e3f2f2133b52c18245eff5241f216a3f5526d299937470b69b125e8eca369c8f6939
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: 65cf18871f16322a168e9057fdafda7e77447b94
+          persist-credentials: false
+      - name: Verify exact source and download only locked public build inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = afcbf00614b2d3783b055d0e0064669beba3f3e3
+          test "$(uname -m)" = x86_64
+          # This is a native compile experiment; fail without adequate runner disk.
+          test "$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')" -ge 8388608
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/ocr-native-probe.XXXXXXXX")"
+          printf 'NATIVE_PROBE_DIR=%s\n' "$work" >> "$GITHUB_ENV"
+          mkdir "$work/context" "$work/inputs" "$work/output" "$work/evidence"
+          # Verify these specific coordinates against the exact source lock. No other indexes or model files.
+          python3 - <<'PY'
+          import os
+          import tomllib
+          from pathlib import Path
+
+          packages = {p["name"]: p for p in tomllib.loads(Path("uv.lock").read_text())["package"]}
+          cv, np = packages["opencv-contrib-python"], packages["numpy"]
+          assert cv["version"] == "4.10.0.84" and np["version"] == "2.5.4"
+          assert cv["sdist"]["hash"] == "sha256:" + os.environ["OPENCV_SDIST_SHA"]
+          assert cv["sdist"]["url"] == (
+              "https://files.pythonhosted.org/packages/1d/33/7b8ec6c4d45e678b26297e4a5e76464a93033a9adcc8c17eac01097065f6/"
+              "opencv-contrib-python-4.10.0.84.tar.gz"
+          )
+          matches = [w for w in np["wheels"] if w["hash"] == "sha256:" + os.environ["NUMPY_WHEEL_SHA"]]
+          assert len(matches) == 1
+          assert matches[0]["url"] == (
+              "https://files.pythonhosted.org/packages/43/a3/c799c62e19c337e6d3770b08e475887fb30ce8477d3c09efca6b2f0228a6/"
+              "numpy-2.5.4-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl"
+          )
+          print("Exact locked public input coordinates verified.")
+          PY
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --max-time 180 --max-filesize 160000000 \
+            'https://files.pythonhosted.org/packages/1d/33/7b8ec6c4d45e678b26297e4a5e76464a93033a9adcc8c17eac01097065f6/opencv-contrib-python-4.10.0.84.tar.gz' \
+            -o "$work/inputs/opencv-contrib-python-4.10.0.84.tar.gz"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --max-time 120 --max-filesize 50000000 \
+            'https://files.pythonhosted.org/packages/43/a3/c799c62e19c337e6d3770b08e475887fb30ce8477d3c09efca6b2f0228a6/numpy-2.5.4-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl' \
+            -o "$work/inputs/numpy-2.5.4-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl"
+          (cd "$work/inputs" && printf '%s  %s\n' "$OPENCV_SDIST_SHA" opencv-contrib-python-4.10.0.84.tar.gz "$NUMPY_WHEEL_SHA" numpy-2.5.4-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl | sha256sum --check)
+          # Seed only the upstream G-API ADE build source into OpenCV's exact cache layout.
+          # Hash provenance: https://git.almalinux.org/rpms/opencv/commit/5bfb0d052e8f55cf4b8e371737827c4c284ec161
+          mkdir -p "$work/inputs/opencv-cache/ade"
+          archive="$work/inputs/opencv-cache/ade/$ADE_MD5-v0.1.2d.zip"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --max-time 120 --max-filesize 5000000 \
+            'https://github.com/opencv/ade/archive/v0.1.2d.zip' -o "$archive"
+          printf '%s  %s\n' "$ADE_SHA512" "$archive" | sha512sum --check
+          printf '%s  %s\n' "$ADE_MD5" "$archive" | md5sum --check
+          python3 - "$archive" <<'PY'
+          import stat
+          import sys
+          import zipfile
+          from pathlib import PurePosixPath
+
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              entries = z.infolist()
+              assert entries and len(entries) == len({item.filename for item in entries})
+              assert sum(item.file_size for item in entries) <= 20_000_000
+              for item in entries:
+                  path = PurePosixPath(item.filename)
+                  assert not path.is_absolute() and path.parts[0] == "ade-0.1.2d"
+                  assert ".." not in path.parts and "\\" not in item.filename
+                  assert not stat.S_ISLNK(item.external_attr >> 16)
+              assert z.testzip() is None
+              assert "ade-0.1.2d/LICENSE" in z.namelist()
+          print("ADE_INPUT_CHECK=PASS")
+          PY
+      - name: Prepare isolated CPU compilation toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$NATIVE_PROBE_DIR"
+          cat > "$work/context/Dockerfile" <<'DOCKER'
+          FROM python:3.12.16-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+          RUN apt-get update && apt-get install -y --no-install-recommends \
+                build-essential cmake ninja-build pkg-config binutils ca-certificates \
+              && rm -rf /var/lib/apt/lists/*
+          RUN python -m venv /opt/toolchain && mkdir /opt/build-wheels \
+              && /opt/toolchain/bin/python -m pip --isolated --disable-pip-version-check download \
+                --no-cache-dir --only-binary=:all: --no-deps --index-url https://pypi.org/simple --dest /opt/build-wheels \
+                pip==25.1.1 setuptools==75.8.2 wheel==0.45.1 scikit-build==0.18.1 packaging==25.0 distro==1.9.0 \
+              && (cd /opt/build-wheels && sha256sum *.whl > SHA256SUMS) \
+              && /opt/toolchain/bin/python -m pip --isolated --disable-pip-version-check install \
+                --no-index --find-links /opt/build-wheels --no-deps \
+                pip==25.1.1 setuptools==75.8.2 wheel==0.45.1 scikit-build==0.18.1 packaging==25.0 distro==1.9.0
+          DOCKER
+          docker build --platform linux/amd64 --tag poster-ocr-opencv-probe:local "$work/context"
+          docker image inspect --format '{{.Id}}' poster-ocr-opencv-probe:local > "$work/evidence/toolchain-image.txt"
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+            poster-ocr-opencv-probe:local sh -ec 'python -V; cmake --version | head -1; g++ --version | head -1; ninja --version; cat /opt/build-wheels/SHA256SUMS; dpkg-query -W | sort' \
+            > "$work/evidence/toolchain-inventory.txt"
+          # Build tool versions and fetched wheel hashes are evidence, not a fully pre-pinned build toolchain.
+      - name: Compile candidate offline and validate the wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$NATIVE_PROBE_DIR"
+          cat > "$work/inputs/build.sh" <<'SH'
+          #!/bin/bash
+          set -euo pipefail
+          export HOME=/tmp PIP_CONFIG_FILE=/dev/null PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_INDEX=1
+          export CI_BUILD=0 ENABLE_CONTRIB=1 ENABLE_HEADLESS=0 ENABLE_JAVA=0
+          # A deliberately limited OCR-image compatibility candidate, NOT the full upstream contrib feature set.
+          export CMAKE_ARGS="-DWITH_FFMPEG=OFF -DWITH_GSTREAMER=OFF -DVIDEOIO_ENABLE_PLUGINS=OFF -DWITH_QT=OFF -DWITH_GTK=OFF -DWITH_IPP=OFF -DWITH_ITT=OFF -DWITH_OPENCL=OFF -DWITH_ADE=ON -DBUILD_opencv_gapi=ON -DWITH_GAPI_ONEVPL=OFF -DBUILD_LIST=core,imgproc,imgcodecs,videoio,highgui,features2d,calib3d,dnn,flann,photo,objdetect,ml,python3,ximgproc,gapi -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF -DBUILD_DOCS=OFF"
+          # OpenCV 4.10's Python stubs require G-API; do not fabricate py.typed or patch generated files.
+          export OPENCV_DOWNLOAD_PATH=/work/inputs/opencv-cache
+          export CMAKE_BUILD_PARALLEL_LEVEL=4 CMAKE_GENERATOR=Ninja
+          printf '%s\n' "$CMAKE_ARGS" > /work/evidence/cmake-args.txt
+          cd /work/output
+          python -m venv build-env
+          # Copy the explicitly versioned build tool packages from the prepared image, not an index.
+          build-env/bin/python -m pip --isolated --disable-pip-version-check install \
+            --no-index --no-deps --find-links /opt/build-wheels \
+            pip==25.1.1 setuptools==75.8.2 wheel==0.45.1 scikit-build==0.18.1 packaging==25.0 distro==1.9.0
+          build-env/bin/python -m pip --isolated --disable-pip-version-check install --no-index --no-deps \
+            /work/inputs/numpy-2.5.4-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
+          # Upstream sdist pins setuptools==59.2.0, which failed to import build_meta
+          # on CPython 3.12 in the first diagnostic. This is an explicit build-only
+          # override, with unchanged source and runtime dependencies; not a release recipe.
+          build-env/bin/python - <<'PYBUILD'
+          import importlib.metadata as metadata
+          import setuptools.build_meta
+          import tarfile
+          import tomllib
+          from pathlib import Path
+          with tarfile.open("/work/inputs/opencv-contrib-python-4.10.0.84.tar.gz") as tar:
+              entries = [m for m in tar.getmembers() if len(Path(m.name).parts) == 2 and Path(m.name).name == "pyproject.toml"]
+              assert len(entries) == 1 and entries[0].isfile()
+              project = tomllib.loads(tar.extractfile(entries[0]).read().decode("utf-8"))
+              assert "setuptools==59.2.0" in project["build-system"]["requires"]
+              ade = [m for m in tar.getmembers() if m.name.endswith("/opencv/modules/gapi/cmake/DownloadADE.cmake")]
+              assert len(ade) == 1 and ade[0].isfile()
+              cmake = tar.extractfile(ade[0]).read().decode("utf-8")
+              assert 'set(ade_filename "v0.1.2d.zip")' in cmake
+              assert 'set(ade_md5 "dbb095a8bf3008e91edbbf45d8d34885")' in cmake
+          assert metadata.version("setuptools") == "75.8.2"
+          print("BUILD_BACKEND_OVERRIDE=upstream_59.2.0_to_diagnostic_75.8.2; import OK")
+          PYBUILD
+          # No network, no implicit dependency resolution and no model download.
+          mkdir wheelhouse
+          build-env/bin/python -m pip --isolated --disable-pip-version-check wheel --no-build-isolation --no-deps --no-index \
+            --wheel-dir wheelhouse /work/inputs/opencv-contrib-python-4.10.0.84.tar.gz
+          shopt -s nullglob
+          wheels=(wheelhouse/*.whl)
+          test "${#wheels[@]}" -eq 1
+          wheel="${wheels[0]}"
+          python /work/inputs/validate-wheel.py "$wheel"
+          python -m venv runtime-env
+          runtime-env/bin/python -m pip --isolated --disable-pip-version-check install --no-deps --no-index \
+            /work/inputs/numpy-2.5.4-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl "$wheel"
+          runtime-env/bin/python -m pip check
+          runtime-env/bin/python /work/inputs/probe-runtime.py "$wheel"
+          SH
+          cat > "$work/inputs/validate-wheel.py" <<'PY'
+          import email
+          import re
+          import sys
+          import zipfile
+          from pathlib import Path, PurePosixPath
+
+          wheel = Path(sys.argv[1])
+          forbidden = re.compile(r"(^|[-_])(?:ffmpeg|libavcodec|libavformat|libavutil|libavfilter|libavdevice|libswresample|libswscale)(?:[-_.]|$)", re.I)
+
+          with zipfile.ZipFile(wheel) as archive:
+              names = archive.namelist()
+              assert len(names) == len(set(names)) and archive.testzip() is None
+              assert all(not PurePosixPath(n).is_absolute() and ".." not in PurePosixPath(n).parts for n in names)
+              metadata = [n for n in names if n.endswith(".dist-info/METADATA")]
+              assert len(metadata) == 1
+              fields = email.message_from_bytes(archive.read(metadata[0]))
+              assert fields["Name"].lower().replace("_", "-") == "opencv-contrib-python"
+              assert fields["Version"] == "4.10.0.84"
+              assert any(n.startswith("cv2/") and ".so" in n for n in names)
+              assert "cv2/py.typed" in names and "cv2/typing/__init__.py" in names
+              assert not any(forbidden.search(PurePosixPath(n).name) for n in names)
+          print("WHEEL_METADATA_AND_MEMBER_CHECK=PASS")
+          PY
+          cat > "$work/inputs/probe-runtime.py" <<'PY'
+          import hashlib
+          import importlib.metadata as metadata
+          import json
+          import re
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          def ffmpeg_build_status(info):
+              # OpenCV 4.10.0 CMakeLists.txt emits FFMPEG only if WITH_FFMPEG OR HAVE_FFMPEG.
+              # Missing is acceptable only in a real videoio build and alongside registry and ELF checks.
+              assert len(re.findall(r"^[ \t]*Video I/O:[ \t]*$", info, re.M)) == 1
+              modules = re.findall(r"^[ \t]*To be built:[ \t]*(.+)$", info, re.M)
+              assert len(modules) == 1 and "videoio" in modules[0].split()
+              values = re.findall(r"^[ \t]*FFMPEG:[ \t]*(.*)$", info, re.M | re.I)
+              assert not values or (len(values) == 1 and values[0].strip() in {"NO", "NO (find_package)"}), values
+              assert not re.search(r"^[ \t]*(?:avcodec|avformat|avutil|avfilter|avdevice|avresample|swscale|swresample):[ \t]*YES\b", info, re.M | re.I)
+              return "omitted_by_upstream_guard" if not values else "explicit_no"
+
+          import cv2
+          import numpy as np
+
+          assert metadata.version("opencv-contrib-python") == "4.10.0.84"
+          assert cv2.__version__ == "4.10.0" and np.__version__ == "2.5.4"
+          info = cv2.getBuildInformation()
+          backend_ids = tuple(cv2.videoio_registry.getBackends())
+          ffmpeg_available = cv2.videoio_registry.hasBackend(cv2.CAP_FFMPEG)
+          # Capture bounded, non-secret evidence even when the probe fails.
+          diagnostic = {
+              "build_info_fields": [line.strip() for line in info.splitlines() if re.match(r"^[ \t]*(?:To be built|Video I/O|FFMPEG|GStreamer|avcodec|avformat|avutil|avfilter|avdevice|swscale|swresample):", line, re.I)],
+              "ffmpeg_registry_listed": cv2.CAP_FFMPEG in backend_ids,
+              "ffmpeg_backend_available": ffmpeg_available,
+          }
+          Path("/work/evidence/runtime-diagnostic.json").write_text(json.dumps(diagnostic, indent=2, sort_keys=True) + "\n")
+          print("OCR_RUNTIME_DIAGNOSTIC=" + json.dumps(diagnostic, sort_keys=True), flush=True)
+          build_status = ffmpeg_build_status(info)
+          # Plugin loading is intentionally disabled as well as codec compilation.
+          assert cv2.CAP_FFMPEG not in backend_ids and not ffmpeg_available
+          # Verify actual G-API symbols and generated Python typing module, not just file names.
+          import cv2.typing
+          assert hasattr(cv2, "GMat") and hasattr(cv2, "GComputation") and hasattr(cv2, "gapi")
+          forbidden = re.compile(r"ffmpeg|libavcodec|libavformat|libavutil|libavfilter|libavdevice|libswresample|libswscale", re.I)
+          native = []
+          dist = metadata.distribution("opencv-contrib-python")
+          for entry in dist.files or ():
+              if not re.search(r"\.so(?:\.|$)", entry.name):
+                  continue
+              path = Path(dist.locate_file(entry))
+              assert path.is_file()
+              native.append(path)
+              elf = subprocess.run(["readelf", "-d", str(path)], capture_output=True, text=True, check=True).stdout
+              linked = subprocess.run(["ldd", str(path)], capture_output=True, text=True, check=True).stdout
+              assert not forbidden.search(elf) and not forbidden.search(linked) and "not found" not in linked
+          assert native
+          extension = [p for p in native if p.parent == Path(cv2.__file__).parent and p.name.startswith("cv2.")]
+          assert len(extension) == 1
+          # Synthetic image-only operations used in OCR preprocessing; no OCR/model invocation.
+          image = np.full((48, 64, 3), 255, dtype=np.uint8)
+          cv2.rectangle(image, (12, 10), (40, 32), (0, 0, 0), -1)
+          gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+          assert gray.shape == (48, 64) and gray[15, 15] == 0
+          _, mask = cv2.threshold(gray, 128, 255, cv2.THRESH_BINARY_INV)
+          contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+          assert len(contours) == 1
+          assert cv2.resize(image, (32, 24)).shape == (24, 32, 3)
+          points = np.float32([[0, 0], [63, 0], [0, 47], [63, 47]])
+          matrix = cv2.getPerspectiveTransform(points, points)
+          assert np.array_equal(cv2.warpPerspective(image, matrix, (64, 48)), image)
+          ok, encoded = cv2.imencode(".png", image)
+          assert ok and np.array_equal(cv2.imdecode(encoded, cv2.IMREAD_COLOR), image)
+          assert cv2.ximgproc.thinning(mask).shape == mask.shape
+          assert hasattr(cv2, "dnn")
+          wheel = Path(sys.argv[1])
+          summary = {
+              "scope": "limited_image_preprocessing_only_not_full_opencv_or_paddleocr_compatibility",
+              "release_gate": "HOLD",
+              "source": "65cf18871f16322a168e9057fdafda7e77447b94",
+              "distribution": "opencv-contrib-python", "distribution_version": "4.10.0.84",
+              "opencv_runtime": cv2.__version__, "numpy_runtime": np.__version__,
+              "wheel_name": wheel.name, "wheel_sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
+              "native_extension_sha256": hashlib.sha256(extension[0].read_bytes()).hexdigest(),
+              "native_files_checked": len(native), "ffmpeg_build_status": build_status,
+              "ffmpeg_registry_listed": False, "ffmpeg_backend": False, "ffmpeg_dynamic_matches": 0,
+              "videoio_plugins_disabled_by_build_option": True,
+              "gapi_and_typing_import": True, "ade_build_source": "v0.1.2d",
+              "ade_source_sha512": "f6f87be8932c0c0ca40bec20b750ab3df27dac44f4507211c29c60f42160e3f2f2133b52c18245eff5241f216a3f5526d299937470b69b125e8eca369c8f6939",
+              "image_checks": ["color", "threshold", "contours", "resize", "perspective", "png_roundtrip", "contrib_thinning", "dnn_namespace"],
+              "build_backend_override": "setuptools 59.2.0 -> 75.8.2 (diagnostic only)",
+              "model_calls": 0, "actual_ocr_verified": False, "full_image_sbom_verified": False,
+          }
+          Path("/work/evidence/summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")
+          print("OCR_NATIVE_WHEEL_PROBE=" + json.dumps(summary, sort_keys=True))
+          PY
+          # The compiler and runtime have neither network access nor GitHub credentials.
+          # Only the isolated probe dir is mounted; no repository, models, Docker socket, or user data.
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+            --user "$(id -u):$(id -g)" --mount "type=bind,source=$work,target=/work" \
+            poster-ocr-opencv-probe:local bash /work/inputs/build.sh
+      - name: Check candidate against exact frozen OCR container (no model or publication)
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$NATIVE_PROBE_DIR"
+          test -s "$work/evidence/summary.json"
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = afcbf00614b2d3783b055d0e0064669beba3f3e3
+          # Free only this job's disposable virtualenvs, preserving the wheel and evidence.
+          rm -rf "$work/output/build-env" "$work/output/runtime-env"
+          docker image rm poster-ocr-opencv-probe:local
+          df -h "$RUNNER_TEMP"
+          # Use the frozen shipping Dockerfile and official lock/SHA-verified wheels first.
+          # The derivative below intentionally replaces just OpenCV, and is NOT lock-identical.
+          docker build --platform linux/amd64 --target ocr --tag poster-ocr-official:local .
+          docker image inspect --format '{{.Id}}' poster-ocr-official:local > "$work/evidence/official-image.txt"
+          mkdir -p "$work/candidate-context/wheels"
+          shopt -s nullglob
+          wheels=("$work"/output/wheelhouse/*.whl)
+          test "${#wheels[@]}" -eq 1
+          cp "${wheels[0]}" "$work/candidate-context/wheels/"
+          python3 - "$work/evidence/summary.json" "${wheels[0]}" <<'PY'
+          import hashlib, json, sys
+          from pathlib import Path
+          evidence = json.loads(Path(sys.argv[1]).read_text())
+          wheel = Path(sys.argv[2])
+          assert evidence["wheel_name"] == wheel.name
+          assert evidence["wheel_sha256"] == hashlib.sha256(wheel.read_bytes()).hexdigest()
+          PY
+          cat > "$work/candidate-context/Dockerfile" <<'DOCKER'
+          FROM poster-ocr-official:local
+          USER root
+          RUN --network=none --mount=type=bind,source=wheels,target=/candidate,ro \
+              uv --offline --no-cache pip install --python /app/.venv/bin/python --no-index --no-deps --reinstall /candidate/*.whl \
+              && uv --offline --no-cache pip check --python /app/.venv/bin/python
+          USER poster
+          DOCKER
+          docker build --network none --platform linux/amd64 --tag poster-ocr-candidate:local "$work/candidate-context"
+          docker image inspect --format '{{.Id}}' poster-ocr-candidate:local > "$work/evidence/candidate-image.txt"
+          native_sha="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["native_extension_sha256"])' "$work/evidence/summary.json")"
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+            --env DISABLE_MODEL_SOURCE_CHECK=True --env POSTER_DESIGN_OCR_RUNS_ENABLED=0 \
+            --env "EXPECTED_NATIVE_SHA=$native_sha" \
+            --entrypoint python -i poster-ocr-candidate:local - <<'PY' | tee "$work/container-import.log"
+          import hashlib
+          import importlib.metadata as metadata
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          import cv2
+          import cv2.typing
+          import numpy as np
+          import paddle
+          import paddlex
+          import paddleocr
+
+          assert os.getuid() == 10001
+          assert paddle.__version__ == "3.2.0" and paddleocr.__version__ == "3.3.0"
+          assert metadata.version("paddlex") == "3.3.13"
+          assert cv2.__version__ == "4.10.0" and np.__version__ == "2.5.4"
+          providers = {"opencv-python", "opencv-python-headless", "opencv-contrib-python", "opencv-contrib-python-headless"}
+          assert {d.metadata["Name"].lower().replace("_", "-") for d in metadata.distributions()} & providers == {"opencv-contrib-python"}
+          dist = metadata.distribution("opencv-contrib-python")
+          assert dist.version == "4.10.0.84"
+          assert Path(cv2.__file__).resolve() == Path(dist.locate_file("cv2/__init__.py")).resolve()
+          assert cv2.CAP_FFMPEG not in cv2.videoio_registry.getBackends()
+          assert not cv2.videoio_registry.hasBackend(cv2.CAP_FFMPEG)
+          forbidden = re.compile(r"ffmpeg|libavcodec|libavformat|libavutil|libavfilter|libavdevice|libswresample|libswscale", re.I)
+          site = Path(cv2.__file__).parent.parent
+          assert not any(forbidden.search(path.name) for p in site.glob("opencv*.libs") for path in p.rglob("*"))
+          native = [Path(dist.locate_file(entry)) for entry in (dist.files or ()) if re.search(r"\.so(?:\.|$)", entry.name)]
+          assert native
+          extension = [p for p in native if p.parent == Path(cv2.__file__).parent and p.name.startswith("cv2.")]
+          assert len(extension) == 1 and hashlib.sha256(extension[0].read_bytes()).hexdigest() == os.environ["EXPECTED_NATIVE_SHA"]
+          for path in native:
+              assert path.is_file()
+              linked = subprocess.run(["ldd", str(path)], check=True, capture_output=True, text=True, timeout=15).stdout
+              assert linked.strip() and "not found" not in linked and not forbidden.search(linked)
+          image = np.zeros((32, 48, 3), dtype=np.uint8)
+          image[4:16, 5:20] = 255
+          gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+          ok, png = cv2.imencode(".png", gray)
+          assert ok and np.array_equal(cv2.imdecode(png, cv2.IMREAD_GRAYSCALE), gray)
+          print("OCR_CANDIDATE_CONTAINER=" + json.dumps({
+              "scope": "frozen_ocr_container_with_experimental_opencv_replacement_imports_only",
+              "source": "65cf18871f16322a168e9057fdafda7e77447b94",
+              "paddle": paddle.__version__, "paddleocr": paddleocr.__version__, "paddlex": metadata.version("paddlex"),
+              "opencv": dist.version, "native_files_checked": len(native), "single_provider": True,
+              "non_root": True, "image_roundtrip": True, "candidate_binary_sha256_verified": True, "model_calls": 0,
+              "actual_ocr_verified": False, "full_image_sbom_verified": False, "official_wheel_hash_replaced": True,
+              "release_gate": "HOLD",
+          }, sort_keys=True))
+          PY
+          # Never infer model compatibility from importing the libraries.
+          grep '^OCR_CANDIDATE_CONTAINER=' "$work/container-import.log" | sed 's/^OCR_CANDIDATE_CONTAINER=//' > "$work/evidence/container-summary.json"
+          python3 -m json.tool "$work/evidence/container-summary.json" >/dev/null
+      - name: Archive diagnostic metadata only (never the wheel or image)
+        if: ${{ always() && env.NATIVE_PROBE_DIR != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ocr-native-wheel-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ env.NATIVE_PROBE_DIR }}/evidence/toolchain-image.txt
+            ${{ env.NATIVE_PROBE_DIR }}/evidence/toolchain-inventory.txt
+            ${{ env.NATIVE_PROBE_DIR }}/evidence/cmake-args.txt
+            ${{ env.NATIVE_PROBE_DIR }}/evidence/runtime-diagnostic.json
+            ${{ env.NATIVE_PROBE_DIR }}/evidence/summary.json
+            ${{ env.NATIVE_PROBE_DIR }}/evidence/official-image.txt
+            ${{ env.NATIVE_PROBE_DIR }}/evidence/candidate-image.txt
+            ${{ env.NATIVE_PROBE_DIR }}/evidence/container-summary.json
+          if-no-files-found: error
+          retention-days: 7

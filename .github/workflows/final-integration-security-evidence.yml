@@ -1,0 +1,446 @@
+name: Final integration security evidence (validation only)
+
+# Never merges or publishes. One explicit same-repository label on the diagnostic PR.
+on:
+  pull_request:
+    types: [labeled]
+    paths:
+      - .github/workflows/final-integration-security-evidence.yml
+
+permissions:
+  contents: read
+
+jobs:
+  exact-final-cpu-sbom-audit:
+    if: >-
+      ${{ github.event_name == 'pull_request' &&
+          github.event.action == 'labeled' &&
+          github.event.label.name == 'ci:sbom-vulnerability-audit' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.head.ref == 'validation/release-security-preflight-d18c03d' }}
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GRYPE_VERSION: "0.122.0"
+      GRYPE_ARCHIVE_SHA256: "e697e6f7224637df87e267e4318cc027feae99a8e1b80280241d32b9ee5d4920"
+      GRYPE_CHECK_FOR_APP_UPDATE: "false"
+      GRYPE_DB_VALIDATE_AGE: "true"
+      GRYPE_DB_VALIDATE_BY_HASH_ON_START: "true"
+      GRYPE_DB_MAX_ALLOWED_BUILT_AGE: "120h"
+    steps:
+      - name: Initialize runner-local audit paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'GRYPE_DB_CACHE_DIR=%s/grype-db\nAUDIT_DIR=%s/final-integration-sbom-audit\n' "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Fetch exact previously validated SBOM archives
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir "$AUDIT_DIR"
+          fetch_artifact() {
+            local target="$1" id="$2" digest="$3"
+            local dest="$AUDIT_DIR/$target.zip"
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --max-time 120 --max-filesize 16777216 \
+              -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" -o "$dest"
+            test "$(stat -c %s "$dest")" -le 16777216
+            printf '%s  %s\n' "$digest" "$dest" | sha256sum --check
+          }
+          fetch_artifact patched-default 16052875591 48f900e60ac68cbdb2776b7c9e0fa514d7747f93ce23f645fba7a58d690e46ad
+          fetch_artifact patched-ocr 16051818437 bf349abdda0124e20db46ad18f98826457b34b215c6f3b9109e3df7a4b7b8a9d
+          fetch_artifact final-default 16119633803 c3bee45779740caf03715719204eb0aee6bde2a5277a69a574017fbe6c85f378
+          fetch_artifact final-ocr 16120775354 89014f4a76ce6e9aaa40a03f2b2630e6e2bd5e07036cf34456e735ee013ab6af
+          python3 - "$AUDIT_DIR" <<'PY'
+          import hashlib
+          import json
+          import re
+          import sys
+          import zipfile
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+          for target in ("patched-default", "patched-ocr", "final-default", "final-ocr"):
+              with zipfile.ZipFile(root / f"{target}.zip") as archive:
+                  assert sum(item.file_size for item in archive.infolist()) <= 128 * 1024 * 1024
+                  assert archive.testzip() is None
+                  names = archive.namelist()
+                  expected = {
+                      "identity.txt", "scanner-identity.txt", "syft-version.txt",
+                      "syft.json", "spdx.json", "cyclonedx.json", "catalog-coverage.json", "SHA256SUMS",
+                  }
+                  assert len(names) == len(expected) and set(names) == expected
+                  hashes = {}
+                  for line in archive.read("SHA256SUMS").decode().splitlines():
+                      digest, name = line.split("  ", 1)
+                      assert name in expected - {"SHA256SUMS"} and name not in hashes
+                      assert re.fullmatch(r"[0-9a-f]{64}", digest)
+                      assert hashlib.sha256(archive.read(name)).hexdigest() == digest
+                      hashes[name] = digest
+                  assert set(hashes) == expected - {"SHA256SUMS"}
+                  identity = archive.read("identity.txt").decode()
+                  final = target.startswith("final-")
+                  source = "65cf18871f16322a168e9057fdafda7e77447b94" if final else "8d1c239d5e5fec92e1c5b683e5fcdf5076642ee7"
+                  run_id = "47953221587" if final else "47803429891"
+                  assert f"source={source}" in identity.splitlines()
+                  assert f"run_id={run_id}" in identity.splitlines()
+                  target_kind = target.split("-", 1)[1]
+                  assert f"target={target_kind}" in identity.splitlines()
+                  assert "run_attempt=1" in identity.splitlines()
+                  assert "os=linux" in identity.splitlines() and "architecture=amd64" in identity.splitlines()
+                  image_id = next(line.split("=", 1)[1] for line in identity.splitlines() if line.startswith("image_id="))
+                  assert re.fullmatch(r"sha256:[0-9a-f]{64}", image_id)
+                  native = json.loads(archive.read("syft.json"))
+                  assert native["source"]["metadata"]["imageID"] in (image_id, image_id.removeprefix("sha256:"))
+                  assert native["source"]["type"] == "image"
+                  assert native["descriptor"]["version"] == "1.54.0"
+                  assert native["artifacts"]
+                  coverage = json.loads(archive.read("catalog-coverage.json"))
+                  assert coverage["image_id"] == image_id
+                  assert coverage["runtime_python_missing"] == []
+                  assert coverage["runtime_python_matched_count"] == coverage["runtime_python_unique_name_version_count"] > 0
+                  assert coverage["uv_cache_catalog_records"] == 0
+                  assert coverage["vulnerability_scan"] == "NOT_RUN"
+                  scanner = archive.read("scanner-identity.txt").decode().splitlines()
+                  assert scanner == ["syft_version=1.54.0", "archive_sha256=54a87372498168b2d033e876fd41fa4e8035b872699e525a57046e1f2f09c860", f"scan_source=docker:{image_id}"]
+                  (root / f"{target}.syft.json").write_bytes(archive.read("syft.json"))
+                  (root / f"{target}.identity.txt").write_text(identity)
+                  (root / f"{target}.source-hashes.json").write_text(json.dumps(hashes, sort_keys=True, indent=2) + "\n")
+          PY
+      - name: Install checksum-pinned scanner and update one advisory database
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          tool_dir="$RUNNER_TEMP/grype-pinned"
+          mkdir "$tool_dir" "$GRYPE_DB_CACHE_DIR"
+          archive="grype_${GRYPE_VERSION}_linux_amd64.tar.gz"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --max-time 120 \
+            "https://github.com/anchore/grype/releases/download/v${GRYPE_VERSION}/$archive" -o "$tool_dir/$archive"
+          printf '%s  %s\n' "$GRYPE_ARCHIVE_SHA256" "$tool_dir/$archive" | sha256sum --check
+          tar -xOzf "$tool_dir/$archive" grype > "$tool_dir/grype"
+          chmod 0755 "$tool_dir/grype"
+          "$tool_dir/grype" version > "$AUDIT_DIR/grype-version.txt"
+          "$tool_dir/grype" db update
+          "$tool_dir/grype" db status -o json > "$AUDIT_DIR/db-status-before.json"
+          find "$GRYPE_DB_CACHE_DIR" -type f -name '*.db' -print0 | sort -z | xargs -0 -r sha256sum > "$AUDIT_DIR/db-hashes-before.txt"
+          test -s "$AUDIT_DIR/db-hashes-before.txt"
+      - name: Scan four exact SBOMs using the same database
+        shell: bash
+        env:
+          GRYPE_DB_AUTO_UPDATE: "false"
+        run: |
+          set -euo pipefail
+          grype="$RUNNER_TEMP/grype-pinned/grype"
+          for target in patched-default patched-ocr final-default final-ocr; do
+            if ! "$grype" "sbom:$AUDIT_DIR/$target.syft.json" -o json > "$AUDIT_DIR/$target.grype.json" 2> "$AUDIT_DIR/$target.scan.log"; then
+              echo "Scanner execution incomplete for $target" >&2
+              exit 1
+            fi
+          done
+          "$grype" db status -o json > "$AUDIT_DIR/db-status-after.json"
+          find "$GRYPE_DB_CACHE_DIR" -type f -name '*.db' -print0 | sort -z | xargs -0 -r sha256sum > "$AUDIT_DIR/db-hashes-after.txt"
+          cmp "$AUDIT_DIR/db-hashes-before.txt" "$AUDIT_DIR/db-hashes-after.txt"
+          python3 - "$AUDIT_DIR" <<'PY'
+          import json
+          import sys
+          from collections import Counter, defaultdict
+          from pathlib import Path
+          import re
+          import hashlib
+          from datetime import datetime, timezone
+
+          root = Path(sys.argv[1])
+          # No paths, raw advisory records, raw reports, or source contents leave the runner.
+          coordinate_pattern = re.compile(r"[A-Za-z0-9_+.:~@-]{1,160}")
+          def coordinate(value):
+              return value if isinstance(value, str) and coordinate_pattern.fullmatch(value) else "UNAVAILABLE"
+
+          status_raw = (root / "db-status-before.json").read_bytes()
+          status = json.loads(status_raw)
+          assert isinstance(status, dict)
+          db_hashes = [line.split()[0] for line in (root / "db-hashes-before.txt").read_text().splitlines()]
+          assert db_hashes and all(re.fullmatch(r"[0-9a-f]{64}", value) for value in db_hashes)
+          db_identity = {"status_sha256": hashlib.sha256(status_raw).hexdigest(),
+                         "db_file_sha256": sorted(db_hashes), "unchanged_during_scans": True,
+                         "age_validation": True, "scan_utc": datetime.now(timezone.utc).isoformat()}
+          built = status.get("built")
+          if isinstance(built, str) and re.fullmatch(r"[0-9T:.+Z-]{10,40}", built):
+              db_identity["built"] = built
+          (root / "db-identity.json").write_text(json.dumps(db_identity, indent=2, sort_keys=True) + "\n")
+          report = {"scope": "exact_patched_304_and_final_287_sbom_same_db", "release_gate": "HOLD",
+                    "scanner_version": "0.122.0", "database": db_identity}
+          high_critical = {}
+          openssl_names = {"libssl3t64", "openssl", "openssl-provider-legacy"}
+          for target in ("patched-default", "patched-ocr", "final-default", "final-ocr"):
+              data = json.loads((root / f"{target}.grype.json").read_text())
+              assert isinstance(data["matches"], list)
+              assert data["descriptor"]["version"] == "0.122.0"
+              counts, fixable = Counter(), Counter()
+              groups = defaultdict(lambda: {"raw_matches": 0, "fixable_matches": 0, "advisories": set()})
+              coords = set()
+              openssl_matches = 0
+              for match in data["matches"]:
+                  vulnerability, package = match["vulnerability"], match["artifact"]
+                  severity = vulnerability["severity"].upper()
+                  assert severity in {"NEGLIGIBLE", "LOW", "MEDIUM", "HIGH", "CRITICAL", "UNKNOWN"}
+                  advisory = vulnerability["id"]
+                  assert isinstance(advisory, str) and advisory
+                  fixed = vulnerability.get("fix", {}).get("state") == "fixed"
+                  counts[severity] += 1
+                  fixable[severity] += int(fixed)
+                  if severity not in {"HIGH", "CRITICAL"}:
+                      continue
+                  name, version, kind = (package[key] for key in ("name", "version", "type"))
+                  assert all(isinstance(value, str) and value for value in (name, version, kind))
+                  coords.add((kind, name, version, advisory, severity))
+                  group = groups[(kind, name, version, severity)]
+                  group["raw_matches"] += 1
+                  group["fixable_matches"] += int(fixed)
+                  group["advisories"].add(advisory)
+                  openssl_matches += int(name in openssl_names)
+              high_critical[target] = coords
+              identity = dict(line.split("=", 1) for line in (root / f"{target}.identity.txt").read_text().splitlines()[:8])
+              report[target] = {
+                  "source": identity["source"], "run_id": identity["run_id"], "image_id": identity["image_id"],
+                  "raw_match_count": len(data["matches"]),
+                  "severity_match_counts": dict(sorted(counts.items())),
+                  "fixable_match_counts": dict(sorted(fixable.items())),
+                  "distinct_advisory_ids": len({item["vulnerability"]["id"] for item in data["matches"]}),
+                  "high_critical_coordinate_count": len(coords),
+                  "openssl_high_critical_matches": openssl_matches,
+                  "high_critical_package_groups": [
+                      {"type": coordinate(key[0]), "name": coordinate(key[1]), "version": coordinate(key[2]), "severity": key[3],
+                       "raw_matches": value["raw_matches"], "fixable_matches": value["fixable_matches"],
+                       "distinct_advisories": len(value["advisories"])}
+                      for key, value in sorted(groups.items())
+                  ],
+                  "review": "REQUIRED",
+              }
+          for target in ("default", "ocr"):
+              previous, current = high_critical[f"patched-{target}"], high_critical[f"final-{target}"]
+              report[f"comparison-{target}"] = {"added": len(current - previous), "removed": len(previous - current),
+                                                "unchanged": len(previous & current)}
+          (root / "summary.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+          # Print aggregate counts only; package-group table lives in the sanitized artifact.
+          print("FINAL_SBOM_AUDIT=" + json.dumps({key: {k: v for k, v in value.items() if k != "high_critical_package_groups"}
+                if isinstance(value, dict) else value for key, value in report.items()}, sort_keys=True))
+          PY
+          printf 'workflow_checkout=%s\nrun_id=%s\nrun_attempt=%s\nscanner_archive_sha256=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GRYPE_ARCHIVE_SHA256" > "$AUDIT_DIR/audit-identity.txt"
+          (cd "$AUDIT_DIR" && sha256sum summary.json audit-identity.txt grype-version.txt db-identity.json > public-SHA256SUMS)
+      - name: Archive sanitized aggregate evidence only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: final-integration-sbom-audit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/final-integration-sbom-audit/summary.json
+            ${{ runner.temp }}/final-integration-sbom-audit/audit-identity.txt
+            ${{ runner.temp }}/final-integration-sbom-audit/grype-version.txt
+            ${{ runner.temp }}/final-integration-sbom-audit/db-identity.json
+            ${{ runner.temp }}/final-integration-sbom-audit/public-SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+
+  exact-final-source-static:
+    if: >-
+      ${{ github.event_name == 'pull_request' &&
+          github.event.action == 'labeled' &&
+          github.event.label.name == 'ci:sbom-vulnerability-audit' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.head.ref == 'validation/release-security-preflight-d18c03d' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: 65cf18871f16322a168e9057fdafda7e77447b94
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Install pinned scanners
+        run: |
+          go version
+          GOBIN="$RUNNER_TEMP" go install github.com/zricethezav/gitleaks/v8@v8.28.0
+          "$RUNNER_TEMP/gitleaks" version
+          uvx --python 3.12 --from bandit==1.8.6 bandit --version
+      - name: Scan exact integration reachable history, tracked snapshot and Python source
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = 65cf18871f16322a168e9057fdafda7e77447b94
+          test "$(git rev-parse --is-shallow-repository)" = false
+          test "$(git rev-parse HEAD^{tree})" = afcbf00614b2d3783b055d0e0064669beba3f3e3
+          work="$(mktemp -d "$RUNNER_TEMP/security-private.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          umask 077
+          git rev-parse HEAD
+          git rev-list --count HEAD
+          mkdir -p "$work/snapshot"
+          git archive HEAD | tar -x -C "$work/snapshot"
+          # Do not print or upload raw reports, matched secrets, paths or source excerpts.
+          # A distinct findings exit code separates findings from scanner errors.
+          set +e
+          "$RUNNER_TEMP/gitleaks" git --log-opts="HEAD" --redact=100 --no-banner --exit-code 42 --report-format json --report-path "$work/history.json" . > "$work/history.log" 2>&1
+          history_rc=$?
+          "$RUNNER_TEMP/gitleaks" dir --redact=100 --no-banner --exit-code 42 --report-format json --report-path "$work/snapshot.json" "$work/snapshot" > "$work/snapshot.log" 2>&1
+          snapshot_rc=$?
+          uvx --python 3.12 --from bandit==1.8.6 bandit -r app scripts evals --ignore-nosec -f json -o "$work/static.json" > "$work/static.log" 2>&1
+          static_rc=$?
+          set -e
+          export HISTORY_RC="$history_rc" SNAPSHOT_RC="$snapshot_rc" STATIC_RC="$static_rc" PRIVATE_DIR="$work"
+          python3 - <<'PY'
+          import json, os, re, sys
+          from pathlib import Path
+          from collections import Counter
+          root = Path(os.environ["PRIVATE_DIR"])
+          h, s = int(os.environ["HISTORY_RC"]), int(os.environ["STATIC_RC"])
+          t = int(os.environ["SNAPSHOT_RC"])
+          summary = {"history_exit": h, "snapshot_exit": t, "static_exit": s}
+          # Fixed categories only: never emit raw rule IDs, paths, matches or secrets.
+          def candidate_categories(rows, prefix):
+              allowed_rules = {"generic-api-key", "private-key", "github-pat", "github-fine-grained-pat",
+                               "github-oauth", "github-app-token", "aws-access-token", "openai-api-key",
+                               "anthropic-api-key", "jwt"}
+              scopes = {"app": "runtime", "scripts": "operator-script", "tests": "test-or-eval",
+                        "evals": "test-or-eval", "docs": "documentation", ".github": "automation"}
+              rule_counts, scope_counts = Counter(), Counter()
+              for row in rows:
+                  if not isinstance(row, dict):
+                      raise ValueError("invalid candidate record")
+                  rule = row.get("RuleID")
+                  rule_counts[rule if isinstance(rule, str) and rule in allowed_rules else "other-or-unknown"] += 1
+                  raw = row.get("File")
+                  scope = "unknown"
+                  if isinstance(raw, str) and raw and "\\" not in raw and "\x00" not in raw:
+                      path = Path(raw)
+                      if ".." not in path.parts:
+                          if path.is_absolute() and prefix == "snapshot":
+                              try:
+                                  path = path.relative_to(root / "snapshot")
+                              except ValueError:
+                                  pass
+                          if not path.is_absolute() and path.parts:
+                              scope = scopes.get(path.parts[0], "other") if len(path.parts) > 1 else "other"
+                  scope_counts[scope] += 1
+              return {f"{prefix}_rule_categories": dict(rule_counts),
+                      f"{prefix}_scope_categories": dict(scope_counts)}
+
+          try:
+              history = json.loads((root / "history.json").read_text())
+              if history is None:
+                  history = []
+              assert isinstance(history, list)
+              assert h in (0, 42) and (h == 42) == bool(history)
+              summary.update(candidate_categories(history, "history"))
+              summary["history_candidate_matches"] = len(history)
+          except (OSError, ValueError, AssertionError):
+              summary["history_status"] = "INCOMPLETE"
+          try:
+              snapshot = json.loads((root / "snapshot.json").read_text())
+              if snapshot is None:
+                  snapshot = []
+              assert isinstance(snapshot, list)
+              assert t in (0, 42) and (t == 42) == bool(snapshot)
+              summary.update(candidate_categories(snapshot, "snapshot"))
+              summary["snapshot_candidate_matches"] = len(snapshot)
+          except (OSError, ValueError, AssertionError):
+              summary["snapshot_status"] = "INCOMPLETE"
+          try:
+              static = json.loads((root / "static.json").read_text())
+              results, errors = static["results"], static["errors"]
+              assert isinstance(results, list) and isinstance(errors, list)
+              assert s in (0, 1) and (s == 1) == bool(results)
+              counts = Counter(row["issue_severity"] for row in results)
+              assert set(counts) <= {"LOW", "MEDIUM", "HIGH", "UNDEFINED"}
+              summary["static_candidates"] = {key: counts[key] for key in ("LOW", "MEDIUM", "HIGH", "UNDEFINED")}
+              rules = Counter((row["issue_severity"], row["test_id"]) for row in results)
+              assert all(re.fullmatch(r"B[0-9]{3}", rule) for _, rule in rules)
+              summary["static_rule_counts"] = {f"{severity}:{rule}": count for (severity, rule), count in sorted(rules.items())}
+              summary["static_parse_errors"] = len(errors)
+          except (OSError, ValueError, AssertionError, KeyError, TypeError):
+              summary["static_status"] = "INCOMPLETE"
+          print("FINAL_SOURCE_STATIC=" + json.dumps(summary, sort_keys=True))
+          complete = "history_status" not in summary and "snapshot_status" not in summary and "static_status" not in summary and summary.get("static_parse_errors") == 0
+          if not complete or h != 0 or t != 0 or s != 0:
+              sys.exit(1)
+          PY
+
+  benchmark-xml-static-differential:
+    if: >-
+      ${{ github.event_name == 'pull_request' &&
+          github.event.action == 'labeled' &&
+          github.event.label.name == 'ci:benchmark-xml-static' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.head.ref == 'validation/release-security-preflight-d18c03d' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: 84d60986a98ba6698375e77ca5c8ee48bfce7ead
+          path: before
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: 3e4d8a7b59b54e1e238215e518beacbfbd36c074
+          path: after
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Recheck exact before and after B314 findings
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C before rev-parse HEAD)" = 84d60986a98ba6698375e77ca5c8ee48bfce7ead
+          test "$(git -C after rev-parse HEAD)" = 3e4d8a7b59b54e1e238215e518beacbfbd36c074
+          test "$(git -C after rev-parse 'HEAD^{tree}')" = f3083077ec0f2611ba2be8a1e6b88c745e39a7f8
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/benchmark-xml-static.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          for target in before after; do
+            set +e
+            (cd "$target" && uvx --python 3.12 --from bandit==1.8.6 bandit -r app scripts evals --ignore-nosec -t B314 -f json -o "$work/$target.json") > "$work/$target.log" 2>&1
+            rc=$?
+            set -e
+            printf '%s\n' "$rc" > "$work/$target.rc"
+          done
+          python3 - "$work" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+          summary = {}
+          try:
+              for target in ("before", "after"):
+                  report = json.loads((root / f"{target}.json").read_text())
+                  findings, errors = report["results"], report["errors"]
+                  assert isinstance(findings, list) and isinstance(errors, list)
+                  rc = int((root / f"{target}.rc").read_text())
+                  assert rc in (0, 1) and (rc == 1) == bool(findings) and not errors
+                  assert report["metrics"]["_totals"]["loc"] > 0
+                  assert all(row["test_id"] == "B314" and row["issue_severity"] == "MEDIUM"
+                             for row in findings)
+                  summary[target] = {"b314_matches": len(findings), "parse_errors": len(errors)}
+                  if target == "before":
+                      assert len(findings) == 1
+                      assert Path(findings[0]["filename"]).as_posix() == "evals/template_brand_benchmark.py"
+                  else:
+                      assert not findings
+          except (OSError, ValueError, AssertionError, KeyError, TypeError):
+              print("BENCHMARK_XML_STATIC=INCOMPLETE_OR_UNEXPECTED")
+              sys.exit(1)
+          print("BENCHMARK_XML_STATIC=" + json.dumps(summary, sort_keys=True))
+          PY

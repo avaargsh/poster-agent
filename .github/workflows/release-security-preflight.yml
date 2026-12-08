@@ -1,0 +1,2845 @@
+name: Release history and static preflight
+
+on:
+  pull_request:
+    types: [labeled]
+    paths:
+      - .github/workflows/release-security-preflight.yml
+
+permissions:
+  contents: read
+
+jobs:
+  scoped-security-preflight:
+    if: github.event.label.name == 'ci:release-security-preflight'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: d18c03d04e500593ac517d3ca57d01b97f65b06f
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Install pinned scanners
+        run: |
+          go version
+          GOBIN="$RUNNER_TEMP" go install github.com/zricethezav/gitleaks/v8@v8.28.0
+          "$RUNNER_TEMP/gitleaks" version
+          uvx --python 3.12 --from bandit==1.8.6 bandit --version
+      - name: Scan reachable baseline history and Python source
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = d18c03d04e500593ac517d3ca57d01b97f65b06f
+          test "$(git rev-parse --is-shallow-repository)" = false
+          work="$(mktemp -d "$RUNNER_TEMP/security-private.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          umask 077
+          git rev-parse HEAD
+          git rev-list --count HEAD
+          mkdir -p "$work/snapshot"
+          git archive HEAD | tar -x -C "$work/snapshot"
+          # Do not print or upload raw reports, matched secrets, paths or source excerpts.
+          # A distinct findings exit code separates findings from scanner errors.
+          set +e
+          "$RUNNER_TEMP/gitleaks" git --log-opts="HEAD" --redact=100 --no-banner --exit-code 42 --report-format json --report-path "$work/history.json" . > "$work/history.log" 2>&1
+          history_rc=$?
+          "$RUNNER_TEMP/gitleaks" dir --redact=100 --no-banner --exit-code 42 --report-format json --report-path "$work/snapshot.json" "$work/snapshot" > "$work/snapshot.log" 2>&1
+          snapshot_rc=$?
+          uvx --python 3.12 --from bandit==1.8.6 bandit -r app scripts evals --ignore-nosec -f json -o "$work/static.json" > "$work/static.log" 2>&1
+          static_rc=$?
+          set -e
+          export HISTORY_RC="$history_rc" SNAPSHOT_RC="$snapshot_rc" STATIC_RC="$static_rc" PRIVATE_DIR="$work"
+          python3 - <<'PY'
+          import json, os, re, sys
+          from pathlib import Path
+          from collections import Counter
+          root = Path(os.environ["PRIVATE_DIR"])
+          h, s = int(os.environ["HISTORY_RC"]), int(os.environ["STATIC_RC"])
+          t = int(os.environ["SNAPSHOT_RC"])
+          summary = {"history_exit": h, "snapshot_exit": t, "static_exit": s}
+          try:
+              history = json.loads((root / "history.json").read_text())
+              if history is None:
+                  history = []
+              assert isinstance(history, list)
+              assert h in (0, 42) and (h == 42) == bool(history)
+              summary["history_candidate_matches"] = len(history)
+          except (OSError, ValueError, AssertionError):
+              summary["history_status"] = "INCOMPLETE"
+          try:
+              snapshot = json.loads((root / "snapshot.json").read_text())
+              if snapshot is None:
+                  snapshot = []
+              assert isinstance(snapshot, list)
+              assert t in (0, 42) and (t == 42) == bool(snapshot)
+              summary["snapshot_candidate_matches"] = len(snapshot)
+          except (OSError, ValueError, AssertionError):
+              summary["snapshot_status"] = "INCOMPLETE"
+          try:
+              static = json.loads((root / "static.json").read_text())
+              results, errors = static["results"], static["errors"]
+              assert isinstance(results, list) and isinstance(errors, list)
+              assert s in (0, 1) and (s == 1) == bool(results)
+              counts = Counter(row["issue_severity"] for row in results)
+              assert set(counts) <= {"LOW", "MEDIUM", "HIGH", "UNDEFINED"}
+              summary["static_candidates"] = {key: counts[key] for key in ("LOW", "MEDIUM", "HIGH", "UNDEFINED")}
+              rules = Counter((row["issue_severity"], row["test_id"]) for row in results)
+              assert all(re.fullmatch(r"B[0-9]{3}", rule) for _, rule in rules)
+              summary["static_rule_counts"] = {f"{severity}:{rule}": count for (severity, rule), count in sorted(rules.items())}
+              summary["static_parse_errors"] = len(errors)
+          except (OSError, ValueError, AssertionError, KeyError, TypeError):
+              summary["static_status"] = "INCOMPLETE"
+          print(json.dumps(summary, sort_keys=True))
+          complete = "history_status" not in summary and "snapshot_status" not in summary and "static_status" not in summary and summary.get("static_parse_errors") == 0
+          if not complete or h != 0 or t != 0 or s != 0:
+              sys.exit(1)
+          PY
+
+  xml-candidate-static:
+    if: github.event.label.name == 'ci:xml-static-candidate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: cd493ce51d3f79bae7e65c38d94643878e9356af
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Verify candidate static delta without exposing findings
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = cd493ce51d3f79bae7e65c38d94643878e9356af
+          work="$(mktemp -d "$RUNNER_TEMP/xml-candidate.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          umask 077
+          set +e
+          uvx --python 3.12 --from bandit==1.8.6 bandit -r app scripts evals --ignore-nosec -f json -o "$work/static.json" > "$work/static.log" 2>&1
+          rc=$?
+          set -e
+          export STATIC_RC="$rc" PRIVATE_DIR="$work"
+          python3 - <<'PY'
+          import json, os, re, sys
+          from pathlib import Path
+          from collections import Counter
+          report = json.loads((Path(os.environ["PRIVATE_DIR"]) / "static.json").read_text())
+          rows, errors = report["results"], report["errors"]
+          rc = int(os.environ["STATIC_RC"])
+          assert isinstance(rows, list) and isinstance(errors, list)
+          assert rc in (0, 1) and (rc == 1) == bool(rows)
+          counts = Counter((row["issue_severity"], row["test_id"]) for row in rows)
+          assert all(re.fullmatch(r"B[0-9]{3}", rule) for _, rule in counts)
+          baseline = {
+              ("LOW", "B101"): 27, ("LOW", "B110"): 1,
+              ("LOW", "B404"): 8, ("LOW", "B405"): 2,
+              ("LOW", "B406"): 1, ("LOW", "B603"): 10,
+              ("LOW", "B607"): 2, ("MEDIUM", "B310"): 1,
+              ("MEDIUM", "B314"): 3, ("MEDIUM", "B608"): 2,
+          }
+          summary = {
+              "rule_counts": {f"{severity}:{rule}": count for (severity, rule), count in sorted(counts.items())},
+              "parse_errors": len(errors),
+              "b314_remaining": sum(count for (_, rule), count in counts.items() if rule == "B314"),
+              "new_or_increased": {f"{severity}:{rule}": count-baseline.get((severity, rule), 0)
+                                   for (severity, rule), count in sorted(counts.items())
+                                   if count > baseline.get((severity, rule), 0)},
+          }
+          print(json.dumps(summary, sort_keys=True))
+          # A targeted success is not a release security pass. Remaining findings stay HOLD.
+          if errors or summary["b314_remaining"] or summary["new_or_increased"]:
+              sys.exit(1)
+          PY
+
+  url-candidate-static:
+    if: github.event.label.name == 'ci:url-static-candidate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: a03ef43101fa1fa4280f974ebdd8360341127685
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Verify candidate static delta without exposing findings
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = a03ef43101fa1fa4280f974ebdd8360341127685
+          work="$(mktemp -d "$RUNNER_TEMP/url-candidate.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          umask 077
+          set +e
+          uvx --python 3.12 --from bandit==1.8.6 bandit -r app scripts evals --ignore-nosec -f json -o "$work/static.json" > "$work/static.log" 2>&1
+          rc=$?
+          set -e
+          export STATIC_RC="$rc" PRIVATE_DIR="$work"
+          python3 - <<'PY'
+          import json, os, re, sys
+          from pathlib import Path
+          from collections import Counter
+          report = json.loads((Path(os.environ["PRIVATE_DIR"]) / "static.json").read_text())
+          rows, errors = report["results"], report["errors"]
+          rc = int(os.environ["STATIC_RC"])
+          assert isinstance(rows, list) and isinstance(errors, list)
+          assert rc in (0, 1) and (rc == 1) == bool(rows)
+          counts = Counter((row["issue_severity"], row["test_id"]) for row in rows)
+          assert all(re.fullmatch(r"B[0-9]{3}", rule) for _, rule in counts)
+          baseline = {
+              ("LOW", "B101"): 27, ("LOW", "B110"): 1,
+              ("LOW", "B404"): 8, ("LOW", "B405"): 2,
+              ("LOW", "B406"): 1, ("LOW", "B603"): 10,
+              ("LOW", "B607"): 2, ("MEDIUM", "B310"): 1,
+              ("MEDIUM", "B314"): 0, ("MEDIUM", "B608"): 2,
+          }
+          summary = {
+              "rule_counts": {f"{severity}:{rule}": count for (severity, rule), count in sorted(counts.items())},
+              "parse_errors": len(errors),
+              "b310_remaining": sum(count for (_, rule), count in counts.items() if rule == "B310"),
+              "b314_remaining": sum(count for (_, rule), count in counts.items() if rule == "B314"),
+              "new_or_increased": {f"{severity}:{rule}": count-baseline.get((severity, rule), 0)
+                                   for (severity, rule), count in sorted(counts.items())
+                                   if count > baseline.get((severity, rule), 0)},
+          }
+          print(json.dumps(summary, sort_keys=True))
+          # A targeted success is not a release security pass. Remaining findings stay HOLD.
+          if errors or summary["b310_remaining"] or summary["b314_remaining"] or summary["new_or_increased"]:
+              sys.exit(1)
+          PY
+
+  abo-catalog-compatibility:
+    if: github.event.label.name == 'ci:abo-catalog-compatibility'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: a03ef43101fa1fa4280f974ebdd8360341127685
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Check public catalog GET compatibility without storing data
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = a03ef43101fa1fa4280f974ebdd8360341127685
+          uv run --locked --no-dev python - <<'PY'
+          import json
+          import urllib.error
+          from scripts.import_abo_sample import BASE, _open
+
+          results = {}
+          for name, suffix in (
+              ("listings_metadata", "listings/metadata/listings_0.json.gz"),
+              ("images_metadata", "images/metadata/images.csv.gz"),
+          ):
+              url = BASE + suffix
+              try:
+                  with _open(url) as response:
+                      status = response.status
+                      exact_url = response.geturl() == url
+                      gzip_magic = response.read(2) == bytes((31, 139))
+                  results[name] = {"status": status, "exact_url": exact_url, "gzip_magic": gzip_magic,
+                                   "pass": status == 200 and exact_url and gzip_magic}
+              except urllib.error.HTTPError as exc:
+                  results[name] = {"status": exc.code, "pass": False}
+                  exc.close()
+              except (OSError, ValueError) as exc:
+                  results[name] = {"error_type": type(exc).__name__, "pass": False}
+          print(json.dumps(results, sort_keys=True))
+          if not all(row["pass"] for row in results.values()):
+              raise SystemExit(1)
+          PY
+
+  sql-candidate-review-index:
+    if: github.event.label.name == 'ci:sql-review-index'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: a03ef43101fa1fa4280f974ebdd8360341127685
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Index B608 source locations for review
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = a03ef43101fa1fa4280f974ebdd8360341127685
+          work="$(mktemp -d "$RUNNER_TEMP/sql-review.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          umask 077
+          set +e
+          uvx --python 3.12 --from bandit==1.8.6 bandit -r app scripts evals --ignore-nosec -t B608 -f json -o "$work/sql.json" > "$work/sql.log" 2>&1
+          rc=$?
+          set -e
+          export STATIC_RC="$rc" PRIVATE_DIR="$work"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          report = json.loads((Path(os.environ["PRIVATE_DIR"]) / "sql.json").read_text())
+          rows, errors = report["results"], report["errors"]
+          rc = int(os.environ["STATIC_RC"])
+          assert isinstance(rows, list) and isinstance(errors, list)
+          assert rc in (0, 1) and (rc == 1) == bool(rows)
+          # Only emit public source locations, never snippets or runtime values.
+          locations = []
+          for row in rows:
+              assert row["test_id"] == "B608"
+              path = Path(row["filename"])
+              assert not path.is_absolute() and ".." not in path.parts
+              assert path.parts[0] in ("app", "scripts", "evals") and path.suffix == ".py"
+              line = int(row["line_number"])
+              assert line > 0 and path.is_file()
+              locations.append({"path": str(path), "line": line})
+          print(json.dumps({"review_locations": locations, "parse_errors": len(errors)}, sort_keys=True))
+          if errors or len(locations) != 2:
+              raise SystemExit(1)
+          PY
+
+  sql-candidate-static:
+    if: github.event.label.name == 'ci:sql-static-candidate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 97a0551c3ca4c9f594b7c6b765cf823c98c84ea0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Verify candidate static delta without exposing findings
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = 97a0551c3ca4c9f594b7c6b765cf823c98c84ea0
+          work="$(mktemp -d "$RUNNER_TEMP/sql-candidate.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          umask 077
+          set +e
+          uvx --python 3.12 --from bandit==1.8.6 bandit -r app scripts evals --ignore-nosec -f json -o "$work/static.json" > "$work/static.log" 2>&1
+          rc=$?
+          set -e
+          export STATIC_RC="$rc" PRIVATE_DIR="$work"
+          python3 - <<'PY'
+          import json, os, re, sys
+          from pathlib import Path
+          from collections import Counter
+          report = json.loads((Path(os.environ["PRIVATE_DIR"]) / "static.json").read_text())
+          rows, errors = report["results"], report["errors"]
+          rc = int(os.environ["STATIC_RC"])
+          assert isinstance(rows, list) and isinstance(errors, list)
+          assert rc in (0, 1) and (rc == 1) == bool(rows)
+          counts = Counter((row["issue_severity"], row["test_id"]) for row in rows)
+          assert all(re.fullmatch(r"B[0-9]{3}", rule) for _, rule in counts)
+          baseline = {
+              ("LOW", "B101"): 27, ("LOW", "B110"): 1,
+              ("LOW", "B404"): 8, ("LOW", "B405"): 2,
+              ("LOW", "B406"): 1, ("LOW", "B603"): 10,
+              ("LOW", "B607"): 2, ("MEDIUM", "B310"): 0,
+              ("MEDIUM", "B314"): 0, ("MEDIUM", "B608"): 2,
+          }
+          summary = {
+              "rule_counts": {f"{severity}:{rule}": count for (severity, rule), count in sorted(counts.items())},
+              "parse_errors": len(errors),
+              "b608_remaining": sum(count for (_, rule), count in counts.items() if rule == "B608"),
+              "medium_or_higher": sum(count for (severity, _), count in counts.items() if severity != "LOW"),
+              "b310_remaining": sum(count for (_, rule), count in counts.items() if rule == "B310"),
+              "b314_remaining": sum(count for (_, rule), count in counts.items() if rule == "B314"),
+              "new_or_increased": {f"{severity}:{rule}": count-baseline.get((severity, rule), 0)
+                                   for (severity, rule), count in sorted(counts.items())
+                                   if count > baseline.get((severity, rule), 0)},
+          }
+          print(json.dumps(summary, sort_keys=True))
+          # A targeted success is not a release security pass. Remaining findings stay HOLD.
+          if errors or summary["b608_remaining"] or summary["medium_or_higher"] or summary["b310_remaining"] or summary["b314_remaining"] or summary["new_or_increased"]:
+              sys.exit(1)
+          PY
+
+  low-candidate-review-index:
+    if: github.event.label.name == 'ci:low-review-index'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 97a0551c3ca4c9f594b7c6b765cf823c98c84ea0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Index low severity public source sites without exposing excerpts
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = 97a0551c3ca4c9f594b7c6b765cf823c98c84ea0
+          work="$(mktemp -d "$RUNNER_TEMP/low-review.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          umask 077
+          set +e
+          uvx --python 3.12 --from bandit==1.8.6 bandit -r app scripts evals --ignore-nosec -f json -o "$work/low.json" > "$work/low.log" 2>&1
+          rc=$?
+          set -e
+          export STATIC_RC="$rc" PRIVATE_DIR="$work"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          from collections import Counter
+          report = json.loads((Path(os.environ["PRIVATE_DIR"]) / "low.json").read_text())
+          rows, errors = report["results"], report["errors"]
+          rc = int(os.environ["STATIC_RC"])
+          assert isinstance(rows, list) and isinstance(errors, list)
+          assert rc in (0, 1) and (rc == 1) == bool(rows)
+          expected = {"B101": 27, "B110": 1, "B404": 8, "B405": 2,
+                      "B406": 1, "B603": 10, "B607": 2}
+          groups = {}
+          counts = Counter()
+          for row in rows:
+              rule = row["test_id"]
+              assert row["issue_severity"] == "LOW" and rule in expected
+              path = Path(row["filename"])
+              assert not path.is_absolute() and ".." not in path.parts
+              assert path.parts[0] in ("app", "scripts", "evals") and path.suffix == ".py"
+              line = int(row["line_number"])
+              assert line > 0 and path.is_file()
+              groups.setdefault((rule, str(path)), []).append(line)
+              counts[rule] += 1
+          index = [{"rule": rule, "path": path, "lines": sorted(lines)}
+                   for (rule, path), lines in sorted(groups.items())]
+          print(json.dumps({"review_index": index, "counts": dict(counts),
+                            "parse_errors": len(errors)}, sort_keys=True))
+          if errors or dict(counts) != expected:
+              raise SystemExit(1)
+          PY
+
+  checkpoint-candidate-static:
+    if: github.event.label.name == 'ci:checkpoint-static-candidate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: c4f444c334aaad62328e50a184b379497e53cfc5
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Verify migration candidate removes B101 without new findings
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = c4f444c334aaad62328e50a184b379497e53cfc5
+          work="$(mktemp -d "$RUNNER_TEMP/checkpoint-review.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          umask 077
+          set +e
+          uvx --python 3.12 --from bandit==1.8.6 bandit -r app scripts evals --ignore-nosec -f json -o "$work/static.json" > "$work/static.log" 2>&1
+          rc=$?
+          set -e
+          export STATIC_RC="$rc" PRIVATE_DIR="$work"
+          python3 - <<'PY'
+          import json, os
+          from collections import Counter
+          from pathlib import Path
+          report = json.loads((Path(os.environ["PRIVATE_DIR"]) / "static.json").read_text())
+          rows, errors = report["results"], report["errors"]
+          rc = int(os.environ["STATIC_RC"])
+          assert isinstance(rows, list) and isinstance(errors, list)
+          assert rc in (0, 1) and (rc == 1) == bool(rows)
+          counts = Counter(f'{r["issue_severity"]}:{r["test_id"]}' for r in rows)
+          # This branch is based on main before SQL PR #233 merges.
+          expected = {"LOW:B110": 1, "LOW:B404": 8, "LOW:B405": 2,
+                      "LOW:B406": 1, "LOW:B603": 10, "LOW:B607": 2,
+                      "MEDIUM:B608": 2}
+          summary = {"rule_counts": dict(counts), "parse_errors": len(errors),
+                     "b101_remaining": sum(n for k, n in counts.items() if k.endswith(":B101")),
+                     "low_total": sum(n for k, n in counts.items() if k.startswith("LOW:"))}
+          print(json.dumps(summary, sort_keys=True))
+          if errors or dict(counts) != expected:
+              raise SystemExit(1)
+          PY
+
+  checkpoint-integrated-static:
+    if: github.event.label.name == 'ci:checkpoint-integrated-static'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 263cd487c962a489e26fed31c23e6e7f4eaa8d12
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Verify migration candidate removes B101 without new findings
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = 263cd487c962a489e26fed31c23e6e7f4eaa8d12
+          work="$(mktemp -d "$RUNNER_TEMP/checkpoint-review.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          umask 077
+          set +e
+          uvx --python 3.12 --from bandit==1.8.6 bandit -r app scripts evals --ignore-nosec -f json -o "$work/static.json" > "$work/static.log" 2>&1
+          rc=$?
+          set -e
+          export STATIC_RC="$rc" PRIVATE_DIR="$work"
+          python3 - <<'PY'
+          import json, os
+          from collections import Counter
+          from pathlib import Path
+          report = json.loads((Path(os.environ["PRIVATE_DIR"]) / "static.json").read_text())
+          rows, errors = report["results"], report["errors"]
+          rc = int(os.environ["STATIC_RC"])
+          assert isinstance(rows, list) and isinstance(errors, list)
+          assert rc in (0, 1) and (rc == 1) == bool(rows)
+          counts = Counter(f'{r["issue_severity"]}:{r["test_id"]}' for r in rows)
+          # Integrated candidate includes merged SQL fixes.
+          expected = {"LOW:B110": 1, "LOW:B404": 8, "LOW:B405": 2,
+                      "LOW:B406": 1, "LOW:B603": 10, "LOW:B607": 2}
+          summary = {"rule_counts": dict(counts), "parse_errors": len(errors),
+                     "b101_remaining": sum(n for k, n in counts.items() if k.endswith(":B101")),
+                     "low_total": sum(n for k, n in counts.items() if k.startswith("LOW:"))}
+          print(json.dumps(summary, sort_keys=True))
+          if errors or dict(counts) != expected:
+              raise SystemExit(1)
+          PY
+
+  checkpoint-latest-static:
+    if: github.event.label.name == 'ci:checkpoint-latest-static'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 99286de55eec9a915a280ef9c685e14d22cc0576
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Verify migration candidate removes B101 without new findings
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = 99286de55eec9a915a280ef9c685e14d22cc0576
+          work="$(mktemp -d "$RUNNER_TEMP/checkpoint-review.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          umask 077
+          set +e
+          uvx --python 3.12 --from bandit==1.8.6 bandit -r app scripts evals --ignore-nosec -f json -o "$work/static.json" > "$work/static.log" 2>&1
+          rc=$?
+          set -e
+          export STATIC_RC="$rc" PRIVATE_DIR="$work"
+          python3 - <<'PY'
+          import json, os
+          from collections import Counter
+          from pathlib import Path
+          report = json.loads((Path(os.environ["PRIVATE_DIR"]) / "static.json").read_text())
+          rows, errors = report["results"], report["errors"]
+          rc = int(os.environ["STATIC_RC"])
+          assert isinstance(rows, list) and isinstance(errors, list)
+          assert rc in (0, 1) and (rc == 1) == bool(rows)
+          counts = Counter(f'{r["issue_severity"]}:{r["test_id"]}' for r in rows)
+          # Integrated candidate includes merged SQL fixes.
+          expected = {"LOW:B110": 1, "LOW:B404": 8, "LOW:B405": 2,
+                      "LOW:B406": 1, "LOW:B603": 10, "LOW:B607": 2}
+          summary = {"rule_counts": dict(counts), "parse_errors": len(errors),
+                     "b101_remaining": sum(n for k, n in counts.items() if k.endswith(":B101")),
+                     "low_total": sum(n for k, n in counts.items() if k.startswith("LOW:"))}
+          print(json.dumps(summary, sort_keys=True))
+          if errors or dict(counts) != expected:
+              raise SystemExit(1)
+          PY
+
+  batch-candidate-static:
+    if: github.event.label.name == 'ci:batch-static-candidate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 0dd2fec7686faf6d4b96525a1bda598eddcba372
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Verify batch candidate removes B110 without new findings
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = 0dd2fec7686faf6d4b96525a1bda598eddcba372
+          work="$(mktemp -d "$RUNNER_TEMP/checkpoint-review.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          umask 077
+          set +e
+          uvx --python 3.12 --from bandit==1.8.6 bandit -r app scripts evals --ignore-nosec -f json -o "$work/static.json" > "$work/static.log" 2>&1
+          rc=$?
+          set -e
+          export STATIC_RC="$rc" PRIVATE_DIR="$work"
+          python3 - <<'PY'
+          import json, os
+          from collections import Counter
+          from pathlib import Path
+          report = json.loads((Path(os.environ["PRIVATE_DIR"]) / "static.json").read_text())
+          rows, errors = report["results"], report["errors"]
+          rc = int(os.environ["STATIC_RC"])
+          assert isinstance(rows, list) and isinstance(errors, list)
+          assert rc in (0, 1) and (rc == 1) == bool(rows)
+          counts = Counter(f'{r["issue_severity"]}:{r["test_id"]}' for r in rows)
+          # Batch branch is based on main before checkpoint B101 removal.
+          expected = {"LOW:B101": 27, "LOW:B404": 8, "LOW:B405": 2,
+                      "LOW:B406": 1, "LOW:B603": 10, "LOW:B607": 2}
+          summary = {"rule_counts": dict(counts), "parse_errors": len(errors),
+                     "b110_remaining": sum(n for k, n in counts.items() if k.endswith(":B110")),
+                     "low_total": sum(n for k, n in counts.items() if k.startswith("LOW:"))}
+          print(json.dumps(summary, sort_keys=True))
+          if errors or dict(counts) != expected:
+              raise SystemExit(1)
+          PY
+
+  focused-regression-evidence:
+    if: github.event.label.name == 'ci:focused-regression-evidence'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: checkpoint-green
+            ref: 99286de55eec9a915a280ef9c685e14d22cc0576
+          - lane: batch-red
+            ref: 454ed1153525fd022777f66734f7e05245097c0d
+          - lane: batch-green
+            ref: 0dd2fec7686faf6d4b96525a1bda598eddcba372
+    name: focused-${{ matrix.lane }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Install locked test environment
+        env:
+          EXPECTED: ${{ matrix.ref }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          uv python install 3.12
+          uv lock --check
+          uv sync --locked --extra mcp
+      - name: Match quick CI Chinese font environment
+        if: matrix.lane != 'checkpoint-green'
+        timeout-minutes: 4
+        run: |
+          if fc-list :lang=zh 2>/dev/null | grep -q .; then
+            echo "CJK fonts available"
+          else
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends fonts-wqy-microhei
+          fi
+      - name: Validate optimized-mode checkpoint regression cases
+        if: matrix.lane == 'checkpoint-green'
+        run: uv run --no-sync python -m pytest tests/test_checkpoint_always_on_validation.py -q
+      - name: Run exact batch integration regression
+        if: matrix.lane != 'checkpoint-green'
+        env:
+          LANE: ${{ matrix.lane }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d "$RUNNER_TEMP/batch-focused.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          umask 077
+          set +e
+          uv run --no-sync python -m pytest tests/test_web_batch_import.py::test_batch_failure_state_write_error_is_logged_without_sensitive_details -q --junitxml="$work/result.xml" > "$work/pytest.log" 2>&1
+          rc=$?
+          set -e
+          export TEST_RC="$rc" PRIVATE_DIR="$work"
+          python3 - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          root = ET.parse(Path(os.environ["PRIVATE_DIR"]) / "result.xml").getroot()
+          cases = list(root.iter("testcase"))
+          rc = int(os.environ["TEST_RC"])
+          if len(cases) != 1 or cases[0].get("name") != "test_batch_failure_state_write_error_is_logged_without_sensitive_details":
+              raise SystemExit("Unexpected test collection")
+          case = cases[0]
+          failure = case.find("failure")
+          # Report only fixed categories, not raw tracebacks or exception strings.
+          if failure is not None:
+              body = failure.text or ""
+              categories = {
+                  "preflight_status": "assert response.status_code == 201",
+                  "apply_status": "assert client.post(",
+                  "recovery_status": "assert recovered.status_code == 200",
+                  "recovery_state": 'assert recovered.json()["status"] == "INTERRUPTED"',
+                  "missing_log": "assert any(",
+                  "traceback_leak": "assert all(r.exc_info",
+                  "marker_leak": "assert private_marker not in caplog.text",
+                  "path_leak": "assert str(tmp_path) not in caplog.text",
+              }
+              failed_line = next((line.strip()[1:].strip() for line in body.splitlines() if line.lstrip().startswith(">")), "")
+              matched = [key for key, needle in categories.items() if needle in failed_line]
+              print("Failure category:", ",".join(matched) or "unclassified")
+              print("pytest return code:", rc)
+              print("AssertionError:", "AssertionError" in body)
+              print("HTTPException:", "HTTPException" in body)
+              print("AttributeError:", "AttributeError" in body)
+              print("OSError:", "OSError" in body)
+              print("TypeError:", "TypeError" in body)
+              print("RuntimeError:", "RuntimeError" in body)
+          if case.find("error") is not None or case.find("skipped") is not None:
+              raise SystemExit("Unexpected error or skip")
+          if os.environ["LANE"] == "batch-red":
+              if rc != 1 or failure is None or "batch_failure_state_persistence_failed" not in (failure.text or "") or "assert any(" not in (failure.text or ""):
+                  raise SystemExit("RED did not fail at the intended missing log assertion")
+              print("RED reproduced: missing sanitized error event after state recovery")
+          else:
+              if rc != 0 or failure is not None:
+                  raise SystemExit("GREEN regression failed")
+              print("GREEN passed: batch status recovery and sanitized error event")
+          PY
+
+  current-main-security-preflight:
+    if: github.event.label.name == 'ci:current-main-security-preflight'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 30cdb95c2edee26bdcd56a87a4288a3de8e9c4d0
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Install pinned scanners
+        run: |
+          go version
+          GOBIN="$RUNNER_TEMP" go install github.com/zricethezav/gitleaks/v8@v8.28.0
+          "$RUNNER_TEMP/gitleaks" version
+          uvx --python 3.12 --from bandit==1.8.6 bandit --version
+      - name: Scan current main reachable history, tracked snapshot and Python source
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = 30cdb95c2edee26bdcd56a87a4288a3de8e9c4d0
+          test "$(git rev-parse --is-shallow-repository)" = false
+          work="$(mktemp -d "$RUNNER_TEMP/security-private.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          umask 077
+          git rev-parse HEAD
+          git rev-list --count HEAD
+          mkdir -p "$work/snapshot"
+          git archive HEAD | tar -x -C "$work/snapshot"
+          # Do not print or upload raw reports, matched secrets, paths or source excerpts.
+          # A distinct findings exit code separates findings from scanner errors.
+          set +e
+          "$RUNNER_TEMP/gitleaks" git --log-opts="HEAD" --redact=100 --no-banner --exit-code 42 --report-format json --report-path "$work/history.json" . > "$work/history.log" 2>&1
+          history_rc=$?
+          "$RUNNER_TEMP/gitleaks" dir --redact=100 --no-banner --exit-code 42 --report-format json --report-path "$work/snapshot.json" "$work/snapshot" > "$work/snapshot.log" 2>&1
+          snapshot_rc=$?
+          uvx --python 3.12 --from bandit==1.8.6 bandit -r app scripts evals --ignore-nosec -f json -o "$work/static.json" > "$work/static.log" 2>&1
+          static_rc=$?
+          set -e
+          export HISTORY_RC="$history_rc" SNAPSHOT_RC="$snapshot_rc" STATIC_RC="$static_rc" PRIVATE_DIR="$work"
+          python3 - <<'PY'
+          import json, os, re, sys
+          from pathlib import Path
+          from collections import Counter
+          root = Path(os.environ["PRIVATE_DIR"])
+          h, s = int(os.environ["HISTORY_RC"]), int(os.environ["STATIC_RC"])
+          t = int(os.environ["SNAPSHOT_RC"])
+          summary = {"history_exit": h, "snapshot_exit": t, "static_exit": s}
+          # Fixed categories only: never emit raw rule IDs, paths, matches or secrets.
+          def candidate_categories(rows, prefix):
+              allowed_rules = {"generic-api-key", "private-key", "github-pat", "github-fine-grained-pat",
+                               "github-oauth", "github-app-token", "aws-access-token", "openai-api-key",
+                               "anthropic-api-key", "jwt"}
+              scopes = {"app": "runtime", "scripts": "operator-script", "tests": "test-or-eval",
+                        "evals": "test-or-eval", "docs": "documentation", ".github": "automation"}
+              rule_counts, scope_counts = Counter(), Counter()
+              for row in rows:
+                  if not isinstance(row, dict):
+                      raise ValueError("invalid candidate record")
+                  rule = row.get("RuleID")
+                  rule_counts[rule if isinstance(rule, str) and rule in allowed_rules else "other-or-unknown"] += 1
+                  raw = row.get("File")
+                  scope = "unknown"
+                  if isinstance(raw, str) and raw and "\\" not in raw and "\x00" not in raw:
+                      path = Path(raw)
+                      if ".." not in path.parts:
+                          if path.is_absolute() and prefix == "snapshot":
+                              try:
+                                  path = path.relative_to(root / "snapshot")
+                              except ValueError:
+                                  pass
+                          if not path.is_absolute() and path.parts:
+                              scope = scopes.get(path.parts[0], "other") if len(path.parts) > 1 else "other"
+                  scope_counts[scope] += 1
+              return {f"{prefix}_rule_categories": dict(rule_counts),
+                      f"{prefix}_scope_categories": dict(scope_counts)}
+          
+          try:
+              history = json.loads((root / "history.json").read_text())
+              if history is None:
+                  history = []
+              assert isinstance(history, list)
+              assert h in (0, 42) and (h == 42) == bool(history)
+              summary.update(candidate_categories(history, "history"))
+              summary["history_candidate_matches"] = len(history)
+          except (OSError, ValueError, AssertionError):
+              summary["history_status"] = "INCOMPLETE"
+          try:
+              snapshot = json.loads((root / "snapshot.json").read_text())
+              if snapshot is None:
+                  snapshot = []
+              assert isinstance(snapshot, list)
+              assert t in (0, 42) and (t == 42) == bool(snapshot)
+              summary.update(candidate_categories(snapshot, "snapshot"))
+              summary["snapshot_candidate_matches"] = len(snapshot)
+          except (OSError, ValueError, AssertionError):
+              summary["snapshot_status"] = "INCOMPLETE"
+          try:
+              static = json.loads((root / "static.json").read_text())
+              results, errors = static["results"], static["errors"]
+              assert isinstance(results, list) and isinstance(errors, list)
+              assert s in (0, 1) and (s == 1) == bool(results)
+              counts = Counter(row["issue_severity"] for row in results)
+              assert set(counts) <= {"LOW", "MEDIUM", "HIGH", "UNDEFINED"}
+              summary["static_candidates"] = {key: counts[key] for key in ("LOW", "MEDIUM", "HIGH", "UNDEFINED")}
+              rules = Counter((row["issue_severity"], row["test_id"]) for row in results)
+              assert all(re.fullmatch(r"B[0-9]{3}", rule) for _, rule in rules)
+              summary["static_rule_counts"] = {f"{severity}:{rule}": count for (severity, rule), count in sorted(rules.items())}
+              summary["static_parse_errors"] = len(errors)
+          except (OSError, ValueError, AssertionError, KeyError, TypeError):
+              summary["static_status"] = "INCOMPLETE"
+          print(json.dumps(summary, sort_keys=True))
+          complete = "history_status" not in summary and "snapshot_status" not in summary and "static_status" not in summary and summary.get("static_parse_errors") == 0
+          if not complete or h != 0 or t != 0 or s != 0:
+              sys.exit(1)
+          PY
+
+  cpu-image-vulnerability-preflight:
+    if: github.event.label.name == 'ci:cpu-image-vulnerability-preflight'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [default, ocr]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 05f18bfc8785a244ef6f9a2de9088350e9ef7ad0
+          persist-credentials: false
+      - name: Install checksum-pinned scanner
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 05f18bfc8785a244ef6f9a2de9088350e9ef7ad0
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/trivy-install.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          curl --fail --silent --show-error --location --proto '=https' --max-time 180 \
+            https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz \
+            -o "$work/trivy.tar.gz"
+          echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  $work/trivy.tar.gz" | sha256sum --check
+          tar -xzf "$work/trivy.tar.gz" -C "$work" trivy
+          install -m 0755 "$work/trivy" "$RUNNER_TEMP/trivy"
+          "$RUNNER_TEMP/trivy" --version
+      - name: Build exact-source CPU image without model inference
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          docker build --pull --target "$TARGET" --tag "poster-security:$TARGET" .
+          docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}} {{.Config.User}}' "poster-security:$TARGET"
+      - name: Scan local image OS and application dependencies
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/image-security.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          "$RUNNER_TEMP/trivy" image --image-src docker --scanners vuln --pkg-types os,library \
+            --cache-dir "$work/cache" --timeout 15m --format json --exit-code 0 \
+            --output "$work/image.json" "poster-security:$TARGET" > "$work/scan.log" 2>&1
+          "$RUNNER_TEMP/trivy" --cache-dir "$work/cache" --version
+          export PRIVATE_DIR="$work"
+          python3 - <<'PY'
+          import json, os
+          from collections import Counter
+          from pathlib import Path
+          report = json.loads((Path(os.environ["PRIVATE_DIR"]) / "image.json").read_text())
+          results = report.get("Results")
+          if not isinstance(results, list) or not results:
+              raise SystemExit("Incomplete image report")
+          classes = Counter(row.get("Class") for row in results)
+          if not classes["os-pkgs"] or not classes["lang-pkgs"]:
+              raise SystemExit("Missing OS or language package scan results")
+          counts = Counter()
+          fixable = Counter()
+          for row in results:
+              for finding in row.get("Vulnerabilities") or []:
+                  severity = finding.get("Severity", "UNKNOWN").upper()
+                  counts[severity] += 1
+                  if finding.get("FixedVersion"):
+                      fixable[severity] += 1
+          print(json.dumps({"target": os.environ["TARGET"], "result_classes": dict(classes),
+                            "severity_counts": dict(counts), "fixable_counts": dict(fixable)}, sort_keys=True))
+          # This is a scoped vulnerability gate, not independent release clearance.
+          if counts["CRITICAL"] or counts["HIGH"]:
+              raise SystemExit("HIGH/CRITICAL findings require adjudication")
+          PY
+
+  cpu-image-vulnerability-triage:
+    if: github.event.label.name == 'ci:cpu-image-vulnerability-triage'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [default]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 05f18bfc8785a244ef6f9a2de9088350e9ef7ad0
+          persist-credentials: false
+      - name: Install checksum-pinned scanner
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 05f18bfc8785a244ef6f9a2de9088350e9ef7ad0
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/trivy-install.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          curl --fail --silent --show-error --location --proto '=https' --max-time 180 \
+            https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz \
+            -o "$work/trivy.tar.gz"
+          echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  $work/trivy.tar.gz" | sha256sum --check
+          tar -xzf "$work/trivy.tar.gz" -C "$work" trivy
+          install -m 0755 "$work/trivy" "$RUNNER_TEMP/trivy"
+          "$RUNNER_TEMP/trivy" --version
+      - name: Build exact-source CPU image without model inference
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          docker build --pull --target "$TARGET" --tag "poster-security:$TARGET" .
+          docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}} {{.Config.User}}' "poster-security:$TARGET"
+      - name: Scan local image OS and application dependencies
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/image-security.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          "$RUNNER_TEMP/trivy" image --image-src docker --scanners vuln --pkg-types os,library \
+            --cache-dir "$work/cache" --timeout 15m --format json --exit-code 0 \
+            --output "$work/image.json" "poster-security:$TARGET" > "$work/scan.log" 2>&1
+          "$RUNNER_TEMP/trivy" --cache-dir "$work/cache" --version
+          export PRIVATE_DIR="$work"
+          python3 - <<'PY'
+          import json, os
+          from collections import Counter
+          from pathlib import Path
+          report = json.loads((Path(os.environ["PRIVATE_DIR"]) / "image.json").read_text())
+          results = report.get("Results")
+          if not isinstance(results, list) or not results:
+              raise SystemExit("Incomplete image report")
+          classes = Counter(row.get("Class") for row in results)
+          if not classes["os-pkgs"] or not classes["lang-pkgs"]:
+              raise SystemExit("Missing OS or language package scan results")
+          counts = Counter()
+          fixable = Counter()
+          for row in results:
+              for finding in row.get("Vulnerabilities") or []:
+                  severity = finding.get("Severity", "UNKNOWN").upper()
+                  counts[severity] += 1
+                  if finding.get("FixedVersion"):
+                      fixable[severity] += 1
+          import re
+          # Public advisory identifiers and package coordinates only; no image paths,
+          # vulnerability descriptions, URLs, environment, or raw report.
+          def safe(value):
+              value = str(value or "")
+              return value if re.fullmatch(r"[A-Za-z0-9_+.:~@/-]{1,160}", value) else "UNAVAILABLE"
+          critical_high = set()
+          by_class = Counter()
+          for row in results:
+              for finding in row.get("Vulnerabilities") or []:
+                  severity = finding.get("Severity", "UNKNOWN").upper()
+                  by_class[(safe(row.get("Class")), severity)] += 1
+                  if severity in ("HIGH", "CRITICAL"):
+                      critical_high.add((safe(row.get("Class")), severity,
+                                         safe(finding.get("VulnerabilityID")),
+                                         safe(finding.get("PkgName")),
+                                         safe(finding.get("InstalledVersion")),
+                                         safe(finding.get("FixedVersion"))))
+          print(json.dumps({"severity_by_class": {"%s:%s" % k: v for k,v in sorted(by_class.items())},
+                            "unique_high_critical_coordinates": len(critical_high)}, sort_keys=True))
+          for kind, severity, advisory, package, installed, fixed in sorted(critical_high):
+              print(json.dumps({"class": kind, "severity": severity, "advisory": advisory,
+                                "package": package, "installed": installed, "fixed": fixed}, sort_keys=True))
+          print(json.dumps({"target": os.environ["TARGET"], "result_classes": dict(classes),
+                            "severity_counts": dict(counts), "fixable_counts": dict(fixable)}, sort_keys=True))
+          # This is a scoped vulnerability gate, not independent release clearance.
+          if counts["CRITICAL"] or counts["HIGH"]:
+              raise SystemExit("HIGH/CRITICAL findings require adjudication")
+          PY
+
+  cpu-image-os-upgrade-candidate:
+    if: github.event.label.name == 'ci:cpu-image-os-upgrade-candidate'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [default, ocr]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 05f18bfc8785a244ef6f9a2de9088350e9ef7ad0
+          persist-credentials: false
+      - name: Install checksum-pinned scanner
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 05f18bfc8785a244ef6f9a2de9088350e9ef7ad0
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/trivy-install.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          curl --fail --silent --show-error --location --proto '=https' --max-time 180 \
+            https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz \
+            -o "$work/trivy.tar.gz"
+          echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  $work/trivy.tar.gz" | sha256sum --check
+          tar -xzf "$work/trivy.tar.gz" -C "$work" trivy
+          install -m 0755 "$work/trivy" "$RUNNER_TEMP/trivy"
+          "$RUNNER_TEMP/trivy" --version
+      - name: Build isolated OS upgrade experiment without model inference
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          candidate="$(mktemp "$RUNNER_TEMP/Dockerfile.security.XXXXXXXX")"
+          trap 'rm -f "$candidate"' EXIT
+          python3 - "$candidate" <<'PY'
+          import sys
+          from pathlib import Path
+          source = Path("Dockerfile").read_text()
+          anchor = "RUN apt-get update && apt-get install -y --no-install-recommends fonts-noto-cjk"
+          if source.count(anchor) != 1:
+              raise SystemExit("Unexpected Dockerfile baseline")
+          # Upgrade only the six installed OS packages with known fixed versions.
+          replacement = ("RUN apt-get update && apt-get install -y --only-upgrade "
+                         "--no-install-recommends libpam-modules libpam-modules-bin libpam-runtime "
+                         "libpam0g libzstd1 zlib1g && apt-get install -y --no-install-recommends fonts-noto-cjk")
+          Path(sys.argv[1]).write_text(source.replace(anchor, replacement))
+          PY
+          docker build --pull --file "$candidate" --target "$TARGET" --tag "poster-security:$TARGET" .
+          docker run --rm --entrypoint dpkg-query "poster-security:$TARGET" -W libpam-modules libpam-modules-bin libpam-runtime libpam0g libzstd1 zlib1g libsqlite3-0
+          docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}} {{.Config.User}}' "poster-security:$TARGET"
+      - name: Scan local image OS and application dependencies
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/image-security.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          "$RUNNER_TEMP/trivy" image --image-src docker --scanners vuln --pkg-types os,library \
+            --cache-dir "$work/cache" --timeout 15m --format json --exit-code 0 \
+            --output "$work/image.json" "poster-security:$TARGET" > "$work/scan.log" 2>&1
+          "$RUNNER_TEMP/trivy" --cache-dir "$work/cache" --version
+          export PRIVATE_DIR="$work"
+          python3 - <<'PY'
+          import json, os
+          from collections import Counter
+          from pathlib import Path
+          report = json.loads((Path(os.environ["PRIVATE_DIR"]) / "image.json").read_text())
+          results = report.get("Results")
+          if not isinstance(results, list) or not results:
+              raise SystemExit("Incomplete image report")
+          classes = Counter(row.get("Class") for row in results)
+          if not classes["os-pkgs"] or not classes["lang-pkgs"]:
+              raise SystemExit("Missing OS or language package scan results")
+          counts = Counter()
+          fixable = Counter()
+          for row in results:
+              for finding in row.get("Vulnerabilities") or []:
+                  severity = finding.get("Severity", "UNKNOWN").upper()
+                  counts[severity] += 1
+                  if finding.get("FixedVersion"):
+                      fixable[severity] += 1
+          import re
+          # Public advisory identifiers and package coordinates only; no image paths,
+          # vulnerability descriptions, URLs, environment, or raw report.
+          def safe(value):
+              value = str(value or "")
+              return value if re.fullmatch(r"[A-Za-z0-9_+.:~@/-]{1,160}", value) else "UNAVAILABLE"
+          critical_high = set()
+          by_class = Counter()
+          for row in results:
+              for finding in row.get("Vulnerabilities") or []:
+                  severity = finding.get("Severity", "UNKNOWN").upper()
+                  by_class[(safe(row.get("Class")), severity)] += 1
+                  if severity in ("HIGH", "CRITICAL"):
+                      critical_high.add((safe(row.get("Class")), severity,
+                                         safe(finding.get("VulnerabilityID")),
+                                         safe(finding.get("PkgName")),
+                                         safe(finding.get("InstalledVersion")),
+                                         safe(finding.get("FixedVersion"))))
+          print(json.dumps({"severity_by_class": {"%s:%s" % k: v for k,v in sorted(by_class.items())},
+                            "unique_high_critical_coordinates": len(critical_high)}, sort_keys=True))
+          for kind, severity, advisory, package, installed, fixed in sorted(critical_high):
+              print(json.dumps({"class": kind, "severity": severity, "advisory": advisory,
+                                "package": package, "installed": installed, "fixed": fixed}, sort_keys=True))
+          print(json.dumps({"target": os.environ["TARGET"], "result_classes": dict(classes),
+                            "severity_counts": dict(counts), "fixable_counts": dict(fixable)}, sort_keys=True))
+          # This is a scoped vulnerability gate, not independent release clearance.
+          if counts["CRITICAL"] or counts["HIGH"]:
+              raise SystemExit("HIGH/CRITICAL findings require adjudication")
+          PY
+
+  batch-integrated-static:
+    if: github.event.label.name == 'ci:batch-integrated-static'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: c5c3c7c8d253397744c21c88e7b70653a0028203
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Verify batch candidate removes B110 without new findings
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = c5c3c7c8d253397744c21c88e7b70653a0028203
+          work="$(mktemp -d "$RUNNER_TEMP/checkpoint-review.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          umask 077
+          set +e
+          uvx --python 3.12 --from bandit==1.8.6 bandit -r app scripts evals --ignore-nosec -f json -o "$work/static.json" > "$work/static.log" 2>&1
+          rc=$?
+          set -e
+          export STATIC_RC="$rc" PRIVATE_DIR="$work"
+          python3 - <<'PY'
+          import json, os
+          from collections import Counter
+          from pathlib import Path
+          report = json.loads((Path(os.environ["PRIVATE_DIR"]) / "static.json").read_text())
+          rows, errors = report["results"], report["errors"]
+          rc = int(os.environ["STATIC_RC"])
+          assert isinstance(rows, list) and isinstance(errors, list)
+          assert rc in (0, 1) and (rc == 1) == bool(rows)
+          counts = Counter(f'{r["issue_severity"]}:{r["test_id"]}' for r in rows)
+          # Integrated candidate includes both B101 and B110 fixes.
+          expected = {"LOW:B404": 8, "LOW:B405": 2,
+                      "LOW:B406": 1, "LOW:B603": 10, "LOW:B607": 2}
+          summary = {"rule_counts": dict(counts), "parse_errors": len(errors),
+                     "b110_remaining": sum(n for k, n in counts.items() if k.endswith(":B110")),
+                     "low_total": sum(n for k, n in counts.items() if k.startswith("LOW:"))}
+          print(json.dumps(summary, sort_keys=True))
+          if errors or dict(counts) != expected:
+              raise SystemExit(1)
+          PY
+
+  cpu-image-upgrade-exact:
+    if: github.event.label.name == 'ci:cpu-image-upgrade-exact'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [default, ocr]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 7206c9bc745b9462638cc2c04352258f04b3e4e6
+          persist-credentials: false
+      - name: Install checksum-pinned scanner
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 7206c9bc745b9462638cc2c04352258f04b3e4e6
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/trivy-install.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          curl --fail --silent --show-error --location --proto '=https' --max-time 180 \
+            https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz \
+            -o "$work/trivy.tar.gz"
+          echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  $work/trivy.tar.gz" | sha256sum --check
+          tar -xzf "$work/trivy.tar.gz" -C "$work" trivy
+          install -m 0755 "$work/trivy" "$RUNNER_TEMP/trivy"
+          "$RUNNER_TEMP/trivy" --version
+      - name: Build exact-source CPU image without model inference
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          docker build --pull --target "$TARGET" --tag "poster-security:$TARGET" .
+          docker run --rm --entrypoint dpkg-query "poster-security:$TARGET" -W libpam-modules libpam-modules-bin libpam-runtime libpam0g libzstd1 zlib1g
+          docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}} {{.Config.User}}' "poster-security:$TARGET"
+      - name: Scan local image OS and application dependencies
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/image-security.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          "$RUNNER_TEMP/trivy" image --image-src docker --scanners vuln --pkg-types os,library \
+            --cache-dir "$work/cache" --timeout 15m --format json --exit-code 0 \
+            --output "$work/image.json" "poster-security:$TARGET" > "$work/scan.log" 2>&1
+          "$RUNNER_TEMP/trivy" --cache-dir "$work/cache" --version
+          export PRIVATE_DIR="$work"
+          python3 - <<'PY'
+          import json, os
+          from collections import Counter
+          from pathlib import Path
+          report = json.loads((Path(os.environ["PRIVATE_DIR"]) / "image.json").read_text())
+          results = report.get("Results")
+          if not isinstance(results, list) or not results:
+              raise SystemExit("Incomplete image report")
+          classes = Counter(row.get("Class") for row in results)
+          if not classes["os-pkgs"] or not classes["lang-pkgs"]:
+              raise SystemExit("Missing OS or language package scan results")
+          counts = Counter()
+          fixable = Counter()
+          for row in results:
+              for finding in row.get("Vulnerabilities") or []:
+                  severity = finding.get("Severity", "UNKNOWN").upper()
+                  counts[severity] += 1
+                  if finding.get("FixedVersion"):
+                      fixable[severity] += 1
+          import re
+          # Public advisory identifiers and package coordinates only; no image paths,
+          # vulnerability descriptions, URLs, environment, or raw report.
+          def safe(value):
+              value = str(value or "")
+              return value if re.fullmatch(r"[A-Za-z0-9_+.:~@/-]{1,160}", value) else "UNAVAILABLE"
+          critical_high = set()
+          by_class = Counter()
+          for row in results:
+              for finding in row.get("Vulnerabilities") or []:
+                  severity = finding.get("Severity", "UNKNOWN").upper()
+                  by_class[(safe(row.get("Class")), severity)] += 1
+                  if severity in ("HIGH", "CRITICAL"):
+                      critical_high.add((safe(row.get("Class")), severity,
+                                         safe(finding.get("VulnerabilityID")),
+                                         safe(finding.get("PkgName")),
+                                         safe(finding.get("InstalledVersion")),
+                                         safe(finding.get("FixedVersion"))))
+          print(json.dumps({"severity_by_class": {"%s:%s" % k: v for k,v in sorted(by_class.items())},
+                            "unique_high_critical_coordinates": len(critical_high)}, sort_keys=True))
+          for kind, severity, advisory, package, installed, fixed in sorted(critical_high):
+              print(json.dumps({"class": kind, "severity": severity, "advisory": advisory,
+                                "package": package, "installed": installed, "fixed": fixed}, sort_keys=True))
+          print(json.dumps({"target": os.environ["TARGET"], "result_classes": dict(classes),
+                            "severity_counts": dict(counts), "fixable_counts": dict(fixable)}, sort_keys=True))
+          # This is a scoped vulnerability gate, not independent release clearance.
+          if counts["CRITICAL"] or counts["HIGH"]:
+              raise SystemExit("HIGH/CRITICAL findings require adjudication")
+          PY
+
+  cpu-image-trixie-comparison:
+    if: github.event.label.name == 'ci:cpu-image-trixie-comparison'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [default, ocr]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 7206c9bc745b9462638cc2c04352258f04b3e4e6
+          persist-credentials: false
+      - name: Install checksum-pinned scanner
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 7206c9bc745b9462638cc2c04352258f04b3e4e6
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/trivy-install.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          curl --fail --silent --show-error --location --proto '=https' --max-time 180 \
+            https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz \
+            -o "$work/trivy.tar.gz"
+          echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  $work/trivy.tar.gz" | sha256sum --check
+          tar -xzf "$work/trivy.tar.gz" -C "$work" trivy
+          install -m 0755 "$work/trivy" "$RUNNER_TEMP/trivy"
+          "$RUNNER_TEMP/trivy" --version
+      - name: Build temporary Debian 13 comparison image without model inference
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          candidate="$(mktemp "$RUNNER_TEMP/Dockerfile.trixie.XXXXXXXX")"
+          trap 'rm -f "$candidate"' EXIT
+          python3 - "$candidate" <<'PY'
+          import sys
+          from pathlib import Path
+          source = Path("Dockerfile").read_text()
+          anchor = "FROM python:3.12-slim-bookworm AS base"
+          if source.count(anchor) != 1:
+              raise SystemExit("Unexpected Dockerfile baseline")
+          Path(sys.argv[1]).write_text(source.replace(anchor, "FROM python:3.12.16-slim-trixie AS base"))
+          PY
+          docker build --pull --file "$candidate" --target "$TARGET" --tag "poster-security:$TARGET" .
+          docker run --rm --entrypoint cat "poster-security:$TARGET" /etc/os-release
+          docker run --rm --entrypoint python "poster-security:$TARGET" -c "import sqlite3, cairosvg; print(sqlite3.sqlite_version, cairosvg.__version__)"
+          if [ "$TARGET" = ocr ]; then
+            docker run --rm --entrypoint python "poster-security:$TARGET" -c "import paddle,paddleocr; print(paddle.__version__, paddleocr.__version__)"
+          fi
+          docker run --rm --entrypoint dpkg-query "poster-security:$TARGET" -W libpam-modules libpam-modules-bin libpam-runtime libpam0g libzstd1 zlib1g
+          docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}} {{.Config.User}}' "poster-security:$TARGET"
+      - name: Scan local image OS and application dependencies
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/image-security.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          "$RUNNER_TEMP/trivy" image --image-src docker --scanners vuln --pkg-types os,library \
+            --cache-dir "$work/cache" --timeout 15m --format json --exit-code 0 \
+            --output "$work/image.json" "poster-security:$TARGET" > "$work/scan.log" 2>&1
+          "$RUNNER_TEMP/trivy" --cache-dir "$work/cache" --version
+          export PRIVATE_DIR="$work"
+          python3 - <<'PY'
+          import json, os
+          from collections import Counter
+          from pathlib import Path
+          report = json.loads((Path(os.environ["PRIVATE_DIR"]) / "image.json").read_text())
+          results = report.get("Results")
+          if not isinstance(results, list) or not results:
+              raise SystemExit("Incomplete image report")
+          classes = Counter(row.get("Class") for row in results)
+          if not classes["os-pkgs"] or not classes["lang-pkgs"]:
+              raise SystemExit("Missing OS or language package scan results")
+          counts = Counter()
+          fixable = Counter()
+          for row in results:
+              for finding in row.get("Vulnerabilities") or []:
+                  severity = finding.get("Severity", "UNKNOWN").upper()
+                  counts[severity] += 1
+                  if finding.get("FixedVersion"):
+                      fixable[severity] += 1
+          import re
+          # Public advisory identifiers and package coordinates only; no image paths,
+          # vulnerability descriptions, URLs, environment, or raw report.
+          def safe(value):
+              value = str(value or "")
+              return value if re.fullmatch(r"[A-Za-z0-9_+.:~@/-]{1,160}", value) else "UNAVAILABLE"
+          critical_high = set()
+          by_class = Counter()
+          for row in results:
+              for finding in row.get("Vulnerabilities") or []:
+                  severity = finding.get("Severity", "UNKNOWN").upper()
+                  by_class[(safe(row.get("Class")), severity)] += 1
+                  if severity in ("HIGH", "CRITICAL"):
+                      critical_high.add((safe(row.get("Class")), severity,
+                                         safe(finding.get("VulnerabilityID")),
+                                         safe(finding.get("PkgName")),
+                                         safe(finding.get("InstalledVersion")),
+                                         safe(finding.get("FixedVersion"))))
+          print(json.dumps({"severity_by_class": {"%s:%s" % k: v for k,v in sorted(by_class.items())},
+                            "unique_high_critical_coordinates": len(critical_high)}, sort_keys=True))
+          for kind, severity, advisory, package, installed, fixed in sorted(critical_high):
+              print(json.dumps({"class": kind, "severity": severity, "advisory": advisory,
+                                "package": package, "installed": installed, "fixed": fixed}, sort_keys=True))
+          print(json.dumps({"target": os.environ["TARGET"], "result_classes": dict(classes),
+                            "severity_counts": dict(counts), "fixable_counts": dict(fixable)}, sort_keys=True))
+          # This is a scoped vulnerability gate, not independent release clearance.
+          if counts["CRITICAL"] or counts["HIGH"]:
+              raise SystemExit("HIGH/CRITICAL findings require adjudication")
+          PY
+
+  ocr-protobuf-security-candidate:
+    if: github.event.label.name == 'ci:ocr-protobuf-security-candidate'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [ocr]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 7206c9bc745b9462638cc2c04352258f04b3e4e6
+          persist-credentials: false
+      - name: Install checksum-pinned scanner
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 7206c9bc745b9462638cc2c04352258f04b3e4e6
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/trivy-install.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          curl --fail --silent --show-error --location --proto '=https' --max-time 180 \
+            https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz \
+            -o "$work/trivy.tar.gz"
+          echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  $work/trivy.tar.gz" | sha256sum --check
+          tar -xzf "$work/trivy.tar.gz" -C "$work" trivy
+          install -m 0755 "$work/trivy" "$RUNNER_TEMP/trivy"
+          "$RUNNER_TEMP/trivy" --version
+      - name: Build isolated OCR protobuf patch candidate
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          candidate="$(mktemp "$RUNNER_TEMP/Dockerfile.protobuf.XXXXXXXX")"
+          trap 'rm -f "$candidate"' EXIT
+          python3 - "$candidate" <<'PY'
+          import sys
+          from pathlib import Path
+          source = Path("Dockerfile").read_text()
+          anchor = "ENV HOME=/home/poster OMP_NUM_THREADS=2"
+          if source.count(anchor) != 1:
+              raise SystemExit("Unexpected Dockerfile baseline")
+          replacement = (
+              "RUN uv pip install --python .venv/bin/python --index-url https://pypi.org/simple protobuf==6.33.6 "
+              "&& uv --offline --no-cache pip check --python .venv/bin/python "
+              "&& uv --offline --no-cache sync --locked --no-dev --extra ocr --extra raster --inexact --check\n"
+              + anchor
+          )
+          Path(sys.argv[1]).write_text(source.replace(anchor, replacement))
+          PY
+          docker build --pull --file "$candidate" --target "$TARGET" --tag "poster-security:$TARGET" .
+          docker run --rm --entrypoint python "poster-security:$TARGET" -c "from importlib.metadata import version,requires; import paddle,paddleocr; from google.protobuf import json_format,struct_pb2; assert version('protobuf')=='6.33.6'; assert paddle.__version__=='3.2.0' and paddleocr.__version__=='3.3.0'; print('Paddle protobuf requirements:', [r for r in requires('paddlepaddle') or [] if r.lower().startswith('protobuf')]); x=json_format.ParseDict({'value':42},struct_pb2.Struct()); assert json_format.MessageToDict(x)=={'value':42}; print('PASS: pinned protobuf, Paddle imports and benign JSON roundtrip')"
+
+          docker run --rm --entrypoint dpkg-query "poster-security:$TARGET" -W libpam-modules libpam-modules-bin libpam-runtime libpam0g libzstd1 zlib1g
+          docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}} {{.Config.User}}' "poster-security:$TARGET"
+      - name: Scan local image OS and application dependencies
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/image-security.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          "$RUNNER_TEMP/trivy" image --image-src docker --scanners vuln --pkg-types os,library \
+            --cache-dir "$work/cache" --timeout 15m --format json --exit-code 0 \
+            --output "$work/image.json" "poster-security:$TARGET" > "$work/scan.log" 2>&1
+          "$RUNNER_TEMP/trivy" --cache-dir "$work/cache" --version
+          export PRIVATE_DIR="$work"
+          python3 - <<'PY'
+          import json, os
+          from collections import Counter
+          from pathlib import Path
+          report = json.loads((Path(os.environ["PRIVATE_DIR"]) / "image.json").read_text())
+          results = report.get("Results")
+          if not isinstance(results, list) or not results:
+              raise SystemExit("Incomplete image report")
+          classes = Counter(row.get("Class") for row in results)
+          if not classes["os-pkgs"] or not classes["lang-pkgs"]:
+              raise SystemExit("Missing OS or language package scan results")
+          counts = Counter()
+          fixable = Counter()
+          for row in results:
+              for finding in row.get("Vulnerabilities") or []:
+                  severity = finding.get("Severity", "UNKNOWN").upper()
+                  counts[severity] += 1
+                  if finding.get("FixedVersion"):
+                      fixable[severity] += 1
+          import re
+          # Public advisory identifiers and package coordinates only; no image paths,
+          # vulnerability descriptions, URLs, environment, or raw report.
+          def safe(value):
+              value = str(value or "")
+              return value if re.fullmatch(r"[A-Za-z0-9_+.:~@/-]{1,160}", value) else "UNAVAILABLE"
+          critical_high = set()
+          by_class = Counter()
+          for row in results:
+              for finding in row.get("Vulnerabilities") or []:
+                  severity = finding.get("Severity", "UNKNOWN").upper()
+                  by_class[(safe(row.get("Class")), severity)] += 1
+                  if severity in ("HIGH", "CRITICAL"):
+                      critical_high.add((safe(row.get("Class")), severity,
+                                         safe(finding.get("VulnerabilityID")),
+                                         safe(finding.get("PkgName")),
+                                         safe(finding.get("InstalledVersion")),
+                                         safe(finding.get("FixedVersion"))))
+          print(json.dumps({"severity_by_class": {"%s:%s" % k: v for k,v in sorted(by_class.items())},
+                            "unique_high_critical_coordinates": len(critical_high)}, sort_keys=True))
+          for kind, severity, advisory, package, installed, fixed in sorted(critical_high):
+              print(json.dumps({"class": kind, "severity": severity, "advisory": advisory,
+                                "package": package, "installed": installed, "fixed": fixed}, sort_keys=True))
+          print(json.dumps({"target": os.environ["TARGET"], "result_classes": dict(classes),
+                            "severity_counts": dict(counts), "fixable_counts": dict(fixable)}, sort_keys=True))
+          remaining = sum(1 for row in results for finding in row.get("Vulnerabilities") or []
+                          if finding.get("VulnerabilityID") == "CVE-2026-0994" and finding.get("PkgName") == "protobuf")
+          print("protobuf CVE-2026-0994 remaining matches:", remaining)
+          if remaining:
+              raise SystemExit("Targeted protobuf remediation not verified")
+          # This is a scoped vulnerability gate, not independent release clearance.
+          if counts["CRITICAL"] or counts["HIGH"]:
+              raise SystemExit("HIGH/CRITICAL findings require adjudication")
+          PY
+
+  cpu-image-protobuf-exact:
+    if: github.event.label.name == 'ci:cpu-image-protobuf-exact'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [default, ocr]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dcf06860857ec320696f7d9089fdee2a2e9cb748
+          persist-credentials: false
+      - name: Install checksum-pinned scanner
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = dcf06860857ec320696f7d9089fdee2a2e9cb748
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/trivy-install.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          curl --fail --silent --show-error --location --proto '=https' --max-time 180 \
+            https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz \
+            -o "$work/trivy.tar.gz"
+          echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  $work/trivy.tar.gz" | sha256sum --check
+          tar -xzf "$work/trivy.tar.gz" -C "$work" trivy
+          install -m 0755 "$work/trivy" "$RUNNER_TEMP/trivy"
+          "$RUNNER_TEMP/trivy" --version
+      - name: Build exact-source CPU image without model inference
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          docker build --pull --target "$TARGET" --tag "poster-security:$TARGET" .
+          docker run --rm --entrypoint dpkg-query "poster-security:$TARGET" -W libpam-modules libpam-modules-bin libpam-runtime libpam0g libzstd1 zlib1g
+          if [ "$TARGET" = ocr ]; then
+            docker run --rm --entrypoint python "poster-security:$TARGET" -c "from importlib.metadata import version; import paddle,paddleocr; from google.protobuf import json_format,struct_pb2; assert version('protobuf')=='6.33.6'; assert paddle.__version__=='3.2.0' and paddleocr.__version__=='3.3.0'; x=json_format.ParseDict({'value':42},struct_pb2.Struct()); assert json_format.MessageToDict(x)=={'value':42}; print('PASS: tracked protobuf patch and benign JSON roundtrip')"
+          fi
+          docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}} {{.Config.User}}' "poster-security:$TARGET"
+      - name: Scan local image OS and application dependencies
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/image-security.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          "$RUNNER_TEMP/trivy" image --image-src docker --scanners vuln --pkg-types os,library \
+            --cache-dir "$work/cache" --timeout 15m --format json --exit-code 0 \
+            --output "$work/image.json" "poster-security:$TARGET" > "$work/scan.log" 2>&1
+          "$RUNNER_TEMP/trivy" --cache-dir "$work/cache" --version
+          export PRIVATE_DIR="$work"
+          python3 - <<'PY'
+          import json, os
+          from collections import Counter
+          from pathlib import Path
+          report = json.loads((Path(os.environ["PRIVATE_DIR"]) / "image.json").read_text())
+          results = report.get("Results")
+          if not isinstance(results, list) or not results:
+              raise SystemExit("Incomplete image report")
+          classes = Counter(row.get("Class") for row in results)
+          if not classes["os-pkgs"] or not classes["lang-pkgs"]:
+              raise SystemExit("Missing OS or language package scan results")
+          counts = Counter()
+          fixable = Counter()
+          for row in results:
+              for finding in row.get("Vulnerabilities") or []:
+                  severity = finding.get("Severity", "UNKNOWN").upper()
+                  counts[severity] += 1
+                  if finding.get("FixedVersion"):
+                      fixable[severity] += 1
+          import re
+          # Public advisory identifiers and package coordinates only; no image paths,
+          # vulnerability descriptions, URLs, environment, or raw report.
+          def safe(value):
+              value = str(value or "")
+              return value if re.fullmatch(r"[A-Za-z0-9_+.:~@/-]{1,160}", value) else "UNAVAILABLE"
+          critical_high = set()
+          by_class = Counter()
+          for row in results:
+              for finding in row.get("Vulnerabilities") or []:
+                  severity = finding.get("Severity", "UNKNOWN").upper()
+                  by_class[(safe(row.get("Class")), severity)] += 1
+                  if severity in ("HIGH", "CRITICAL"):
+                      critical_high.add((safe(row.get("Class")), severity,
+                                         safe(finding.get("VulnerabilityID")),
+                                         safe(finding.get("PkgName")),
+                                         safe(finding.get("InstalledVersion")),
+                                         safe(finding.get("FixedVersion"))))
+          print(json.dumps({"severity_by_class": {"%s:%s" % k: v for k,v in sorted(by_class.items())},
+                            "unique_high_critical_coordinates": len(critical_high)}, sort_keys=True))
+          for kind, severity, advisory, package, installed, fixed in sorted(critical_high):
+              print(json.dumps({"class": kind, "severity": severity, "advisory": advisory,
+                                "package": package, "installed": installed, "fixed": fixed}, sort_keys=True))
+          print(json.dumps({"target": os.environ["TARGET"], "result_classes": dict(classes),
+                            "severity_counts": dict(counts), "fixable_counts": dict(fixable)}, sort_keys=True))
+          remaining = sum(1 for row in results for finding in row.get("Vulnerabilities") or []
+                          if finding.get("VulnerabilityID") == "CVE-2026-0994" and finding.get("PkgName") == "protobuf")
+          print("protobuf CVE-2026-0994 remaining matches:", remaining)
+          if remaining:
+              raise SystemExit("Targeted protobuf remediation not verified")
+          # This is a scoped vulnerability gate, not independent release clearance.
+          if counts["CRITICAL"] or counts["HIGH"]:
+              raise SystemExit("HIGH/CRITICAL findings require adjudication")
+          PY
+
+  cpu-image-trixie-protobuf-combined:
+    if: github.event.label.name == 'ci:cpu-image-trixie-protobuf-combined'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [default, ocr]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dcf06860857ec320696f7d9089fdee2a2e9cb748
+          persist-credentials: false
+      - name: Install checksum-pinned scanner
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = dcf06860857ec320696f7d9089fdee2a2e9cb748
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/trivy-install.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          curl --fail --silent --show-error --location --proto '=https' --max-time 180 \
+            https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz \
+            -o "$work/trivy.tar.gz"
+          echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  $work/trivy.tar.gz" | sha256sum --check
+          tar -xzf "$work/trivy.tar.gz" -C "$work" trivy
+          install -m 0755 "$work/trivy" "$RUNNER_TEMP/trivy"
+          "$RUNNER_TEMP/trivy" --version
+      - name: Build isolated Debian 13 and protobuf combined comparison
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          candidate="$(mktemp "$RUNNER_TEMP/Dockerfile.combined.XXXXXXXX")"
+          trap 'rm -f "$candidate"' EXIT
+          python3 - "$candidate" <<'PY'
+          import sys
+          from pathlib import Path
+          source = Path("Dockerfile").read_text()
+          anchor = "FROM python:3.12-slim-bookworm AS base"
+          if source.count(anchor) != 1 or "protobuf==6.33.6" not in source:
+              raise SystemExit("Unexpected formal remediation candidate")
+          Path(sys.argv[1]).write_text(source.replace(anchor, "FROM python:3.12.16-slim-trixie AS base"))
+          PY
+          docker build --pull --file "$candidate" --target "$TARGET" --tag "poster-security:$TARGET" .
+          docker run --rm --entrypoint cat "poster-security:$TARGET" /etc/os-release
+          docker run --rm --entrypoint python "poster-security:$TARGET" -c "import sqlite3,cairosvg; print('SQLite',sqlite3.sqlite_version,'CairoSVG',cairosvg.__version__)"
+          docker run --rm --entrypoint python "poster-security:$TARGET" -c "import os; assert os.getuid()==10001"
+          docker run --rm --entrypoint dpkg-query "poster-security:$TARGET" -W libpam-modules libpam-modules-bin libpam-runtime libpam0g libzstd1 zlib1g
+          if [ "$TARGET" = ocr ]; then
+            docker run --rm --entrypoint python "poster-security:$TARGET" -c "from importlib.metadata import version; import paddle,paddleocr; from google.protobuf import json_format,struct_pb2; assert version('protobuf')=='6.33.6'; assert paddle.__version__=='3.2.0' and paddleocr.__version__=='3.3.0'; x=json_format.ParseDict({'value':42},struct_pb2.Struct()); assert json_format.MessageToDict(x)=={'value':42}; print('PASS: tracked protobuf patch and benign JSON roundtrip')"
+          fi
+          docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}} {{.Config.User}}' "poster-security:$TARGET"
+      - name: Scan local image OS and application dependencies
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/image-security.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          "$RUNNER_TEMP/trivy" image --image-src docker --scanners vuln --pkg-types os,library \
+            --cache-dir "$work/cache" --timeout 15m --format json --exit-code 0 \
+            --output "$work/image.json" "poster-security:$TARGET" > "$work/scan.log" 2>&1
+          "$RUNNER_TEMP/trivy" --cache-dir "$work/cache" --version
+          export PRIVATE_DIR="$work"
+          python3 - <<'PY'
+          import json, os
+          from collections import Counter
+          from pathlib import Path
+          report = json.loads((Path(os.environ["PRIVATE_DIR"]) / "image.json").read_text())
+          results = report.get("Results")
+          if not isinstance(results, list) or not results:
+              raise SystemExit("Incomplete image report")
+          classes = Counter(row.get("Class") for row in results)
+          if not classes["os-pkgs"] or not classes["lang-pkgs"]:
+              raise SystemExit("Missing OS or language package scan results")
+          counts = Counter()
+          fixable = Counter()
+          for row in results:
+              for finding in row.get("Vulnerabilities") or []:
+                  severity = finding.get("Severity", "UNKNOWN").upper()
+                  counts[severity] += 1
+                  if finding.get("FixedVersion"):
+                      fixable[severity] += 1
+          import re
+          # Public advisory identifiers and package coordinates only; no image paths,
+          # vulnerability descriptions, URLs, environment, or raw report.
+          def safe(value):
+              value = str(value or "")
+              return value if re.fullmatch(r"[A-Za-z0-9_+.:~@/-]{1,160}", value) else "UNAVAILABLE"
+          critical_high = set()
+          by_class = Counter()
+          for row in results:
+              for finding in row.get("Vulnerabilities") or []:
+                  severity = finding.get("Severity", "UNKNOWN").upper()
+                  by_class[(safe(row.get("Class")), severity)] += 1
+                  if severity in ("HIGH", "CRITICAL"):
+                      critical_high.add((safe(row.get("Class")), severity,
+                                         safe(finding.get("VulnerabilityID")),
+                                         safe(finding.get("PkgName")),
+                                         safe(finding.get("InstalledVersion")),
+                                         safe(finding.get("FixedVersion"))))
+          print(json.dumps({"severity_by_class": {"%s:%s" % k: v for k,v in sorted(by_class.items())},
+                            "unique_high_critical_coordinates": len(critical_high)}, sort_keys=True))
+          for kind, severity, advisory, package, installed, fixed in sorted(critical_high):
+              print(json.dumps({"class": kind, "severity": severity, "advisory": advisory,
+                                "package": package, "installed": installed, "fixed": fixed}, sort_keys=True))
+          print(json.dumps({"target": os.environ["TARGET"], "result_classes": dict(classes),
+                            "severity_counts": dict(counts), "fixable_counts": dict(fixable)}, sort_keys=True))
+          remaining = sum(1 for row in results for finding in row.get("Vulnerabilities") or []
+                          if finding.get("VulnerabilityID") == "CVE-2026-0994" and finding.get("PkgName") == "protobuf")
+          print("protobuf CVE-2026-0994 remaining matches:", remaining)
+          if remaining:
+              raise SystemExit("Targeted protobuf remediation not verified")
+          # This is a scoped vulnerability gate, not independent release clearance.
+          if counts["CRITICAL"] or counts["HIGH"]:
+              raise SystemExit("HIGH/CRITICAL findings require adjudication")
+          PY
+
+  cpu-image-integrated-exact:
+    if: github.event.label.name == 'ci:cpu-image-integrated-exact'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [default, ocr]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: de6ed00b6e347b976950a01c78decefbba4de55f
+          persist-credentials: false
+      - name: Install checksum-pinned scanner
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = de6ed00b6e347b976950a01c78decefbba4de55f
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/trivy-install.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          curl --fail --silent --show-error --location --proto '=https' --max-time 180 \
+            https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz \
+            -o "$work/trivy.tar.gz"
+          echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  $work/trivy.tar.gz" | sha256sum --check
+          tar -xzf "$work/trivy.tar.gz" -C "$work" trivy
+          install -m 0755 "$work/trivy" "$RUNNER_TEMP/trivy"
+          "$RUNNER_TEMP/trivy" --version
+      - name: Build exact-source CPU image without model inference
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          docker build --pull --target "$TARGET" --tag "poster-security:$TARGET" .
+          docker run --rm --entrypoint dpkg-query "poster-security:$TARGET" -W libpam-modules libpam-modules-bin libpam-runtime libpam0g libzstd1 zlib1g
+          if [ "$TARGET" = ocr ]; then
+            docker run --rm --entrypoint python "poster-security:$TARGET" -c "from importlib.metadata import version; import paddle,paddleocr; from google.protobuf import json_format,struct_pb2; assert version('protobuf')=='6.33.6'; assert paddle.__version__=='3.2.0' and paddleocr.__version__=='3.3.0'; x=json_format.ParseDict({'value':42},struct_pb2.Struct()); assert json_format.MessageToDict(x)=={'value':42}; print('PASS: tracked protobuf patch and benign JSON roundtrip')"
+          fi
+          docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}} {{.Config.User}}' "poster-security:$TARGET"
+      - name: Scan local image OS and application dependencies
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/image-security.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          "$RUNNER_TEMP/trivy" image --image-src docker --scanners vuln --pkg-types os,library \
+            --cache-dir "$work/cache" --timeout 15m --format json --exit-code 0 \
+            --output "$work/image.json" "poster-security:$TARGET" > "$work/scan.log" 2>&1
+          "$RUNNER_TEMP/trivy" --cache-dir "$work/cache" --version
+          export PRIVATE_DIR="$work"
+          python3 - <<'PY'
+          import json, os
+          from collections import Counter
+          from pathlib import Path
+          report = json.loads((Path(os.environ["PRIVATE_DIR"]) / "image.json").read_text())
+          results = report.get("Results")
+          if not isinstance(results, list) or not results:
+              raise SystemExit("Incomplete image report")
+          classes = Counter(row.get("Class") for row in results)
+          if not classes["os-pkgs"] or not classes["lang-pkgs"]:
+              raise SystemExit("Missing OS or language package scan results")
+          counts = Counter()
+          fixable = Counter()
+          for row in results:
+              for finding in row.get("Vulnerabilities") or []:
+                  severity = finding.get("Severity", "UNKNOWN").upper()
+                  counts[severity] += 1
+                  if finding.get("FixedVersion"):
+                      fixable[severity] += 1
+          import re
+          # Public advisory identifiers and package coordinates only; no image paths,
+          # vulnerability descriptions, URLs, environment, or raw report.
+          def safe(value):
+              value = str(value or "")
+              return value if re.fullmatch(r"[A-Za-z0-9_+.:~@/-]{1,160}", value) else "UNAVAILABLE"
+          critical_high = set()
+          by_class = Counter()
+          for row in results:
+              for finding in row.get("Vulnerabilities") or []:
+                  severity = finding.get("Severity", "UNKNOWN").upper()
+                  by_class[(safe(row.get("Class")), severity)] += 1
+                  if severity in ("HIGH", "CRITICAL"):
+                      critical_high.add((safe(row.get("Class")), severity,
+                                         safe(finding.get("VulnerabilityID")),
+                                         safe(finding.get("PkgName")),
+                                         safe(finding.get("InstalledVersion")),
+                                         safe(finding.get("FixedVersion"))))
+          print(json.dumps({"severity_by_class": {"%s:%s" % k: v for k,v in sorted(by_class.items())},
+                            "unique_high_critical_coordinates": len(critical_high)}, sort_keys=True))
+          for kind, severity, advisory, package, installed, fixed in sorted(critical_high):
+              print(json.dumps({"class": kind, "severity": severity, "advisory": advisory,
+                                "package": package, "installed": installed, "fixed": fixed}, sort_keys=True))
+          print(json.dumps({"target": os.environ["TARGET"], "result_classes": dict(classes),
+                            "severity_counts": dict(counts), "fixable_counts": dict(fixable)}, sort_keys=True))
+          remaining = sum(1 for row in results for finding in row.get("Vulnerabilities") or []
+                          if finding.get("VulnerabilityID") == "CVE-2026-0994" and finding.get("PkgName") == "protobuf")
+          print("protobuf CVE-2026-0994 remaining matches:", remaining)
+          if remaining:
+              raise SystemExit("Targeted protobuf remediation not verified")
+          # This is a scoped vulnerability gate, not independent release clearance.
+          if counts["CRITICAL"] or counts["HIGH"]:
+              raise SystemExit("HIGH/CRITICAL findings require adjudication")
+          PY
+
+  cpu-image-trixie-runtime-comparison:
+    if: github.event.label.name == 'ci:cpu-image-trixie-runtime-comparison'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [default, ocr]
+    env:
+      COMPOSE_PROJECT_NAME: poster-ci-${{ github.run_id }}-${{ github.run_attempt }}
+      POSTER_BUILD_TARGET: ${{ matrix.target }}
+      POSTER_IMAGE_PROVIDER: dashscope
+      COMPOSE_PROFILES: ""
+      DASHSCOPE_API_KEY: ""
+      HF_TOKEN: ""
+    steps:
+      - name: Checkout frozen source for least-privilege runtime comparison
+        uses: actions/checkout@v4
+        with:
+          ref: 30cdb95c2edee26bdcd56a87a4288a3de8e9c4d0
+          persist-credentials: false
+      - name: Validate isolated Compose least-privilege and read-only rootfs overlay
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 30cdb95c2edee26bdcd56a87a4288a3de8e9c4d0
+          test "$(git rev-parse HEAD^{tree})" = d841b6d152d7d00cdf07f3bf800fa8a24b70be51
+          git diff --exit-code HEAD --
+          docker compose version
+          umask 077
+          overlay="$(mktemp "$RUNNER_TEMP/poster-hardening.XXXXXXXX.yaml")"
+          cat > "$overlay" <<'YAML'
+          services:
+            poster:
+              cap_drop:
+                - ALL
+              security_opt:
+                - "no-new-privileges:true"
+              read_only: true
+              tmpfs:
+                - /tmp:rw,nosuid,nodev,mode=1777,size=256m
+          YAML
+          export BASE_COMPOSE="$GITHUB_WORKSPACE/compose.yaml" OVERLAY="$overlay"
+          python3 - <<'PYTHON'
+          import json
+          import os
+          import subprocess
+
+          base = os.environ["BASE_COMPOSE"]
+          overlay = os.environ["OVERLAY"]
+          def config(*files):
+              cmd = ["docker", "compose"]
+              for file in files:
+                  cmd.extend(["-f", file])
+              cmd.extend(["--profile", "*", "config", "--format", "json"])
+              return json.loads(subprocess.check_output(cmd, text=True))
+
+          original = config(base)
+          hardened = config(base, overlay)
+          poster = original["services"]["poster"]
+          assert not poster.get("cap_add") and not poster.get("privileged")
+          assert not set(poster).intersection({"cap_drop", "security_opt", "read_only", "tmpfs"})
+          candidate = hardened["services"]["poster"]
+          assert candidate.pop("cap_drop") == ["ALL"]
+          assert candidate.pop("security_opt") in (["no-new-privileges:true"], ["no-new-privileges=true"], ["no-new-privileges"])
+          assert candidate.pop("read_only") is True
+          assert candidate.pop("tmpfs") == ["/tmp:rw,nosuid,nodev,mode=1777,size=256m"]
+          assert original == hardened, "Unexpected Compose configuration drift"
+          print("PASS: poster capability, privilege and read-only rootfs overlay only (all profiles compared)")
+          PYTHON
+          check="$(mktemp "$RUNNER_TEMP/poster-runtime-check.XXXXXXXX.sh")"
+          cat > "$check" <<'CHECK'
+          set -euo pipefail
+          test "$(docker compose ps --status running --services)" = poster
+          cid="$(docker compose ps -q poster)"
+          test -n "$cid"
+          docker inspect --format '{{json .HostConfig}}' "$cid" | python3 -c '
+          import json, sys
+          config = json.load(sys.stdin)
+          assert config["CapDrop"] == ["ALL"]
+          assert not config.get("CapAdd") and config["Privileged"] is False
+          assert set(config["SecurityOpt"]) in (
+              {"no-new-privileges:true"}, {"no-new-privileges=true"}, {"no-new-privileges"}
+          )
+          assert config["ReadonlyRootfs"] is True
+          assert set(config["Tmpfs"]) == {"/tmp"}
+          print("PASS: Docker host security configuration including read-only rootfs")
+          '
+          docker compose exec -T poster python - <<'PYTHON'
+          import errno
+          import os
+          import stat
+          import tempfile
+          from pathlib import Path
+
+          assert os.getuid() == os.geteuid() == 10001
+          for path in ("/proc/1/status", "/proc/self/status"):
+              status = dict(line.split(":", 1) for line in Path(path).read_text().splitlines() if ":" in line)
+              assert status["Uid"].split() == ["10001"] * 4
+              assert status["NoNewPrivs"].strip() == "1"
+              for key in ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"):
+                  assert int(status[key], 16) == 0, (path, key)
+          print("PASS: PID 1 and exec process UID 10001, NoNewPrivs=1, all five capability masks zero")
+
+          # The engine flag is insufficient: verify the actual mount namespace
+          # of PID 1 and of this exec process, then exercise a real write.
+          for path in ("/proc/1/mountinfo", "/proc/self/mountinfo"):
+              mounts = {}
+              for line in Path(path).read_text().splitlines():
+                  before, after = line.split(" - ", 1)
+                  fields = before.split()
+                  if fields[4] in ("/", "/app/data", "/home/poster/.paddlex", "/tmp"):
+                      assert fields[4] not in mounts, "Unexpected stacked target mount"
+                      mounts[fields[4]] = (set(fields[5].split(",")), after.split()[0])
+              assert "ro" in mounts["/"][0]
+              tmp_options, tmp_type = mounts["/tmp"]
+              assert tmp_type == "tmpfs" and {"rw", "nosuid", "nodev"} <= tmp_options
+              for volume in ("/app/data", "/home/poster/.paddlex"):
+                  assert "rw" in mounts[volume][0]
+          assert os.statvfs("/").f_flag & os.ST_RDONLY
+          assert not (os.statvfs("/tmp").f_flag & os.ST_RDONLY)
+          assert stat.S_IMODE(os.stat("/tmp").st_mode) == 0o1777
+          tempfs = os.statvfs("/tmp")
+          assert tempfs.f_frsize * tempfs.f_blocks == 256 * 1024**2
+          try:
+              fd, name = tempfile.mkstemp(prefix=".rootfs-probe-", dir="/home/poster")
+          except OSError as exc:
+              assert exc.errno == errno.EROFS, (exc.errno, "expected OS read-only write denial")
+          else:
+              os.close(fd)
+              Path(name).unlink()
+              raise AssertionError("Root filesystem unexpectedly writable")
+          with tempfile.TemporaryFile(dir="/tmp") as f:
+              f.write(b"synthetic")
+              f.seek(0)
+              assert f.read() == b"synthetic"
+          print("PASS: rootfs read-only (EROFS), bounded writable /tmp tmpfs, both named volumes writable")
+          PYTHON
+          CHECK
+          bash -n "$check"
+          printf 'HARDENING_CHECK=%s\n' "$check" >> "$GITHUB_ENV"
+          printf 'COMPOSE_FILE=%s:%s\n' "$BASE_COMPOSE" "$overlay" >> "$GITHUB_ENV"
+          git diff --exit-code HEAD --
+      - name: Verify explicit background apply Compose gate (no execution)
+        run: |
+          env -u POSTER_DESIGN_BACKGROUND_APPLY_ENABLED docker compose config --format json | python3 -c "import json,sys; assert json.load(sys.stdin)['services']['poster']['environment']['POSTER_DESIGN_BACKGROUND_APPLY_ENABLED'] == '0'"
+          POSTER_DESIGN_BACKGROUND_APPLY_ENABLED=1 docker compose config --format json | python3 -c "import json,sys; assert json.load(sys.stdin)['services']['poster']['environment']['POSTER_DESIGN_BACKGROUND_APPLY_ENABLED'] == '1'"
+      - name: Build selected CPU image
+        run: docker compose build poster
+      - name: Start actual Compose application
+        run: |
+          docker compose up -d --wait --wait-timeout 180 poster
+          curl --fail --silent --show-error http://127.0.0.1:8000/health
+          curl --fail --silent --show-error http://127.0.0.1:8000/ > /dev/null
+      - name: Verify effective least privilege and rootfs on running application
+        run: bash "$HARDENING_CHECK"
+      - name: Verify installed runtime retains the selected locked dependencies
+        run: |
+          if [ "${POSTER_BUILD_TARGET}" = ocr ]; then
+            # PaddlePaddle is installed separately from the vendor CPU index.
+            docker compose exec -T poster uv --offline --no-cache sync --locked --no-dev --extra ocr --extra raster --inexact --check
+          else
+            docker compose exec -T poster uv --offline --no-cache sync --locked --no-dev --extra raster --check
+          fi
+          docker compose exec -T poster uv --offline --no-cache pip check --python /app/.venv/bin/python
+      - name: Check non-root process and persistent versus temporary storage
+        run: |
+          docker compose exec -T poster python -c "import os,pathlib; assert os.getuid() == 10001; pathlib.Path('/app/data/.container-smoke').write_text('ok'); pathlib.Path('/home/poster/.paddlex/.container-smoke').write_text('ok'); pathlib.Path('/tmp/.container-smoke').write_text('ephemeral')"
+      - name: Recreate container and prove volumes persist but tmpfs does not
+        run: |
+          docker compose up -d --force-recreate --wait --wait-timeout 180 poster
+          docker compose exec -T poster python -c "from pathlib import Path; assert Path('/app/data/.container-smoke').read_text() == 'ok'; assert Path('/home/poster/.paddlex/.container-smoke').read_text() == 'ok'; assert not Path('/tmp/.container-smoke').exists(); print('PASS: named volumes persisted; tmpfs sentinel absent')"
+      - name: Verify real approved-raster runtime inside the selected image
+        run: |
+          docker compose exec -T poster python - <<'PY'
+          from decimal import Decimal
+          from io import BytesIO
+
+          import cairosvg
+          from PIL import Image
+          from app.designs.models import DesignDocument
+          from app.designs.rasterization import rasterize_svg
+          from app.designs.rendering import render_svg
+          from app.designs.templates import create_template
+
+          assert cairosvg.__version__ == "2.9.1"
+          product = BytesIO()
+          Image.new("RGB", (16, 16), "red").save(product, format="PNG")
+          document = create_template(title="Demo", price=Decimal("12"), product_asset_id="product")
+          assert isinstance(document, DesignDocument)
+          raster = rasterize_svg(render_svg(document, assets={"product": product.getvalue()}))
+          assert raster.rasterizer == "cairosvg/2.9.1"
+          assert (raster.width, raster.height) == (1024, 1024)
+          print("Container raster acceptance:", raster.rasterizer, raster.png_sha256)
+          PY
+      - name: Verify lightweight runtime does not contain OCR
+        if: ${{ matrix.target == 'default' }}
+        run: docker compose exec -T poster python -c "import importlib.util; assert importlib.util.find_spec('paddle') is None; assert importlib.util.find_spec('paddleocr') is None"
+      - name: Check OCR runtime imports and diagnostic report
+        if: ${{ matrix.target == 'ocr' }}
+        run: |
+          docker compose exec -T poster python -c "import paddle,paddleocr; assert paddle.__version__ == '3.2.0'; assert paddleocr.__version__ == '3.3.0'"
+          docker compose exec -T poster python -m scripts.ocr_probe --output /tmp/ocr-diagnosis.json
+          docker compose exec -T poster python -c "import json; from pathlib import Path; report=json.loads(Path('/tmp/ocr-diagnosis.json').read_text()); assert report['status']=='NOT_RUN'; assert report['model_invocation_completed'] is False"
+      - name: Verify opt-in OCR profile reaches the running container (synthetic files only)
+        if: ${{ matrix.target == 'ocr' }}
+        run: |
+          docker compose exec -T poster python -c "import os; assert os.environ.get('POSTER_DESIGN_OCR_RUNS_ENABLED') == '0'"
+          docker compose exec -T poster python -c "from pathlib import Path; root=Path('/home/poster/.paddlex/ci-pins'); [(root/name).mkdir(parents=True) for name in ('detector','recognizer')]; [(root/name/'weights.bin').write_bytes(b'synthetic-not-model') for name in ('detector','recognizer')]"
+          profile="$(docker compose exec -T poster python -m scripts.ocr_profile --detector /home/poster/.paddlex/ci-pins/detector --recognizer /home/poster/.paddlex/ci-pins/recognizer)"
+          export POSTER_DESIGN_OCR_MODEL_CONFIG_JSON="$profile"
+          export POSTER_DESIGN_OCR_RUNS_ENABLED=1
+          docker compose up -d --force-recreate --wait --wait-timeout 180 poster
+          docker compose exec -T poster python -c "import os; from app.designs.ocr_model_policy import load_model_profile; assert os.environ['POSTER_DESIGN_OCR_RUNS_ENABLED']=='1'; profile=load_model_profile(os.environ['POSTER_DESIGN_OCR_MODEL_CONFIG_JSON']); assert profile.detector_dir=='/home/poster/.paddlex/ci-pins/detector'"
+          curl --fail --silent --show-error http://127.0.0.1:8000/health
+          unset POSTER_DESIGN_OCR_MODEL_CONFIG_JSON POSTER_DESIGN_OCR_RUNS_ENABLED
+          docker compose up -d --force-recreate --wait --wait-timeout 180 poster
+      - name: Verify named approval and protected PNG/mask HTTP contract in Compose
+        timeout-minutes: 5
+        run: |
+          export SMOKE_APPROVER="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+          export SMOKE_EXPORTER="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+          export POSTER_DESIGN_REVIEWERS_JSON="$(python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+
+          print(json.dumps({
+              "smoke-approver": {
+                  "token_sha256": hashlib.sha256(os.environ["SMOKE_APPROVER"].encode()).hexdigest(),
+                  "scopes": ["approve"],
+              },
+              "smoke-exporter": {
+                  "token_sha256": hashlib.sha256(os.environ["SMOKE_EXPORTER"].encode()).hexdigest(),
+                  "scopes": ["export"],
+              },
+          }))
+          PY
+          )"
+          docker compose up -d --force-recreate --wait --wait-timeout 180 poster
+          docker compose exec -T -e SMOKE_APPROVER -e SMOKE_EXPORTER poster python - <<'PY'
+          import hashlib
+          import os
+          from io import BytesIO
+          from uuid import uuid4
+
+          import httpx
+          from PIL import Image
+
+          def sha(blob):
+              return hashlib.sha256(blob).hexdigest()
+
+          approve = {"Authorization": "Bearer " + os.environ["SMOKE_APPROVER"]}
+          export = {"Authorization": "Bearer " + os.environ["SMOKE_EXPORTER"]}
+          product = BytesIO()
+          Image.new("RGB", (16, 16), "red").save(product, format="PNG")
+          with httpx.Client(base_url="http://127.0.0.1:8000", trust_env=False, timeout=20) as client:
+              created = client.post(
+                  "/api/designs",
+                  data={"title": "容器验收", "price": "12.00", "cta": "立即购买"},
+                  files={"product": ("product.png", product.getvalue(), "image/png")},
+              )
+              assert created.status_code == 201, created.status_code
+              doc = created.json()["document"]
+              api = "/api/designs/" + doc["document_id"]
+              revision = doc["revision"]
+              path = api + f"/revisions/{revision}"
+              assert client.get(path + "/approved.png", headers=export).status_code == 409
+              target = client.get(api + "/approval-target").raise_for_status().json()
+              decision = {
+                  "approval_id": uuid4().hex,
+                  "expected_revision": revision,
+                  "spec_digest": target["spec_digest"],
+                  "asset_manifest_digest": target["asset_manifest_digest"],
+              }
+              assert client.post(api + "/approvals", json=decision, headers=export).status_code == 403
+              assert client.post(api + "/approvals", json=decision, headers=approve).status_code == 201
+              assert client.get(path + "/approved.png").status_code == 401
+              assert client.get(path + "/approved.png", headers=approve).status_code == 403
+              png = client.get(path + "/approved.png", headers=export).raise_for_status()
+              svg = client.get(path + "/approved.svg", headers=export).raise_for_status()
+              assert png.headers["X-Design-Rasterizer"] == "cairosvg/2.9.1"
+              assert png.headers["X-Raster-PNG-SHA256"] == sha(png.content)
+              assert png.headers["X-Approved-SVG-SHA256"] == sha(svg.content)
+              assert png.headers["X-Design-OCR-Status"] == "NOT_RUN"
+              assert png.headers["X-Design-Release-Ready"] == "false"
+              with Image.open(BytesIO(png.content)) as image:
+                  assert image.format == "PNG" and image.size == (1024, 1024)
+              mask = client.get(
+                  path + "/background-mask.png",
+                  params={"svg_sha256": sha(svg.content), "png_sha256": sha(png.content)},
+                  headers=export,
+              ).raise_for_status()
+              assert mask.headers["X-Mask-SHA256"] == sha(mask.content)
+              assert mask.headers["X-Design-Release-Ready"] == "false"
+              with Image.open(BytesIO(mask.content)) as image:
+                  assert image.mode == "L" and image.size == (1024, 1024)
+                  assert image.getextrema() == (0, 255)
+              print("PASS: Compose named approval, exact PNG/SVG and protected background mask")
+          PY
+          unset SMOKE_APPROVER SMOKE_EXPORTER POSTER_DESIGN_REVIEWERS_JSON
+          docker compose up -d --force-recreate --wait --wait-timeout 180 poster
+      - name: Verify effective least privilege and rootfs after final recreation
+        run: bash "$HARDENING_CHECK"
+      - name: Verify actual Debian 13 runtime and OCR patch
+        run: |
+          docker compose exec -T poster cat /etc/os-release
+          docker compose exec -T poster python -c "from pathlib import Path; import sqlite3,cairosvg; assert 'VERSION_CODENAME=trixie' in Path('/etc/os-release').read_text(); print('SQLite', sqlite3.sqlite_version, 'CairoSVG', cairosvg.__version__)"
+          if [ "$POSTER_BUILD_TARGET" = ocr ]; then
+            docker compose exec -T poster python -c "from importlib.metadata import version; import paddle,paddleocr; assert version('protobuf')=='6.33.6'; assert paddle.__version__=='3.2.0' and paddleocr.__version__=='3.3.0'; print('PASS: Debian 13 OCR runtime patch')"
+          fi
+      - name: Confirm source remains frozen
+        run: git diff --exit-code HEAD --
+      - name: Clean isolated CI project
+        if: always() && env.COMPOSE_FILE != ''
+        run: docker compose down --volumes --remove-orphans
+
+  cpu-image-trixie-tracked-exact:
+    if: github.event.label.name == 'ci:cpu-image-trixie-tracked-exact'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [default, ocr]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: cff7fd7e17fd1f8e813365b663847330880f64a9
+          persist-credentials: false
+      - name: Install checksum-pinned scanner
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = cff7fd7e17fd1f8e813365b663847330880f64a9
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/trivy-install.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          curl --fail --silent --show-error --location --proto '=https' --max-time 180 \
+            https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz \
+            -o "$work/trivy.tar.gz"
+          echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  $work/trivy.tar.gz" | sha256sum --check
+          tar -xzf "$work/trivy.tar.gz" -C "$work" trivy
+          install -m 0755 "$work/trivy" "$RUNNER_TEMP/trivy"
+          "$RUNNER_TEMP/trivy" --version
+      - name: Build exact-source CPU image without model inference
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          docker build --pull --target "$TARGET" --tag "poster-security:$TARGET" .
+          docker run --rm --entrypoint dpkg-query "poster-security:$TARGET" -W libpam-modules libpam-modules-bin libpam-runtime libpam0g libzstd1 zlib1g
+          if [ "$TARGET" = ocr ]; then
+            docker run --rm --entrypoint python "poster-security:$TARGET" -c "from importlib.metadata import version; import paddle,paddleocr; from google.protobuf import json_format,struct_pb2; assert version('protobuf')=='6.33.6'; assert paddle.__version__=='3.2.0' and paddleocr.__version__=='3.3.0'; x=json_format.ParseDict({'value':42},struct_pb2.Struct()); assert json_format.MessageToDict(x)=={'value':42}; print('PASS: tracked protobuf patch and benign JSON roundtrip')"
+          fi
+          docker run --rm --entrypoint python "poster-security:$TARGET" -c "from pathlib import Path; import sqlite3,cairosvg,os; assert 'VERSION_CODENAME=trixie' in Path('/etc/os-release').read_text(); assert os.getuid()==10001; print('SQLite',sqlite3.sqlite_version,'CairoSVG',cairosvg.__version__)"
+          docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}} {{.Config.User}}' "poster-security:$TARGET"
+      - name: Scan local image OS and application dependencies
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/image-security.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          "$RUNNER_TEMP/trivy" image --image-src docker --scanners vuln --pkg-types os,library \
+            --cache-dir "$work/cache" --timeout 15m --format json --exit-code 0 \
+            --output "$work/image.json" "poster-security:$TARGET" > "$work/scan.log" 2>&1
+          "$RUNNER_TEMP/trivy" --cache-dir "$work/cache" --version
+          export PRIVATE_DIR="$work"
+          python3 - <<'PY'
+          import json, os
+          from collections import Counter
+          from pathlib import Path
+          report = json.loads((Path(os.environ["PRIVATE_DIR"]) / "image.json").read_text())
+          results = report.get("Results")
+          if not isinstance(results, list) or not results:
+              raise SystemExit("Incomplete image report")
+          classes = Counter(row.get("Class") for row in results)
+          if not classes["os-pkgs"] or not classes["lang-pkgs"]:
+              raise SystemExit("Missing OS or language package scan results")
+          counts = Counter()
+          fixable = Counter()
+          for row in results:
+              for finding in row.get("Vulnerabilities") or []:
+                  severity = finding.get("Severity", "UNKNOWN").upper()
+                  counts[severity] += 1
+                  if finding.get("FixedVersion"):
+                      fixable[severity] += 1
+          import re
+          # Public advisory identifiers and package coordinates only; no image paths,
+          # vulnerability descriptions, URLs, environment, or raw report.
+          def safe(value):
+              value = str(value or "")
+              return value if re.fullmatch(r"[A-Za-z0-9_+.:~@/-]{1,160}", value) else "UNAVAILABLE"
+          critical_high = set()
+          by_class = Counter()
+          for row in results:
+              for finding in row.get("Vulnerabilities") or []:
+                  severity = finding.get("Severity", "UNKNOWN").upper()
+                  by_class[(safe(row.get("Class")), severity)] += 1
+                  if severity in ("HIGH", "CRITICAL"):
+                      critical_high.add((safe(row.get("Class")), severity,
+                                         safe(finding.get("VulnerabilityID")),
+                                         safe(finding.get("PkgName")),
+                                         safe(finding.get("InstalledVersion")),
+                                         safe(finding.get("FixedVersion"))))
+          print(json.dumps({"severity_by_class": {"%s:%s" % k: v for k,v in sorted(by_class.items())},
+                            "unique_high_critical_coordinates": len(critical_high)}, sort_keys=True))
+          for kind, severity, advisory, package, installed, fixed in sorted(critical_high):
+              print(json.dumps({"class": kind, "severity": severity, "advisory": advisory,
+                                "package": package, "installed": installed, "fixed": fixed}, sort_keys=True))
+          print(json.dumps({"target": os.environ["TARGET"], "result_classes": dict(classes),
+                            "severity_counts": dict(counts), "fixable_counts": dict(fixable)}, sort_keys=True))
+          remaining = sum(1 for row in results for finding in row.get("Vulnerabilities") or []
+                          if finding.get("VulnerabilityID") == "CVE-2026-0994" and finding.get("PkgName") == "protobuf")
+          print("protobuf CVE-2026-0994 remaining matches:", remaining)
+          if remaining:
+              raise SystemExit("Targeted protobuf remediation not verified")
+          # This is a scoped vulnerability gate, not independent release clearance.
+          if counts["CRITICAL"] or counts["HIGH"]:
+              raise SystemExit("HIGH/CRITICAL findings require adjudication")
+          PY
+
+  cpu-image-trixie-integrated-exact:
+    if: github.event.label.name == 'ci:cpu-image-trixie-integrated-exact'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [default, ocr]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 30cdb95c2edee26bdcd56a87a4288a3de8e9c4d0
+          persist-credentials: false
+      - name: Install checksum-pinned scanner
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 30cdb95c2edee26bdcd56a87a4288a3de8e9c4d0
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/trivy-install.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          curl --fail --silent --show-error --location --proto '=https' --max-time 180 \
+            https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz \
+            -o "$work/trivy.tar.gz"
+          echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  $work/trivy.tar.gz" | sha256sum --check
+          tar -xzf "$work/trivy.tar.gz" -C "$work" trivy
+          install -m 0755 "$work/trivy" "$RUNNER_TEMP/trivy"
+          "$RUNNER_TEMP/trivy" --version
+      - name: Build exact-source CPU image without model inference
+        id: build_exact_cpu_image
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          docker build --pull --target "$TARGET" --tag "poster-security:$TARGET" .
+          docker run --rm --entrypoint dpkg-query "poster-security:$TARGET" -W libpam-modules libpam-modules-bin libpam-runtime libpam0g libzstd1 zlib1g
+          if [ "$TARGET" = ocr ]; then
+            docker run --rm --entrypoint python "poster-security:$TARGET" -c "from importlib.metadata import version; import paddle,paddleocr; from google.protobuf import json_format,struct_pb2; assert version('protobuf')=='6.33.6'; assert paddle.__version__=='3.2.0' and paddleocr.__version__=='3.3.0'; x=json_format.ParseDict({'value':42},struct_pb2.Struct()); assert json_format.MessageToDict(x)=={'value':42}; print('PASS: tracked protobuf patch and benign JSON roundtrip')"
+          fi
+          docker run --rm --entrypoint python "poster-security:$TARGET" -c "from pathlib import Path; import sqlite3,cairosvg,os; assert 'VERSION_CODENAME=trixie' in Path('/etc/os-release').read_text(); assert os.getuid()==10001; print('SQLite',sqlite3.sqlite_version,'CairoSVG',cairosvg.__version__)"
+          docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}} {{.Config.User}}' "poster-security:$TARGET"
+      - name: Scan local image OS and application dependencies
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/image-security.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          chmod 700 "$work"
+          "$RUNNER_TEMP/trivy" image --image-src docker --scanners vuln --pkg-types os,library \
+            --cache-dir "$work/cache" --timeout 15m --format json --exit-code 0 \
+            --output "$work/image.json" "poster-security:$TARGET" > "$work/scan.log" 2>&1
+          "$RUNNER_TEMP/trivy" --cache-dir "$work/cache" --version
+          export PRIVATE_DIR="$work"
+          python3 - <<'PY'
+          import json, os
+          from collections import Counter
+          from pathlib import Path
+          report = json.loads((Path(os.environ["PRIVATE_DIR"]) / "image.json").read_text())
+          results = report.get("Results")
+          if not isinstance(results, list) or not results:
+              raise SystemExit("Incomplete image report")
+          classes = Counter(row.get("Class") for row in results)
+          if not classes["os-pkgs"] or not classes["lang-pkgs"]:
+              raise SystemExit("Missing OS or language package scan results")
+          counts = Counter()
+          fixable = Counter()
+          for row in results:
+              for finding in row.get("Vulnerabilities") or []:
+                  severity = finding.get("Severity", "UNKNOWN").upper()
+                  counts[severity] += 1
+                  if finding.get("FixedVersion"):
+                      fixable[severity] += 1
+          import re
+          # Public advisory identifiers and package coordinates only; no image paths,
+          # vulnerability descriptions, URLs, environment, or raw report.
+          def safe(value):
+              value = str(value or "")
+              return value if re.fullmatch(r"[A-Za-z0-9_+.:~@/-]{1,160}", value) else "UNAVAILABLE"
+          critical_high = set()
+          by_class = Counter()
+          for row in results:
+              for finding in row.get("Vulnerabilities") or []:
+                  severity = finding.get("Severity", "UNKNOWN").upper()
+                  by_class[(safe(row.get("Class")), severity)] += 1
+                  if severity in ("HIGH", "CRITICAL"):
+                      critical_high.add((safe(row.get("Class")), severity,
+                                         safe(finding.get("VulnerabilityID")),
+                                         safe(finding.get("PkgName")),
+                                         safe(finding.get("InstalledVersion")),
+                                         safe(finding.get("FixedVersion"))))
+          print(json.dumps({"severity_by_class": {"%s:%s" % k: v for k,v in sorted(by_class.items())},
+                            "unique_high_critical_coordinates": len(critical_high)}, sort_keys=True))
+          for kind, severity, advisory, package, installed, fixed in sorted(critical_high):
+              print(json.dumps({"class": kind, "severity": severity, "advisory": advisory,
+                                "package": package, "installed": installed, "fixed": fixed}, sort_keys=True))
+          print(json.dumps({"target": os.environ["TARGET"], "result_classes": dict(classes),
+                            "severity_counts": dict(counts), "fixable_counts": dict(fixable)}, sort_keys=True))
+          remaining = sum(1 for row in results for finding in row.get("Vulnerabilities") or []
+                          if finding.get("VulnerabilityID") == "CVE-2026-0994" and finding.get("PkgName") == "protobuf")
+          print("protobuf CVE-2026-0994 remaining matches:", remaining)
+          if remaining:
+              raise SystemExit("Targeted protobuf remediation not verified")
+          # This is a scoped vulnerability gate, not independent release clearance.
+          if counts["CRITICAL"] or counts["HIGH"]:
+              raise SystemExit("HIGH/CRITICAL findings require adjudication")
+          PY
+      - name: Inspect OCR OpenCV provider contract on the scanned image
+        if: ${{ !cancelled() && matrix.target == 'ocr' && steps.build_exact_cpu_image.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt=no-new-privileges \
+            --entrypoint dpkg-query poster-security:ocr -W \
+            '-f=${Package}\t${Version}\t${Depends}\n' \
+            libgl1 libglx0 libglx-mesa0 libllvm19 libxml2 libx11-xcb1
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt=no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,noexec,size=64m --env PYTHONDONTWRITEBYTECODE=1 \
+            --entrypoint python -i poster-security:ocr - <<'PY'
+          """Validation-only OCR dependency/ELF contract. No model initialization."""
+          from __future__ import annotations
+
+          import importlib
+          import importlib.metadata as metadata
+          import json
+          import subprocess
+          import sys
+          import tomllib
+          from collections import defaultdict
+          from pathlib import Path
+
+          from packaging.requirements import Requirement
+          from packaging.utils import canonicalize_name
+
+          CV2_PROVIDERS = frozenset({
+              "opencv-python", "opencv-python-headless",
+              "opencv-contrib-python", "opencv-contrib-python-headless",
+          })
+          EXPECTED = {
+              "paddleocr": "3.3.0",
+              "paddlex": "3.3.13",
+              "opencv-contrib-python": "4.10.0.84",
+          }
+
+
+          class ContractError(Exception):
+              """Error codes are fixed, with no input contents or paths."""
+
+
+          def require(condition, code):
+              if not condition:
+                  raise ContractError(code)
+
+
+          def verify_lock(lock):
+              packages = lock["package"]
+              for name, version in EXPECTED.items():
+                  rows = [row for row in packages if row["name"] == name]
+                  require(len(rows) == 1 and rows[0]["version"] == version, "LOCK_VERSION")
+              ocr, = [row for row in packages if row["name"] == "paddleocr"]
+              px, = [row for row in packages if row["name"] == "paddlex"]
+              require(any(dep["name"] == "paddlex" and "ocr-core" in dep.get("extra", [])
+                          for dep in ocr["dependencies"]), "LOCK_OCR_EDGE")
+              require({dep["name"] for dep in px["optional-dependencies"]["ocr-core"]}
+                      & CV2_PROVIDERS == {"opencv-contrib-python"}, "LOCK_CV2_EDGE")
+
+
+          def verify_metadata(distributions):
+              by_name = defaultdict(list)
+              for dist in distributions:
+                  name = dist.metadata.get("Name")
+                  if name:
+                      by_name[canonicalize_name(name)].append(dist)
+              providers = set(by_name) & CV2_PROVIDERS
+              require(providers == {"opencv-contrib-python"}, "CV2_PROVIDER_SET")
+              for name, version in EXPECTED.items():
+                  matches = by_name[name]
+                  require(len(matches) == 1, "DIST_CARDINALITY")
+                  require(matches[0].version == version, "DIST_VERSION")
+              px = by_name["paddlex"][0]
+              specs = [Requirement(raw) for raw in (px.requires or [])]
+              active = [spec for spec in specs if canonicalize_name(spec.name) in CV2_PROVIDERS
+                        and (spec.marker is None or spec.marker.evaluate({"extra": "ocr-core"}))]
+              require(len(active) == 1 and canonicalize_name(active[0].name) == "opencv-contrib-python",
+                      "PADDLEX_CV2_REQUIREMENT")
+              require(str(active[0].specifier) == "==4.10.0.84" and active[0].url is None,
+                      "PADDLEX_CV2_PIN")
+              return by_name["opencv-contrib-python"][0]
+
+
+          def verify_cv2_runtime(provider):
+              cv2 = importlib.import_module("cv2")
+              actual = Path(cv2.__file__).resolve(strict=True)
+              owners = [Path(provider.locate_file(entry)).resolve(strict=True)
+                        for entry in (provider.files or []) if str(entry) == "cv2/__init__.py"]
+              require(owners == [actual], "CV2_MODULE_ORIGIN")
+              require(cv2.__version__ == "4.10.0", "CV2_NATIVE_VERSION")
+              binaries = [Path(provider.locate_file(entry)).resolve(strict=True)
+                          for entry in (provider.files or [])
+                          if str(entry).startswith("cv2/") and Path(str(entry)).name.startswith("cv2.")
+                          and str(entry).endswith(".so")]
+              require(len(binaries) == 1, "CV2_ELF_CARDINALITY")
+              proc = subprocess.run(["ldd", str(binaries[0])], capture_output=True, text=True,
+                                    timeout=15, check=False)
+              require(proc.returncode == 0, "CV2_LDD_FAILED")
+              missing = sum("not found" in line for line in proc.stdout.splitlines())
+              require(missing == 0, "CV2_ELF_MISSING")
+              return {"linked_libGL": any("libGL.so." in line for line in proc.stdout.splitlines()),
+                      "missing_elf_dependencies": missing}
+
+
+          def main():
+              result = {"validation_only": True, "publication_authorized": False,
+                        "headless_migration_verified": False, "model_inference": "NOT_RUN"}
+              try:
+                  with Path("/app/uv.lock").open("rb") as f:
+                      verify_lock(tomllib.load(f))
+                  provider = verify_metadata(metadata.distributions())
+                  result.update(verify_cv2_runtime(provider))
+              except ContractError as error:
+                  result.update(status="FAIL", code=str(error))
+                  print(json.dumps(result, sort_keys=True))
+                  return 1
+              except Exception:
+                  result.update(status="FAIL", code="UNEXPECTED_ENVIRONMENT_OR_METADATA")
+                  print(json.dumps(result, sort_keys=True))
+                  return 1
+              result.update(status="PASS", versions=EXPECTED)
+              print(json.dumps(result, sort_keys=True))
+              return 0
+
+
+          if __name__ == "__main__":
+              sys.exit(main())
+          PY
+
+  ocr-wheelhouse-reproducibility:
+    if: github.event.label.name == 'ci:ocr-wheelhouse-reproducibility'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    env:
+      CANDIDATE_IMAGE: poster-ocr-wheelhouse:validation
+      BASELINE_IMAGE: poster-ocr-original:validation
+      PYTHON_DOWNLOAD_IMAGE: docker.io/library/python:3.12.16-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 30cdb95c2edee26bdcd56a87a4288a3de8e9c4d0
+          persist-credentials: false
+      - name: Download five exact wheels from their existing separate indexes (no models)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 30cdb95c2edee26bdcd56a87a4288a3de8e9c4d0
+          test "$(git rev-parse HEAD^{tree})" = d841b6d152d7d00cdf07f3bf800fa8a24b70be51
+          test "$(uname -m)" = x86_64
+          mkdir -p "$RUNNER_TEMP/ocr-wheelhouse/vendor" "$RUNNER_TEMP/ocr-wheelhouse/pypi"
+          docker run --rm --platform linux/amd64 \
+            -e PIP_CONFIG_FILE=/dev/null \
+            -v "$RUNNER_TEMP/ocr-wheelhouse/vendor:/out" "$PYTHON_DOWNLOAD_IMAGE" \
+            python -m pip --isolated --disable-pip-version-check download \
+            --no-cache-dir --only-binary=:all: --no-deps --dest /out \
+            --index-url https://www.paddlepaddle.org.cn/packages/stable/cpu/ \
+            paddlepaddle==3.2.0 networkx==3.6.1 opt-einsum==3.3.0 safetensors==0.7.0
+          docker run --rm --platform linux/amd64 \
+            -e PIP_CONFIG_FILE=/dev/null \
+            -v "$RUNNER_TEMP/ocr-wheelhouse/pypi:/out" "$PYTHON_DOWNLOAD_IMAGE" \
+            python -m pip --isolated --disable-pip-version-check download \
+            --no-cache-dir --only-binary=:all: --no-deps --dest /out \
+            --index-url https://pypi.org/simple protobuf==6.33.6
+      - name: Bind exact fetched bytes and metadata to validation wheelhouse
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/ocr-wheelhouse" <<'PY'
+          import email
+          import hashlib
+          import json
+          import re
+          import sys
+          import zipfile
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+          expected = {
+              "vendor": {"paddlepaddle": "3.2.0", "networkx": "3.6.1",
+                         "opt-einsum": "3.3.0", "safetensors": "0.7.0"},
+              "pypi": {"protobuf": "6.33.6"},
+          }
+          # Observed in validation run 47048753408; independent upstream attestation still pending.
+          pinned = {
+              "networkx": (
+                  "networkx-3.6.1-py3-none-any.whl",
+                  "d47fbf302e7d9cbbb9e2555a0d267983d2aa476bac30e90dfbe5669bd57f3762", 2068504),
+              "opt-einsum": (
+                  "opt_einsum-3.3.0-py3-none-any.whl",
+                  "2455e59e3947d3c275477df7f5205b30635e266fe6dc300e3d9f9646bfcea147", 65486),
+              "paddlepaddle": (
+                  "paddlepaddle-3.2.0-cp312-cp312-linux_x86_64.whl",
+                  "2c17f675a25ebd0675f703f7b82777ea92db0c360bd55a5c6b2dfaad7bc3f260", 189034109),
+              "safetensors": (
+                  "safetensors-0.7.0-cp38-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+                  "dac7252938f0696ddea46f5e855dd3138444e82236e3be475f54929f0c510d48", 507152),
+              "protobuf": (
+                  "protobuf-6.33.6-cp39-abi3-manylinux2014_x86_64.whl",
+                  "e9db7e292e0ab79dd108d7f1a94fe31601ce1ee3f7b79e0692043423020b0593", 323436),
+          }
+          rows = []
+          requirements = []
+          for source, names in expected.items():
+              seen = set()
+              files = sorted((root / source).iterdir())
+              assert len(files) == len(names)
+              for wheel in files:
+                  assert wheel.is_file() and wheel.suffix == ".whl" and not wheel.is_symlink()
+                  with zipfile.ZipFile(wheel) as z:
+                      metadata = [n for n in z.namelist()
+                                  if n.endswith(".dist-info/METADATA") and n.count("/") == 1]
+                      assert len(metadata) == 1 and z.getinfo(metadata[0]).file_size < 2_000_000
+                      msg = email.message_from_bytes(z.read(metadata[0]))
+                  name = re.sub(r"[-_.]+", "-", msg["Name"].lower())
+                  version = msg["Version"]
+                  assert name in names and names[name] == version and name not in seen
+                  seen.add(name)
+                  assert re.fullmatch(r"[A-Za-z0-9_.+-]+\.whl", wheel.name)
+                  # Hash the exact selected artifact, not a same-version mirror wheel.
+                  h = hashlib.sha256()
+                  with wheel.open("rb") as f:
+                      for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                          h.update(chunk)
+                  digest = h.hexdigest()
+                  assert (wheel.name, digest, wheel.stat().st_size) == pinned[name], f"artifact drift: {name}"
+                  requirements.append(f"{name}=={version} --hash=sha256:{digest}")
+                  rows.append({"name": name, "version": version, "file": wheel.name,
+                               "source_index": source, "sha256": digest, "bytes": wheel.stat().st_size,
+                               "requires_dist": msg.get_all("Requires-Dist", []),
+                               "license_expression": msg.get("License-Expression")})
+              assert seen == set(names)
+          (root / "requirements.txt").write_text("\n".join(sorted(requirements)) + "\n")
+          # A deliberately wrong hash on a small public wheel proves the install rejects drift.
+          (root / "bad-hash.txt").write_text("networkx==3.6.1 --hash=sha256:" + "0" * 64 + "\n")
+          print("OCR_WHEELHOUSE_RECEIPT=" + json.dumps(rows, sort_keys=True))
+          print("Five previously observed SHA256 values matched; not independent vendor attestation.")
+          PY
+      - name: Build unchanged frozen OCR baseline and isolated hash-locked candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/ocr-candidate.Dockerfile" <<'PY'
+          from pathlib import Path
+          import sys
+
+          original = Path("Dockerfile").read_text()
+          start = "RUN uv sync --locked --no-dev --extra ocr --extra raster "
+          end = "ENV HOME=/home/poster OMP_NUM_THREADS=2"
+          assert original.count(start) == original.count(end) == 1
+          i, j = original.index(start), original.index(end)
+          old = original[i:j]
+          assert "paddlepaddle==3.2.0 --index-url https://www.paddlepaddle.org.cn/packages/stable/cpu/" in old
+          assert "https://pypi.org/simple protobuf==6.33.6" in old
+          new = """RUN uv sync --locked --no-dev --extra ocr --extra raster
+          RUN --network=none --mount=type=bind,from=wheelhouse,target=/wheelhouse,ro uv --offline --no-cache venv --python /app/.venv/bin/python /tmp/hash-probe && if uv --offline --no-cache pip install --python /tmp/hash-probe/bin/python --no-index --find-links /wheelhouse/vendor --no-deps --require-hashes -r /wheelhouse/bad-hash.txt > /tmp/hash-rejection.log 2>&1; then exit 1; fi && grep -Ei 'hash mismatch|hashes.*do not match|hashes.*did not match|hash.*verification failed|hashes? (were|was) not (as )?expected' /tmp/hash-rejection.log && rm -rf /tmp/hash-probe /tmp/hash-rejection.log
+          RUN --network=none --mount=type=bind,from=wheelhouse,target=/wheelhouse,ro uv --offline --no-cache pip install --python .venv/bin/python --no-index --find-links /wheelhouse/vendor --find-links /wheelhouse/pypi --no-deps --require-hashes -r /wheelhouse/requirements.txt && uv --offline --no-cache pip check --python .venv/bin/python && uv --offline --no-cache sync --locked --no-dev --extra ocr --extra raster --inexact --check
+          """
+          candidate = original[:i] + new + original[j:]
+          import_check = 'RUN python -c "import cairosvg, paddle, paddleocr;'
+          assert candidate.count(import_check) == 1
+          candidate = candidate.replace(import_check, 'RUN --network=none DISABLE_MODEL_SOURCE_CHECK=True python -c "import cairosvg, paddle, paddleocr;')
+          Path(sys.argv[1]).write_text(candidate)
+          PY
+          docker build --platform linux/amd64 --target ocr --progress plain -t "$BASELINE_IMAGE" .
+          docker build --platform linux/amd64 --target ocr --progress plain \
+            --build-context "wheelhouse=$RUNNER_TEMP/ocr-wheelhouse" \
+            -f "$RUNNER_TEMP/ocr-candidate.Dockerfile" -t "$CANDIDATE_IMAGE" .
+      - name: Compare original and candidate with the same offline import and vendor ownership probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/ocr-differential"
+          mkdir -p "$work"
+          cat > "$work/probe.py" <<'PY'
+          """Validation-only probe. No model initialization or inference."""
+          import base64
+          import hashlib
+          import importlib
+          import importlib.metadata as md
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          import sysconfig
+          import tomllib
+          from importlib.machinery import PathFinder
+          from pathlib import Path
+
+          SITE = Path(sysconfig.get_path("purelib")).resolve(strict=True)
+          VENDOR = SITE / "setuptools/_vendor"
+          EXTRA = {"paddlepaddle": "3.2.0", "networkx": "3.6.1", "opt-einsum": "3.3.0",
+                   "safetensors": "0.7.0", "protobuf": "6.33.6"}
+
+          def location(path):
+              if path is None:
+                  return None
+              p = Path(path).resolve()
+              try:
+                  return p.relative_to(SITE).as_posix()
+              except ValueError:
+                  return "absolute:" + str(p)
+
+          def distributions(items=None):
+              result = {}
+              repeated = 0
+              for d in md.distributions() if items is None else items:
+                  assert isinstance(d, md.PathDistribution)
+                  physical = Path(d._path).resolve(strict=True)
+                  name = re.sub(r"[-_.]+", "-", d.metadata["Name"].lower())
+                  key = (name, d.version, physical)
+                  if key in result:
+                      repeated += 1
+                  result[key] = d
+              return result, repeated
+
+          def verified_vendor(key, record):
+              name, version, path = key
+              metadata = path / "METADATA"
+              assert path.parent == VENDOR and metadata.is_file(), f"non-vendor additional metadata: {name}"
+              entry = record.get(metadata)
+              assert entry is not None and entry.hash is not None and entry.hash.mode == "sha256", f"missing setuptools RECORD entry: {name}"
+              data = metadata.read_bytes()
+              sha = hashlib.sha256(data)
+              actual = base64.urlsafe_b64encode(sha.digest()).decode().rstrip("=")
+              assert actual == entry.hash.value, f"vendor metadata digest mismatch: {name}"
+              return {"name": name, "version": version, "location": location(path),
+                      "owner": "setuptools", "record_sha256_verified": True, "metadata_sha256": sha.hexdigest()}
+
+          def spec_origin(name):
+              spec = PathFinder.find_spec(name, sys.path)
+              if spec is None:
+                  return None
+              return {"origin": location(spec.origin) if spec.origin else None,
+                      "search": [location(p) for p in spec.submodule_search_locations or []]}
+
+          def loaded_origin(name):
+              module = sys.modules.get(name)
+              if module is None:
+                  return None
+              return {"file": location(getattr(module, "__file__", None)),
+                      "path": [location(p) for p in getattr(module, "__path__", [])]}
+
+          def inventory(keys):
+              return [{"name": n, "version": v, "location": location(p)} for n,v,p in sorted(keys)]
+
+          def main():
+              top, top_repeat = distributions(md.distributions(path=[str(SITE)]))
+              before, repeated = distributions()
+              assert top_repeat == repeated == 0 and set(top) == set(before)
+              installed = {n:v for n,v,p in top}
+              assert len(installed) == len(top) == 102
+              lock = {r["name"]:r["version"] for r in tomllib.loads(Path("/app/uv.lock").read_text())["package"]}
+              assert {n:v for n,v in installed.items() if n not in lock} == EXTRA
+              assert len(set(installed) & set(lock)) == 97
+              assert all(lock[n] == v for n,v in installed.items() if n in lock)
+              sd = md.distribution("setuptools")
+              record = {Path(sd.locate_file(f)).resolve():f for f in sd.files or []}
+              modules = sorted(n for n in md.packages_distributions() if n.isidentifier())
+              assert {"cv2","paddle","paddleocr","cairosvg","packaging"} <= set(modules)
+              initial_resolution = {n:spec_origin(n) for n in modules}
+              stages = []
+              for stage in ("before","cv2","paddle","paddleocr","cairosvg"):
+                  if stage != "before":
+                      importlib.import_module(stage)
+                  discovered, repeated = distributions()
+                  top_after, top_repeat = distributions(md.distributions(path=[str(SITE)]))
+                  assert not repeated and not top_repeat and set(top_after) == set(top), f"top-level metadata drift: {stage}"
+                  assert set(top) <= set(discovered), f"lost installed metadata: {stage}"
+                  additions = [verified_vendor(k, record) for k in sorted(set(discovered)-set(top))]
+                  resolution = {n:spec_origin(n) for n in modules}
+                  changes = {n:{"before":initial_resolution[n],"now":resolution[n]} for n in modules if initial_resolution[n]!=resolution[n]}
+                  # Never silently accept shadowing of a previously discoverable top-level import.
+                  assert not changes, f"top-level PathFinder resolution changed: {stage}: {sorted(changes)}"
+                  stages.append({"stage":stage,"physical_metadata_count":len(discovered),
+                      "distinct_distribution_names":len({k[0] for k in discovered}),
+                      "owned_vendor_additions":additions,"pathfinder_changes":changes,
+                      "loaded_packaging":loaded_origin("packaging"),"pathfinder_packaging":resolution["packaging"],
+                      "sys_path":[location(p) for p in sys.path]})
+              import cv2, paddle, paddleocr, cairosvg
+              cv_names = {"opencv-python", "opencv-python-headless", "opencv-contrib-python", "opencv-contrib-python-headless"}
+              assert set(installed)&cv_names == {"opencv-contrib-python"}
+              assert installed["opencv-contrib-python"]=="4.10.0.84" and cv2.__version__=="4.10.0"
+              provider=md.distribution("opencv-contrib-python")
+              assert Path(cv2.__file__).resolve() == Path(provider.locate_file("cv2/__init__.py")).resolve()
+              bins=[Path(provider.locate_file(f)) for f in provider.files if str(f).startswith("cv2/") and f.name.startswith("cv2.") and f.name.endswith(".so")]
+              assert len(bins)==1
+              ldd=subprocess.run(["ldd",str(bins[0])],check=True,capture_output=True,text=True,timeout=15)
+              assert "not found" not in ldd.stdout and "not found" not in ldd.stderr
+              assert paddle.__version__=="3.2.0" and paddleocr.__version__=="3.3.0"
+              assert cairosvg.__version__=="2.9.1" and os.getuid()==10001
+              result={"top_level":inventory(top),"setuptools_version":sd.version,
+                      "top_level_module_count":len(modules),"initial_resolution":initial_resolution,
+                      "stages":stages,"cv2_provider":"opencv-contrib-python","missing_elf_dependencies":0,
+                      "uid":os.getuid(),"model_inference":"NOT_RUN"}
+              print("OCR_DIFFERENTIAL_RECEIPT="+json.dumps(result, sort_keys=True),flush=True)
+
+          if __name__ == "__main__":
+              main()
+          PY
+          cat > "$work/compare.py" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          def compare(baseline, candidate):
+              # Equal installed names are not enough. Compare the physical metadata and all measured import stages.
+              if baseline != candidate:
+                  differences = sorted(k for k in set(baseline)|set(candidate) if baseline.get(k)!=candidate.get(k))
+                  raise ValueError("baseline/candidate evidence differs: "+", ".join(differences))
+              if len(baseline["top_level"]) != 102:
+                  raise ValueError("unexpected installed count")
+              stages=baseline["stages"]
+              if [s["stage"] for s in stages] != ["before","cv2","paddle","paddleocr","cairosvg"]:
+                  raise ValueError("missing stages")
+              if any(s["pathfinder_changes"] for s in stages):
+                  raise ValueError("top-level import resolution changed")
+              for s in stages:
+                  if any(a.get("owner")!="setuptools" or not a.get("record_sha256_verified") for a in s["owned_vendor_additions"]):
+                      raise ValueError("unowned or unverified additional metadata")
+                  if s["physical_metadata_count"] != 102+len(s["owned_vendor_additions"]):
+                      raise ValueError("unaccounted physical metadata")
+              if not stages[2]["owned_vendor_additions"]:
+                  raise ValueError("prior observed vendor exposure not reproduced")
+              return {"status":"PASS_BASELINE_EQUIVALENT","publication_authorized":False,
+                      "model_inference":"NOT_RUN","top_level_distributions":102,
+                      "top_level_module_count":baseline["top_level_module_count"],
+                      "setuptools_version":baseline["setuptools_version"],
+                      "stages":[{k:s[k] for k in ("stage","physical_metadata_count","distinct_distribution_names","owned_vendor_additions","loaded_packaging","pathfinder_packaging")} for s in stages]}
+
+          def load(path):
+              rows=[json.loads(line.split("OCR_DIFFERENTIAL_RECEIPT=",1)[1]) for line in Path(path).read_text().splitlines() if line.startswith("OCR_DIFFERENTIAL_RECEIPT=")]
+              if len(rows)!=1:
+                  raise ValueError("missing or multiple probe receipts")
+              return rows[0]
+
+          if __name__=="__main__":
+              print("OCR_DIFFERENTIAL_RESULT="+json.dumps(compare(load(sys.argv[1]),load(sys.argv[2])),sort_keys=True))
+          PY
+          for image in "$BASELINE_IMAGE" "$CANDIDATE_IMAGE"; do
+            docker run --rm --network none --entrypoint uv "$image" --offline --no-cache pip check --python /app/.venv/bin/python
+            docker run --rm --network none --entrypoint uv "$image" --offline --no-cache sync --locked --no-dev --extra ocr --extra raster --inexact --check
+            role=baseline
+            if [ "$image" = "$CANDIDATE_IMAGE" ]; then role=candidate; fi
+            docker run --rm -i --network none --cap-drop ALL --security-opt no-new-privileges \
+              -e DISABLE_MODEL_SOURCE_CHECK=True --entrypoint /app/.venv/bin/python "$image" - < "$work/probe.py" | tee "$work/$role.log"
+          done
+          python3 "$work/compare.py" "$work/baseline.log" "$work/candidate.log"
+          git diff --exit-code HEAD --
+          test "$(git rev-parse HEAD^{tree})" = d841b6d152d7d00cdf07f3bf800fa8a24b70be51
+      - name: Remove isolated validation files and image
+        if: always()
+        shell: bash
+        run: |
+          docker image rm "$CANDIDATE_IMAGE" "$BASELINE_IMAGE" || true
+          sudo rm -rf "$RUNNER_TEMP/ocr-wheelhouse" "$RUNNER_TEMP/ocr-candidate.Dockerfile" "$RUNNER_TEMP/ocr-differential"
