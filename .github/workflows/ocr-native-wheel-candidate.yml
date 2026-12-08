@@ -1,0 +1,235 @@
+name: OCR native wheel candidate (validation only)
+
+# Deliberate bounded CPU experiment; no product lock changes or published wheel.
+on:
+  pull_request:
+    types: [labeled]
+    paths:
+      - .github/workflows/ocr-native-wheel-candidate.yml
+
+permissions:
+  contents: read
+
+jobs:
+  opencv-no-ffmpeg:
+    if: >-
+      ${{ github.event_name == 'pull_request' &&
+          github.event.action == 'labeled' &&
+          github.event.label.name == 'ci:ocr-opencv-no-ffmpeg' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.head.ref == 'validation/release-security-preflight-d18c03d' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      SOURCE_SHA: 65cf18871f16322a168e9057fdafda7e77447b94
+      OPENCV_SDIST_SHA: 4a3eae0ed9cadf1abe9293a6938a25a540e2fd6d7fc308595caa5896c8b36a0c
+      NUMPY_WHEEL_SHA: fbde6962867ee75b48b0ee29b2b9372ec5d617799dbaf38e82dc0596f2f7738a
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: 65cf18871f16322a168e9057fdafda7e77447b94
+          persist-credentials: false
+      - name: Verify exact source and download only locked public build inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = afcbf00614b2d3783b055d0e0064669beba3f3e3
+          test "$(uname -m)" = x86_64
+          # This is a native compile experiment; fail without adequate runner disk.
+          test "$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')" -ge 8388608
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/ocr-native-probe.XXXXXXXX")"
+          printf 'NATIVE_PROBE_DIR=%s\n' "$work" >> "$GITHUB_ENV"
+          mkdir "$work/context" "$work/inputs" "$work/output" "$work/evidence"
+          # Verify these specific coordinates against the exact source lock. No other indexes or model files.
+          python3 - <<'PY'
+          import os
+          import tomllib
+          from pathlib import Path
+
+          packages = {p["name"]: p for p in tomllib.loads(Path("uv.lock").read_text())["package"]}
+          cv, np = packages["opencv-contrib-python"], packages["numpy"]
+          assert cv["version"] == "4.10.0.84" and np["version"] == "2.5.4"
+          assert cv["sdist"]["hash"] == "sha256:" + os.environ["OPENCV_SDIST_SHA"]
+          assert cv["sdist"]["url"] == (
+              "https://files.pythonhosted.org/packages/1d/33/7b8ec6c4d45e678b26297e4a5e76464a93033a9adcc8c17eac01097065f6/"
+              "opencv-contrib-python-4.10.0.84.tar.gz"
+          )
+          matches = [w for w in np["wheels"] if w["hash"] == "sha256:" + os.environ["NUMPY_WHEEL_SHA"]]
+          assert len(matches) == 1
+          assert matches[0]["url"] == (
+              "https://files.pythonhosted.org/packages/43/a3/c799c62e19c337e6d3770b08e475887fb30ce8477d3c09efca6b2f0228a6/"
+              "numpy-2.5.4-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl"
+          )
+          print("Exact locked public input coordinates verified.")
+          PY
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --max-time 180 --max-filesize 160000000 \
+            'https://files.pythonhosted.org/packages/1d/33/7b8ec6c4d45e678b26297e4a5e76464a93033a9adcc8c17eac01097065f6/opencv-contrib-python-4.10.0.84.tar.gz' \
+            -o "$work/inputs/opencv-contrib-python-4.10.0.84.tar.gz"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --max-time 120 --max-filesize 50000000 \
+            'https://files.pythonhosted.org/packages/43/a3/c799c62e19c337e6d3770b08e475887fb30ce8477d3c09efca6b2f0228a6/numpy-2.5.4-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl' \
+            -o "$work/inputs/numpy-2.5.4-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl"
+          (cd "$work/inputs" && printf '%s  %s\n' "$OPENCV_SDIST_SHA" opencv-contrib-python-4.10.0.84.tar.gz "$NUMPY_WHEEL_SHA" numpy-2.5.4-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl | sha256sum --check)
+      - name: Prepare isolated CPU compilation toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$NATIVE_PROBE_DIR"
+          cat > "$work/context/Dockerfile" <<'DOCKER'
+          FROM python:3.12.16-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+          RUN apt-get update && apt-get install -y --no-install-recommends \
+                build-essential cmake ninja-build pkg-config binutils ca-certificates \
+              && rm -rf /var/lib/apt/lists/*
+          RUN python -m venv /opt/toolchain && mkdir /opt/build-wheels \
+              && /opt/toolchain/bin/python -m pip --isolated --disable-pip-version-check download \
+                --no-cache-dir --only-binary=:all: --no-deps --index-url https://pypi.org/simple --dest /opt/build-wheels \
+                pip==25.1.1 setuptools==59.2.0 wheel==0.45.1 scikit-build==0.18.1 packaging==25.0 distro==1.9.0 \
+              && (cd /opt/build-wheels && sha256sum *.whl > SHA256SUMS) \
+              && /opt/toolchain/bin/python -m pip --isolated --disable-pip-version-check install \
+                --no-index --find-links /opt/build-wheels --no-deps \
+                pip==25.1.1 setuptools==59.2.0 wheel==0.45.1 scikit-build==0.18.1 packaging==25.0 distro==1.9.0
+          DOCKER
+          docker build --platform linux/amd64 --tag poster-ocr-opencv-probe:local "$work/context"
+          docker image inspect --format '{{.Id}}' poster-ocr-opencv-probe:local > "$work/evidence/toolchain-image.txt"
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+            poster-ocr-opencv-probe:local sh -ec 'python -V; cmake --version | head -1; g++ --version | head -1; ninja --version; cat /opt/build-wheels/SHA256SUMS; dpkg-query -W | sort' \
+            > "$work/evidence/toolchain-inventory.txt"
+          # Build tool versions and fetched wheel hashes are evidence, not a fully pre-pinned build toolchain.
+      - name: Compile candidate offline and validate the wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$NATIVE_PROBE_DIR"
+          cat > "$work/inputs/build.sh" <<'SH'
+          #!/bin/bash
+          set -euo pipefail
+          export HOME=/tmp PIP_CONFIG_FILE=/dev/null PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_INDEX=1
+          export CI_BUILD=0 ENABLE_CONTRIB=1 ENABLE_HEADLESS=0 ENABLE_JAVA=0
+          # A deliberately limited OCR-image compatibility candidate, NOT the full upstream contrib feature set.
+          export CMAKE_ARGS="-DWITH_FFMPEG=OFF -DWITH_GSTREAMER=OFF -DWITH_QT=OFF -DWITH_GTK=OFF -DWITH_IPP=OFF -DWITH_ITT=OFF -DWITH_OPENCL=OFF -DWITH_ADE=OFF -DBUILD_opencv_gapi=OFF -DBUILD_LIST=core,imgproc,imgcodecs,videoio,highgui,features2d,calib3d,dnn,flann,photo,objdetect,ml,python3,ximgproc -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF -DBUILD_DOCS=OFF"
+          export CMAKE_BUILD_PARALLEL_LEVEL=4 CMAKE_GENERATOR=Ninja
+          printf '%s\n' "$CMAKE_ARGS" > /work/evidence/cmake-args.txt
+          cd /work/output
+          python -m venv --system-site-packages build-env
+          # Copy the explicitly versioned build tool packages from the prepared image, not an index.
+          build-env/bin/python -m pip --isolated --disable-pip-version-check install \
+            --no-index --no-deps --find-links /opt/build-wheels \
+            pip==25.1.1 setuptools==59.2.0 wheel==0.45.1 scikit-build==0.18.1 packaging==25.0 distro==1.9.0
+          build-env/bin/python -m pip --isolated --disable-pip-version-check install --no-index --no-deps \
+            /work/inputs/numpy-2.5.4-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
+          # No network, no implicit dependency resolution and no model download.
+          mkdir wheelhouse
+          build-env/bin/python -m pip --isolated --disable-pip-version-check wheel --no-build-isolation --no-deps --no-index \
+            --wheel-dir wheelhouse /work/inputs/opencv-contrib-python-4.10.0.84.tar.gz
+          shopt -s nullglob
+          wheels=(wheelhouse/*.whl)
+          test "${#wheels[@]}" -eq 1
+          wheel="${wheels[0]}"
+          python /work/inputs/validate-wheel.py "$wheel"
+          python -m venv runtime-env
+          runtime-env/bin/python -m pip --isolated --disable-pip-version-check install --no-deps --no-index \
+            /work/inputs/numpy-2.5.4-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl "$wheel"
+          runtime-env/bin/python -m pip check
+          runtime-env/bin/python /work/inputs/probe-runtime.py "$wheel"
+          SH
+          cat > "$work/inputs/validate-wheel.py" <<'PY'
+          import email
+          import re
+          import sys
+          import zipfile
+          from pathlib import Path, PurePosixPath
+
+          wheel = Path(sys.argv[1])
+          forbidden = re.compile(r"(^|[-_])(?:ffmpeg|libavcodec|libavformat|libavutil|libavfilter|libavdevice|libswresample|libswscale)(?:[-_.]|$)", re.I)
+
+          with zipfile.ZipFile(wheel) as archive:
+              names = archive.namelist()
+              assert len(names) == len(set(names)) and archive.testzip() is None
+              assert all(not PurePosixPath(n).is_absolute() and ".." not in PurePosixPath(n).parts for n in names)
+              metadata = [n for n in names if n.endswith(".dist-info/METADATA")]
+              assert len(metadata) == 1
+              fields = email.message_from_bytes(archive.read(metadata[0]))
+              assert fields["Name"].lower().replace("_", "-") == "opencv-contrib-python"
+              assert fields["Version"] == "4.10.0.84"
+              assert any(n.startswith("cv2/") and ".so" in n for n in names)
+              assert not any(forbidden.search(PurePosixPath(n).name) for n in names)
+          print("WHEEL_METADATA_AND_MEMBER_CHECK=PASS")
+          PY
+          cat > "$work/inputs/probe-runtime.py" <<'PY'
+          import hashlib
+          import importlib.metadata as metadata
+          import json
+          import re
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          import cv2
+          import numpy as np
+
+          assert metadata.version("opencv-contrib-python") == "4.10.0.84"
+          assert cv2.__version__ == "4.10.0" and np.__version__ == "2.5.4"
+          info = cv2.getBuildInformation()
+          assert re.search(r"^\s*FFMPEG:\s+NO\s*$", info, re.M | re.I)
+          assert not cv2.videoio_registry.hasBackend(cv2.CAP_FFMPEG)
+          forbidden = re.compile(r"ffmpeg|libavcodec|libavformat|libavutil|libavfilter|libavdevice|libswresample|libswscale", re.I)
+          native = []
+          dist = metadata.distribution("opencv-contrib-python")
+          for entry in dist.files or ():
+              if not re.search(r"\.so(?:\.|$)", entry.name):
+                  continue
+              path = Path(dist.locate_file(entry))
+              assert path.is_file()
+              native.append(path)
+              elf = subprocess.run(["readelf", "-d", str(path)], capture_output=True, text=True, check=True).stdout
+              linked = subprocess.run(["ldd", str(path)], capture_output=True, text=True, check=True).stdout
+              assert not forbidden.search(elf) and not forbidden.search(linked) and "not found" not in linked
+          assert native
+          # Synthetic image-only operations used in OCR preprocessing; no OCR/model invocation.
+          image = np.full((48, 64, 3), 255, dtype=np.uint8)
+          cv2.rectangle(image, (12, 10), (40, 32), (0, 0, 0), -1)
+          gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+          assert gray.shape == (48, 64) and gray[15, 15] == 0
+          _, mask = cv2.threshold(gray, 128, 255, cv2.THRESH_BINARY_INV)
+          contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+          assert len(contours) == 1
+          assert cv2.resize(image, (32, 24)).shape == (24, 32, 3)
+          points = np.float32([[0, 0], [63, 0], [0, 47], [63, 47]])
+          matrix = cv2.getPerspectiveTransform(points, points)
+          assert np.array_equal(cv2.warpPerspective(image, matrix, (64, 48)), image)
+          ok, encoded = cv2.imencode(".png", image)
+          assert ok and np.array_equal(cv2.imdecode(encoded, cv2.IMREAD_COLOR), image)
+          assert cv2.ximgproc.thinning(mask).shape == mask.shape
+          assert hasattr(cv2, "dnn")
+          wheel = Path(sys.argv[1])
+          summary = {
+              "scope": "limited_image_preprocessing_only_not_full_opencv_or_paddleocr_compatibility",
+              "release_gate": "HOLD",
+              "source": "65cf18871f16322a168e9057fdafda7e77447b94",
+              "distribution": "opencv-contrib-python", "distribution_version": "4.10.0.84",
+              "opencv_runtime": cv2.__version__, "numpy_runtime": np.__version__,
+              "wheel_name": wheel.name, "wheel_sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
+              "native_files_checked": len(native), "ffmpeg_backend": False, "ffmpeg_dynamic_matches": 0,
+              "image_checks": ["color", "threshold", "contours", "resize", "perspective", "png_roundtrip", "contrib_thinning", "dnn_namespace"],
+              "model_calls": 0, "actual_ocr_verified": False, "full_image_sbom_verified": False,
+          }
+          Path("/work/evidence/summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")
+          print("OCR_NATIVE_WHEEL_PROBE=" + json.dumps(summary, sort_keys=True))
+          PY
+          # The compiler and runtime have neither network access nor GitHub credentials.
+          # Only the isolated probe dir is mounted; no repository, models, Docker socket, or user data.
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+            --user "$(id -u):$(id -g)" --mount "type=bind,source=$work,target=/work" \
+            poster-ocr-opencv-probe:local bash /work/inputs/build.sh
+      - name: Archive diagnostic metadata only (never the wheel or image)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ocr-native-wheel-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ env.NATIVE_PROBE_DIR }}/evidence/toolchain-image.txt
+            ${{ env.NATIVE_PROBE_DIR }}/evidence/toolchain-inventory.txt
+            ${{ env.NATIVE_PROBE_DIR }}/evidence/cmake-args.txt
+            ${{ env.NATIVE_PROBE_DIR }}/evidence/summary.json
+          if-no-files-found: error
+          retention-days: 7
