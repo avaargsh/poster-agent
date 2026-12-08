@@ -374,3 +374,73 @@ jobs:
           if not complete or h != 0 or t != 0 or s != 0:
               sys.exit(1)
           PY
+
+  benchmark-xml-static-differential:
+    if: >-
+      ${{ github.event_name == 'pull_request' &&
+          github.event.action == 'labeled' &&
+          github.event.label.name == 'ci:benchmark-xml-static' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.head.ref == 'validation/release-security-preflight-d18c03d' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: 84d60986a98ba6698375e77ca5c8ee48bfce7ead
+          path: before
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: 3e4d8a7b59b54e1e238215e518beacbfbd36c074
+          path: after
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Recheck exact before and after B314 findings
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C before rev-parse HEAD)" = 84d60986a98ba6698375e77ca5c8ee48bfce7ead
+          test "$(git -C after rev-parse HEAD)" = 3e4d8a7b59b54e1e238215e518beacbfbd36c074
+          test "$(git -C after rev-parse 'HEAD^{tree}')" = f3083077ec0f2611ba2be8a1e6b88c745e39a7f8
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/benchmark-xml-static.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          for target in before after; do
+            set +e
+            (cd "$target" && uvx --python 3.12 --from bandit==1.8.6 bandit -r app scripts evals --ignore-nosec -t B314 -f json -o "$work/$target.json") > "$work/$target.log" 2>&1
+            rc=$?
+            set -e
+            printf '%s\n' "$rc" > "$work/$target.rc"
+          done
+          python3 - "$work" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+          summary = {}
+          try:
+              for target in ("before", "after"):
+                  report = json.loads((root / f"{target}.json").read_text())
+                  findings, errors = report["results"], report["errors"]
+                  assert isinstance(findings, list) and isinstance(errors, list)
+                  rc = int((root / f"{target}.rc").read_text())
+                  assert rc in (0, 1) and (rc == 1) == bool(findings) and not errors
+                  assert report["metrics"]["_totals"]["loc"] > 0
+                  assert all(row["test_id"] == "B314" and row["issue_severity"] == "MEDIUM"
+                             for row in findings)
+                  summary[target] = {"b314_matches": len(findings), "parse_errors": len(errors)}
+                  if target == "before":
+                      assert len(findings) == 1
+                      assert Path(findings[0]["filename"]).as_posix() == "evals/template_brand_benchmark.py"
+                  else:
+                      assert not findings
+          except (OSError, ValueError, AssertionError, KeyError, TypeError):
+              print("BENCHMARK_XML_STATIC=INCOMPLETE_OR_UNEXPECTED")
+              sys.exit(1)
+          print("BENCHMARK_XML_STATIC=" + json.dumps(summary, sort_keys=True))
+          PY
