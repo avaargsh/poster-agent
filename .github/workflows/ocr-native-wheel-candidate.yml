@@ -24,6 +24,9 @@ jobs:
       SOURCE_SHA: 65cf18871f16322a168e9057fdafda7e77447b94
       OPENCV_SDIST_SHA: 4a3eae0ed9cadf1abe9293a6938a25a540e2fd6d7fc308595caa5896c8b36a0c
       NUMPY_WHEEL_SHA: fbde6962867ee75b48b0ee29b2b9372ec5d617799dbaf38e82dc0596f2f7738a
+      # OpenCV 4.10.0 DownloadADE.cmake MD5 and independently published AlmaLinux source SHA-512.
+      ADE_MD5: dbb095a8bf3008e91edbbf45d8d34885
+      ADE_SHA512: f6f87be8932c0c0ca40bec20b750ab3df27dac44f4507211c29c60f42160e3f2f2133b52c18245eff5241f216a3f5526d299937470b69b125e8eca369c8f6939
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -71,6 +74,33 @@ jobs:
             'https://files.pythonhosted.org/packages/43/a3/c799c62e19c337e6d3770b08e475887fb30ce8477d3c09efca6b2f0228a6/numpy-2.5.4-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl' \
             -o "$work/inputs/numpy-2.5.4-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl"
           (cd "$work/inputs" && printf '%s  %s\n' "$OPENCV_SDIST_SHA" opencv-contrib-python-4.10.0.84.tar.gz "$NUMPY_WHEEL_SHA" numpy-2.5.4-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl | sha256sum --check)
+          # Seed only the upstream G-API ADE build source into OpenCV's exact cache layout.
+          # Hash provenance: https://git.almalinux.org/rpms/opencv/commit/5bfb0d052e8f55cf4b8e371737827c4c284ec161
+          mkdir -p "$work/inputs/opencv-cache/ade"
+          archive="$work/inputs/opencv-cache/ade/$ADE_MD5-v0.1.2d.zip"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --max-time 120 --max-filesize 5000000 \
+            'https://github.com/opencv/ade/archive/v0.1.2d.zip' -o "$archive"
+          printf '%s  %s\n' "$ADE_SHA512" "$archive" | sha512sum --check
+          printf '%s  %s\n' "$ADE_MD5" "$archive" | md5sum --check
+          python3 - "$archive" <<'PY'
+          import stat
+          import sys
+          import zipfile
+          from pathlib import PurePosixPath
+
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              entries = z.infolist()
+              assert entries and len(entries) == len({item.filename for item in entries})
+              assert sum(item.file_size for item in entries) <= 20_000_000
+              for item in entries:
+                  path = PurePosixPath(item.filename)
+                  assert not path.is_absolute() and path.parts[0] == "ade-0.1.2d"
+                  assert ".." not in path.parts and "\\" not in item.filename
+                  assert not stat.S_ISLNK(item.external_attr >> 16)
+              assert z.testzip() is None
+              assert "ade-0.1.2d/LICENSE" in z.namelist()
+          print("ADE_INPUT_CHECK=PASS")
+          PY
       - name: Prepare isolated CPU compilation toolchain
         shell: bash
         run: |
@@ -107,7 +137,9 @@ jobs:
           export HOME=/tmp PIP_CONFIG_FILE=/dev/null PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_INDEX=1
           export CI_BUILD=0 ENABLE_CONTRIB=1 ENABLE_HEADLESS=0 ENABLE_JAVA=0
           # A deliberately limited OCR-image compatibility candidate, NOT the full upstream contrib feature set.
-          export CMAKE_ARGS="-DWITH_FFMPEG=OFF -DWITH_GSTREAMER=OFF -DWITH_QT=OFF -DWITH_GTK=OFF -DWITH_IPP=OFF -DWITH_ITT=OFF -DWITH_OPENCL=OFF -DWITH_ADE=OFF -DBUILD_opencv_gapi=OFF -DBUILD_LIST=core,imgproc,imgcodecs,videoio,highgui,features2d,calib3d,dnn,flann,photo,objdetect,ml,python3,ximgproc -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF -DBUILD_DOCS=OFF"
+          export CMAKE_ARGS="-DWITH_FFMPEG=OFF -DWITH_GSTREAMER=OFF -DWITH_QT=OFF -DWITH_GTK=OFF -DWITH_IPP=OFF -DWITH_ITT=OFF -DWITH_OPENCL=OFF -DWITH_ADE=ON -DBUILD_opencv_gapi=ON -DWITH_GAPI_ONEVPL=OFF -DBUILD_LIST=core,imgproc,imgcodecs,videoio,highgui,features2d,calib3d,dnn,flann,photo,objdetect,ml,python3,ximgproc,gapi -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF -DBUILD_DOCS=OFF"
+          # OpenCV 4.10's Python stubs require G-API; do not fabricate py.typed or patch generated files.
+          export OPENCV_DOWNLOAD_PATH=/work/inputs/opencv-cache
           export CMAKE_BUILD_PARALLEL_LEVEL=4 CMAKE_GENERATOR=Ninja
           printf '%s\n' "$CMAKE_ARGS" > /work/evidence/cmake-args.txt
           cd /work/output
@@ -132,6 +164,11 @@ jobs:
               assert len(entries) == 1 and entries[0].isfile()
               project = tomllib.loads(tar.extractfile(entries[0]).read().decode("utf-8"))
               assert "setuptools==59.2.0" in project["build-system"]["requires"]
+              ade = [m for m in tar.getmembers() if m.name.endswith("/opencv/modules/gapi/cmake/DownloadADE.cmake")]
+              assert len(ade) == 1 and ade[0].isfile()
+              cmake = tar.extractfile(ade[0]).read().decode("utf-8")
+              assert 'set(ade_filename "v0.1.2d.zip")' in cmake
+              assert 'set(ade_md5 "dbb095a8bf3008e91edbbf45d8d34885")' in cmake
           assert metadata.version("setuptools") == "75.8.2"
           print("BUILD_BACKEND_OVERRIDE=upstream_59.2.0_to_diagnostic_75.8.2; import OK")
           PYBUILD
@@ -170,6 +207,7 @@ jobs:
               assert fields["Name"].lower().replace("_", "-") == "opencv-contrib-python"
               assert fields["Version"] == "4.10.0.84"
               assert any(n.startswith("cv2/") and ".so" in n for n in names)
+              assert "cv2/py.typed" in names and "cv2/typing/__init__.py" in names
               assert not any(forbidden.search(PurePosixPath(n).name) for n in names)
           print("WHEEL_METADATA_AND_MEMBER_CHECK=PASS")
           PY
@@ -190,6 +228,9 @@ jobs:
           info = cv2.getBuildInformation()
           assert re.search(r"^\s*FFMPEG:\s+NO\s*$", info, re.M | re.I)
           assert not cv2.videoio_registry.hasBackend(cv2.CAP_FFMPEG)
+          # Verify actual G-API symbols and generated Python typing module, not just file names.
+          import cv2.typing
+          assert hasattr(cv2, "GMat") and hasattr(cv2, "GComputation") and hasattr(cv2, "gapi")
           forbidden = re.compile(r"ffmpeg|libavcodec|libavformat|libavutil|libavfilter|libavdevice|libswresample|libswscale", re.I)
           native = []
           dist = metadata.distribution("opencv-contrib-python")
@@ -228,6 +269,8 @@ jobs:
               "opencv_runtime": cv2.__version__, "numpy_runtime": np.__version__,
               "wheel_name": wheel.name, "wheel_sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
               "native_files_checked": len(native), "ffmpeg_backend": False, "ffmpeg_dynamic_matches": 0,
+              "gapi_and_typing_import": True, "ade_build_source": "v0.1.2d",
+              "ade_source_sha512": "f6f87be8932c0c0ca40bec20b750ab3df27dac44f4507211c29c60f42160e3f2f2133b52c18245eff5241f216a3f5526d299937470b69b125e8eca369c8f6939",
               "image_checks": ["color", "threshold", "contours", "resize", "perspective", "png_roundtrip", "contrib_thinning", "dnn_namespace"],
               "build_backend_override": "setuptools 59.2.0 -> 75.8.2 (diagnostic only)",
               "model_calls": 0, "actual_ocr_verified": False, "full_image_sbom_verified": False,
