@@ -8,7 +8,7 @@
 
 ## 快速启动
 
-**Linux Docker Compose（单用户开发）**：`docker compose up -d --build poster` 启动 CPU 工作台；可选 `generate` / `edit` / `vision` 模型 Profile，使用回环网络，不开放公网。真实 GPU 验证待执行，图像编辑与 VLM 暂仅提供模型服务。详见 [Compose 部署手册](docs/compose-deployment.md)。
+**Linux Docker Compose（单用户开发）**：在仓库根目录执行 `docker compose config --quiet`，然后 `docker compose up -d --build poster` 启动 CPU 工作台。`poster` 使用 host 网络，不发布 Docker 端口；镜像命令 `python -m app.run_local --port 8000` 只监听 `127.0.0.1:8000`（`docker compose ps` 的 PORTS 列为空）。`curl -fsS http://127.0.0.1:8000/health` 返回 `{"ok":true,"version":"0.3.2"}`；`/`、`/docs`、`/canvas` 返回 HTTP 200。停止并删除容器、保留命名卷：`docker compose down`（不要加 `-v` 或 `--volumes`）。可选 `generate` / `edit` / `vision` 模型 Profile，不开放公网。真实 GPU 验证待执行，图像编辑与 VLM 暂仅提供模型服务。详见 [Compose 部署手册](docs/compose-deployment.md)。
 
 **目录技术评测：** 本地生成无需授权登记表或审核人。可用 `python -m scripts.technical_evaluation --images <图片目录> --price <测试价格> --output-dir <新输出目录> --apply` 自动建档并批量生成，授权与人工审核保留 `UNVERIFIED`；可选 `--cutout`、`--ocr` 执行已配置的本地模型。见 [图片目录技术评测](docs/technical-evaluation.md)。正式 M6 验收仍独立核验授权及人工审核。
 
@@ -28,6 +28,14 @@ uv run --locked python -m app.run_local --port 8000
 以上是 macOS/Linux 本地用户的最短启动路径；默认示例为本地程序渲染，不需要 API Key 或 OCR 模型。不要把本机服务映射到公网。开发者可另行执行 `uv run --locked python -m pytest -q` 与 `uv run --locked ruff check app scripts evals tests`，使用 `--reload` 进行本地开发。排查端口、字体和进程锁问题见 [本地启动与排障](docs/local-only-deployment.md)。
 
 如需在画布中下载批准版 PNG，准备 Cairo、Fontconfig 和指定字体后，使用 `uv run --locked --extra mcp --extra raster python -m app.run_local --port 8000` 替代默认启动命令。默认 SVG 导出仍可用；完整步骤见 [画布审核与导出](docs/canvas-export.md)。
+
+### 从哪里开始体验
+
+先用上面的离线启动命令，不配置 API Key，也不启用模型 Profile。
+
+1. **体验已保存设计的编辑与导出：** 打开 `/canvas`，用生成的示例商品图创建普通设计。修改标题或位置、保存、刷新验证版本，再按[画布审核与导出](docs/canvas-export.md)显式审核并导出。默认可用 SVG；PNG 需要本地栅格依赖。
+2. **体验模板和品牌候选：** 在同一页展开“模板预览”。默认样式只生成临时 SVG；配置了[合成品牌注册和固定字体](docs/design-brand-kit-v1.md#本地-v3-确认编辑与历史工作台)后，才会出现可显式保存的品牌 PNG 候选。V3 候选支持受限标题编辑和历史恢复；它不是上一步的正式审批与导出产品路径。
+3. **不要把演示当成发布验收：** 示例为合成素材，不证明真实 SKU 质量或 OCR 准确率；真实 OCR、外部模型和 M6 人工验收仍分开。
 
 ### 前提（Prerequisites）
 

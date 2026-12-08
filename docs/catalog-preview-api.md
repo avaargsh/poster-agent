@@ -1,7 +1,9 @@
 # Local template preview API
 
-This is a read-only step for a future Canvas template picker, not stored
-DesignDocument creation. It uses the app's existing local-only network policy.
+The Canvas template picker uses these read-only endpoints for the default SVG
+preview. They do not persist a DesignDocument. The explicitly saved V3 brand
+candidate uses a separate local flow described in [Brand Kit](design-brand-kit-v1.md).
+Both are subject to the app's local-only network policy.
 
 1. `GET /api/design-templates` returns the six server-defined templates. Each
    entry includes `template_id`, `version`, `digest`, `width`, `height`, and

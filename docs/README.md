@@ -20,6 +20,7 @@
 | VLM 质量标注对照（只读） | [design-vlm-shadow-calibration.md](design-vlm-shadow-calibration.md) | 冻结 SKU 人工标签对照、逐类 TP/FP/FN/TN、UNKNOWN 不计负例、完整分母 |
 | 本地启动、单 Worker 与网络暴露边界 | [local-only-deployment.md](local-only-deployment.md) | 回环 IP 启动、执行账本、LangGraph 检查点及海报目录的 POSIX 独占锁、禁止非本机暴露 |
 | 文件持久化与崩溃恢复 | [storage-recovery.md](storage-recovery.md) | 原子文件写入、海报目录分阶段发布、版本提交与 UNKNOWN 边界 |
+| V3 版本存储与并发 | [sqlite-versioned-edit-performance.md](sqlite-versioned-edit-performance.md) | CPU 对照实验、历史保留、停机备份与磁盘满回归；不构成生产 SLA |
 | uv 开发环境与锁依赖 | [uv-workflow.md](uv-workflow.md) | Python 3.12 / pyproject.toml / uv.lock、开发组、按需 OCR |
 | 付费生图与执行恢复 | [paid-call-idempotency.md](paid-call-idempotency.md) | 幂等键、取消与结果未知、并发/每小时限额、受保护的启动恢复 |
 | 上游源码复用与适配边界 | [upstream-integration.md](upstream-integration.md) | EcomGen 图片响应解码、MIT 源码声明、候选模块与尚未完成的真实验证 |

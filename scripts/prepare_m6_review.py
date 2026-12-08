@@ -30,7 +30,8 @@ from app.cutout_quality import (
     evidence_from_pngs,
 )
 from app.schemas import PosterSpec
-from evals.native_batch_scope import load_batch_scope
+from app.strict_json import loads_strict_json
+from evals.native_batch_scope import MAX_JOURNAL_BYTES, load_batch_scope
 from scripts.validate_m6_cohort import REGISTRY_FIELDS, REVIEW_FIELDS
 
 SCHEMA = "m6-review-preparation-1"
@@ -79,10 +80,11 @@ def prepare_package(
     """Reuse existing artifacts without changing poster storage or review state."""
     journal = Path(journal).resolve(strict=True)
     scope = load_batch_scope(journal)
-    source_bytes = journal.read_bytes()
-    if _sha(source_bytes) != scope["source_batch_journal_sha256"]:
-        raise PreparationError("M5g 账本在读取过程中变化")
-    source = json.loads(source_bytes)
+    with journal.open("rb") as handle:
+        raw = handle.read(MAX_JOURNAL_BYTES + 1)
+    if len(raw) > MAX_JOURNAL_BYTES or _sha(raw) != scope["source_batch_journal_sha256"]:
+        raise PreparationError("M5g 账本在读取过程中变化；请使用冻结账本重试")
+    source = loads_strict_json(raw)
     batch = source["rows"]
     sku_by_id = scope["sku_by_id"]
     items = sorted(((sku, pid) for pid, sku in sku_by_id.items()))

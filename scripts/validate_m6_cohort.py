@@ -224,6 +224,9 @@ def validate_bundle(
     except (OSError, ValueError) as exc:
         raise M6ValidationError(f"M5g batch journal 无效：{exc}") from exc
 
+    if scope.get("source_batch_journal_sha256") != journal_sha:
+        raise M6ValidationError("M5g 账本在读取过程中变化；请使用冻结账本重试")
+
     if journal_data.get("schema_version") != "m5g-1" or journal_data.get("mode") != "apply":
         errors.append("M5g journal 不是 schema m5g-1 的 apply 批次")
     if journal_data.get("completed") is not True:
@@ -256,7 +259,7 @@ def validate_bundle(
         mismatches = mismatched_inputs(prepared_by_sku[sku], journal_item)
         if mismatches:
             for field in mismatches:
-                errors.append(f"{sku}: 当前 M5g 输入 {field} 与 journal 不一致")
+                errors.append(f"{sku}: 当前 M5g 输入 {field} 与原始账本不一致")
         else:
             matched_m5g_inputs += 1
         poster_id = journal_item.get("poster_id")
@@ -432,11 +435,15 @@ def validate_bundle(
 
         for field in FIELD_LABELS:
             value = row[field]
-            na_allowed = (field == "subtitle" and not str(spec.get("subtitle") or "").strip()) or (
+            not_applicable = (
+                field == "subtitle" and not str(spec.get("subtitle") or "").strip()
+            ) or (
                 field in {"original_price", "original_price_position"}
                 and spec.get("original_price") in (None, "")
             )
-            if value == "N/A" and na_allowed:
+            if not_applicable:
+                if value != "N/A":
+                    errors.append(f"{sku}/{variant}: 字段 {field} 缺失于冻结规格，必须标记 N/A")
                 continue
             if value not in LABELS:
                 errors.append(f"{sku}/{variant}: 字段 {field} 的标签值无效：{value or '(empty)'}")
@@ -590,8 +597,6 @@ def validate_bundle(
         "paid_model_calls": 0,
         "minimum_skus_required": min_skus,
         "expected_sku_count": len(expected_skus),
-        "m5g_input_identity": "MATCHED" if matched_m5g_inputs == len(expected_skus) else "BLOCKED",
-        "matched_m5g_input_count": matched_m5g_inputs,
         "m5g_request_set_sha256": request_set_sha256(prepared_by_sku),
         "m6_preflight_binding": preflight_binding,
         "registry_row_count": len(registry_rows),
@@ -599,6 +604,14 @@ def validate_bundle(
         "review_row_count": len(review_rows),
         "present_output_count": present_output_count,
         "missing_output_count": missing_output_count,
+        "m5g_input_identity": (
+            "MATCHED"
+            if matched_m5g_inputs == len(expected_skus)
+            and set(journal_rows) == expected_skus
+            and journal_data.get("manifest_sha256") == manifest_sha
+            else "BLOCKED"
+        ),
+        "matched_m5g_input_count": matched_m5g_inputs,
         "field_overall_mismatch_count": field_overall_mismatch_count,
         "distinct_source_image_sha256_count": len(set(source_hashes)),
         "product_category_count": len(

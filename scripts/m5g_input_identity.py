@@ -6,7 +6,7 @@ import csv
 import io
 from pathlib import Path
 
-MAX_MANIFEST_BYTES = 2 * 1024 * 1024
+MAX_MANIFEST_BYTES = 1024 * 1024
 
 # The prepared request digest is path-independent. Compare file digests too
 # for explicit source-drift diagnostics; don't compare the path-scoped
@@ -24,7 +24,7 @@ def read_manifest_snapshot(path: Path) -> tuple[bytes, list[str] | None, list[di
     with path.open("rb") as stream:
         raw = stream.read(MAX_MANIFEST_BYTES + 1)
     if not raw or len(raw) > MAX_MANIFEST_BYTES:
-        raise ValueError("CSV 清单为空或超过 2 MiB")
+        raise ValueError("CSV 清单为空或超过 1 MiB")
     try:
         reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
         columns = reader.fieldnames

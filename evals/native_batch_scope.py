@@ -22,7 +22,8 @@ MAX_JOURNAL_BYTES = 200_000
 
 def load_batch_scope(journal: Path) -> dict:
     path = journal.resolve(strict=True)
-    raw = path.read_bytes()
+    with path.open("rb") as handle:
+        raw = handle.read(MAX_JOURNAL_BYTES + 1)
     if not 0 < len(raw) <= MAX_JOURNAL_BYTES:
         raise ValueError("M5g 导入结果文件为空或超过 200 KB")
     try:

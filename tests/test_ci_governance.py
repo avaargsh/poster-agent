@@ -191,3 +191,54 @@ def test_pixel_probe_is_separate_from_timing_and_historical_gate():
     assert "candidate/scripts/probe_template_raster_pixels.py" in probe["run"]
     assert upload["with"]["path"].endswith("/template-raster-pixel-probe/probe.json")
     assert "raster-pixel-probe" not in steps[-1]["with"]["path"]
+
+
+def test_ci_checkout_steps_do_not_persist_repository_credentials():
+    ci = workflow("ci.yml")
+    assert ci["permissions"] == {"contents": "read"}
+    for job_name, job in ci["jobs"].items():
+        for step in job["steps"]:
+            if step.get("uses", "").startswith("actions/checkout@"):
+                assert step.get("with", {}).get("persist-credentials") == "false", job_name
+
+
+def test_external_workflow_actions_use_full_commit_shas():
+    import re
+
+    for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+        for job in workflow(path.name)["jobs"].values():
+            for step in job.get("steps", []):
+                action = step.get("uses", "")
+                if action and not action.startswith(("./", "docker://")):
+                    assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", action), (path.name, action)
+
+
+def test_real_ocr_checkout_is_read_only_and_manual_only():
+    ci = workflow("real-ocr.yml")
+    assert set(ci["on"]) == {"workflow_dispatch"}
+    assert ci["permissions"] == {"contents": "read"}
+    steps = ci["jobs"]["real-ocr"]["steps"]
+    checkouts = [step for step in steps if step.get("uses", "").startswith("actions/checkout@")]
+    assert len(checkouts) == 1
+    assert checkouts[0]["with"]["persist-credentials"] == "false"
+
+
+def test_repository_checkouts_never_persist_credentials():
+    """Checkout access is transient in every CI lane, including manual jobs."""
+    checkout_locations = []
+    violations = []
+    workflow_dir = ROOT / ".github/workflows"
+    for path in sorted(workflow_dir.iterdir()):
+        if path.suffix not in {".yaml", ".yml"}:
+            continue
+        for job_name, job in workflow(path.name)["jobs"].items():
+            for index, step in enumerate(job.get("steps", []), start=1):
+                action = step.get("uses", "").casefold()
+                if not action.startswith("actions/checkout@"):
+                    continue
+                location = f"{path.name}:{job_name}:{step.get('name') or index}"
+                checkout_locations.append(location)
+                if (step.get("with") or {}).get("persist-credentials") != "false":
+                    violations.append(location)
+    assert checkout_locations, "No checkout actions were checked"
+    assert not violations, "Checkouts must set persist-credentials: false: " + ", ".join(violations)

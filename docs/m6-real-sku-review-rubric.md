@@ -111,10 +111,11 @@ M6 准备包现在会额外产生 `m6_cutout_evidence.json`、`m6_cutout_reviews
 
 ### M5g 原始输入与已有账本的漂移门禁（PA-PERF-05I）
 
-M5g 预检只从同一份有界 CSV 字节快照计算 SHA-256 并解析记录，拒绝
-非法编码、错误列数以及超过 2 MiB 的清单。M6 在验证既有批次时重新执行
+M5g CLI 与 Web 导入均限制清单为 1 MiB。M5g 预检只从同一份有界 CSV 字节快照计算 SHA-256 并解析记录，拒绝
+非法编码、错误列数以及超过 1 MiB 的清单。M6 在验证既有批次时重新执行
 预检，逐 SKU 核对原图、Logo、可选抠图和完整请求摘要与 M5g journal。
 即使 CSV 文本和历史输出保持不变，替换原图或 Logo 等输入也会阻断验收。
+准备评审包和最终校验均拒绝两次读取间发生变化的账本；请恢复冻结输入或开始新批次，不能通过改写账本补救。
 
 M6 报告增加 `m5g_input_identity`（`MATCHED` / `BLOCKED`）和
 `matched_m5g_input_count`。不一致的 SKU 仍保留在预期输出分母中；
@@ -182,7 +183,7 @@ uv run --locked python -m scripts.real_sku_batch \
 - 如果预期尺寸无法生成/导出，仍保留该 SKU×variant 行；`output_image_path` 和 `output_image_sha256` 留空，`overall_accept=UNVERIFIED`，并在 `overall_reason` 写明 `OUTPUT_MISSING` 或 `EXPORT_FAILED`。该缺失输出仍计入应有输出分母，不可删行。
 - `source_product_sha256` 与 `request_sha256` 从 M5g 账本抄录，`spec_sha256` 对应该版本的 `vN.json`。
 - 方形行的 `source_square_image_sha256` 等于该方形输出 SHA；原生 4:5 行填写其源方图 SHA（应与原生导出响应的 `x-source-image-sha256` 一致）。
-- 字段状态使用 `PASS/FAIL/UNVERIFIED`；只有规格中不存在的副标题/原价等可选字段才填 `N/A`，且不进入分母。`overall_accept` 必须由人工明确选择 PASS/FAIL/UNVERIFIED，不得仅由字段状态自动代替；FAIL/UNVERIFIED 必须填写 `overall_reason`。
+- 字段状态使用 `PASS/FAIL/UNVERIFIED`；冻结规格中没有副标题时，`subtitle` 必须填 `N/A`；没有原价时，`original_price` 和 `original_price_position` 都必须填 `N/A`。不适用字段不进入分母；反过来，规格中存在的字段不得填 `N/A`。旧工作表如误填，仅可更正人工表中的不适用标签并重新校验，不得修改冻结的图片或规格。`overall_accept` 必须由人工明确选择 PASS/FAIL/UNVERIFIED，不得仅由字段状态自动代替；FAIL/UNVERIFIED 必须填写 `overall_reason`。
 - 此工作表是 M6 的每输出人工验收与整体放行记录，不是现有 M3c/M5c API schema，也不能直接喂给 M5j。M5c 原生 4:5 标签仍用于既有 OCR 评分；评分前须核对它与工作表中的同一字段/图片哈希一致。
 
 所有模板都只有表头，不能直接作为有效批次执行。填充的 cohort registry、M5g CSV、输出评审表、素材、账本和人工/OCR 证据都应留在本机；仓库只保存无真实数据的 schema 模板。正式评分前冻结 registry 与评审表 CSV，并分别记录 SHA-256。
@@ -353,6 +354,27 @@ uv run --locked python -m scripts.summarize_m6_effort_pairs \
 状态 `OPERATOR_MEASUREMENTS_ONLY_NOT_ATTESTED` 表示本地一致性与人工自报，
 不能认证身份、授权、耗时、OCR 或真实质量，不能替代最终 M6 验收。
 
+
+### 两名审核员的一致性分析（不合并标签、不自动裁决）
+
+需要双人复核时，从同一份冻结工作表复制两份独立 CSV。两名审核员应在互不查看对方标签的情况下分别完成全部 SKU×版式评审；两份文件必须保留相同的 cohort、SKU、版式、poster/version、源素材/请求/规格摘要、图片路径和图片 SHA-256，仅允许审核员代号、字段标签、整体判断、理由与审核时间不同。审核员代号只用于区分两份输入，不证明真实身份，也不证明评审过程独立。
+
+先按前文流程完成 M6 全量元数据与 OCR 证据校验，得到绑定其中一份审核 CSV 的 `status=PASS` 报告，再运行：
+
+```bash
+uv run --locked python -m scripts.compare_m6_reviewers \
+  --validation-report data/eval_runs/m6_validation_manual_001/report.json \
+  --reviewer-a data/real_trial/reviewer_a.csv \
+  --reviewer-b data/real_trial/reviewer_b.csv \
+  --output data/eval_runs/m6_validation_manual_001/reviewer_agreement.json
+```
+
+工具会拒绝审核员代号相同、SKU×版式集合不一致、图片或版本等不可变字段不一致、无效标签、缺少审核时间、M6 报告未绑定两份输入之一或 M6 样本不足 20 个的情况。输出只包含每个字段和整体判断的混淆计数、全状态原始一致率与名义 Cohen's kappa、仅对双方均给出 PASS/FAIL 的决策一致率，以及 UNVERIFIED 和 N/A 分歧数量；不输出 SKU ID、审核员代号、图片路径或自由文本理由。
+
+对可出现 N/A 的字段，报告额外拆分两层统计：`applicability` 把标签归并为 APPLICABLE/N/A，单独计算两名审核员对字段是否适用的一致率；`applicable_label_agreement` 仅保留双方都未标记 N/A 的样本，再计算 PASS/FAIL/UNVERIFIED 标签一致率。N/A/N/A 计入适用性一致，但不进入适用标签分母；N/A 与其他标签构成适用性分歧，并从适用标签分母排除。这样不会把大量共同 N/A 误读为商品质量标签的一致。若某个分母为零，比例和 kappa 返回 null。若期望一致率为 1（例如两人对所有样本都给出相同的单一标签），kappa 按定义记为 null，不伪造为 1。
+
+**一致性不是准确率或质量通过率。** 工具不会把两人的标签合并为共识，不覆盖原始 CSV，也不自动裁决分歧；有分歧的输出必须另行人工复核并保留原始两份标签与独立裁决记录。审核员身份/独立性、素材授权、OCR 真实执行、产品质量和发布许可仍是各自独立的证据门禁。报告状态固定为 `PAIRWISE_AGREEMENT_ONLY_NOT_ADJUDICATED`，不授权修复、导出或发布。
+
 ### 网页逐 SKU OCR 对照检查
 
 当一个已完成的批次已准备 M6 审核包，并且保存了 `m6_paddle_ocr_evidence.json`，可在同一批次点击「查看逐 SKU OCR 核对」。服务器使用已有的 `verify_ocr_capture` 对整个冻结 cohort、评审 CSV 和 OCR 声明执行一致性检查，然后对所选 SKU 的方形/原生 4:5 两张原始 PNG 再做 SHA-256 核验。界面同步展示 CSV 人工标签（标题、价格、价格位置、总体状态）、OCR 文本、置信度和检测框坐标。可以在 SKU 下拉列表中切换；不会向服务发送任意文件路径。
@@ -499,6 +521,7 @@ uv run --locked python -m scripts.validate_m6_cohort \
 脚本会记录 manifest、journal、registry、review CSV、M5j native manifest 与 readiness 的 SHA-256，检查至少 20 个 SKU、素材授权状态、SKU 集合一致性、每 SKU 两种输出、最新版本、规格/图片哈希与尺寸，并要求原生 4:5 人工评审 PNG 的哈希与 M5j `native_image_sha256` 一致。缺失输出必须保留为 `UNVERIFIED`，仍计入应有输出分母，并阻塞通过。
 
 商品素材有两种文件身份：M5g 账本的 `product_sha256` 对应原始上传文件，M5j native manifest 的同名字段对应渲染使用的规范化 `assets/product.png`。JPEG 转 PNG 或 RGB 转 RGBA 后，字节哈希正常情况下会变化。最终门禁先验证不可变创建凭据，再将 M5j 哈希与已验证的 PNG 素材比较；原始文件仍按原始清单、账本及 registry 单独核对。不得通过修改账本、人工替换 M5j 哈希或关闭完整性检查来绕过失败。
+
 
 **评审 PNG 文件边界：** M6 校验最多读取每张 20 MiB 的本地 PNG，空文件或超限文件必须 `BLOCKED`；拒绝直接以符号链接指定的图片文件，避免审核路径被悄然重定向。校验先有界读取一次图片字节，然后对同一份字节计算 SHA-256 并由 Pillow 解码，避免哈希与解码期间分别重开路径导致结果不一致。只有 PNG 格式且尺寸与目标版式相符时才做完整像素解码。文件哈希和解码合法仍不等于商品视觉保真或真实 OCR 验收。
 

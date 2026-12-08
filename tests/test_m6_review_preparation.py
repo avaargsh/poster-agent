@@ -25,6 +25,7 @@ from scripts.validate_m6_cohort import M6ValidationError
 def _fixture(tmp_path, monkeypatch):
     monkeypatch.setenv("POSTER_DATA_DIR", str(tmp_path / "poster_store"))
     monkeypatch.setenv("POSTER_EXECUTION_DB", str(tmp_path / "ledger.sqlite3"))
+    monkeypatch.setenv("POSTER_CHECKPOINT_DB", str(tmp_path / "checkpoints.sqlite3"))
     source = tmp_path / "source"
     source.mkdir()
     image = Image.new("RGB", (160, 170), (60, 80, 120))
@@ -634,3 +635,17 @@ def test_effort_summary_cli_only_publishes_new_output(tmp_path, monkeypatch):
         effort_summary_main()
     assert exc.value.code == 2
     assert destination.read_bytes() == original
+
+
+def test_review_preparation_rejects_journal_change_after_scope_snapshot(tmp_path, monkeypatch):
+    journal = _fixture(tmp_path, monkeypatch)
+    original_load_scope = prepare_m6_review.load_batch_scope
+
+    def mutate_after_scope(path):
+        scope = original_load_scope(path)
+        path.write_bytes(path.read_bytes() + b"\n")
+        return scope
+
+    monkeypatch.setattr(prepare_m6_review, "load_batch_scope", mutate_after_scope)
+    with pytest.raises(PreparationError, match="账本在读取过程中变化"):
+        prepare_package(journal, tmp_path / "review")

@@ -39,6 +39,7 @@ def _manifest(folder, entries):
 def batch_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("POSTER_DATA_DIR", str(tmp_path / "store"))
     monkeypatch.setenv("POSTER_EXECUTION_DB", str(tmp_path / "executions.sqlite3"))
+    monkeypatch.setenv("POSTER_CHECKPOINT_DB", str(tmp_path / "checkpoints.sqlite3"))
     samples = tmp_path / "samples"
     samples.mkdir()
     (samples / "sku_one.png").write_bytes(_png((60, 110, 195, 255)))
@@ -328,3 +329,18 @@ def test_batch_rejects_symlinked_manifest_and_result_journal(batch_dir, tmp_path
     with pytest.raises(batch.BatchError, match="符号链接"):
         batch.run_batch(manifest, output, apply=True)
     assert not storage.root().exists()
+
+
+@pytest.mark.parametrize("raw", [b"", b"x" * (batch.MAX_MANIFEST_BYTES + 1)])
+def test_preflight_rejects_empty_or_oversized_manifest(batch_dir, raw):
+    manifest = batch_dir / "real_skus.csv"
+    manifest.write_bytes(raw)
+    with pytest.raises(batch.BatchError, match="CSV 清单为空或超过 1 MiB"):
+        batch.preflight(manifest)
+
+
+def test_preflight_rejects_invalid_utf8_manifest(batch_dir):
+    manifest = batch_dir / "real_skus.csv"
+    manifest.write_bytes(b"sku_id,product_image,title,price\n\xff")
+    with pytest.raises(batch.BatchError, match="不是合法 UTF-8 CSV"):
+        batch.preflight(manifest)

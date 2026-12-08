@@ -27,6 +27,7 @@ from app.compositor import validate_square_layout
 from app.cutout_service import CutoutRejected, verify_candidate
 from app.main import MAX_UPLOAD, app, read_upload
 from app.schemas import PosterSpec
+from scripts.m5g_input_identity import MAX_MANIFEST_BYTES as MAX_MANIFEST_BYTES
 from scripts.m5g_input_identity import read_manifest_snapshot
 
 REQUIRED = frozenset({"sku_id", "product_image", "title", "price"})

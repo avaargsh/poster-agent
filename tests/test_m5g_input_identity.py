@@ -28,7 +28,7 @@ class ManifestSnapshotTests(unittest.TestCase):
             for raw in (b"", b"sku_id\n" + b"a" * 32):
                 path.write_bytes(raw)
                 with patch("scripts.m5g_input_identity.MAX_MANIFEST_BYTES", 16):
-                    with self.assertRaisesRegex(ValueError, "2 MiB"):
+                    with self.assertRaisesRegex(ValueError, "1 MiB"):
                         read_manifest_snapshot(path)
 
     def test_invalid_encoding_and_column_count_are_rejected(self):
