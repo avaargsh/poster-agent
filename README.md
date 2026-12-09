@@ -199,6 +199,8 @@ POSTER_M6_OCR_DEVICE=cpu
 
 **无需云端 Key：** 网页选择本地背景，生成、修改并导出；`uv run --locked python -m scripts.generate_demo` 可检查本地字体与渲染。
 
+**本地 API 生成第一张海报：** [API 快速开始](docs/api-quickstart.md) 给出在 `127.0.0.1:8000` 上用 curl 创建本地背景海报并下载 PNG 的命令。
+
 **可选 Qwen 真实背景：** 在 `.env` 设置 `DASHSCOPE_API_KEY`、对应区域/Workspace 的 `QWEN_IMAGE_ENDPOINT`，以及 `QWEN_IMAGE_MODEL`。确保 Key、服务地域和模型互相匹配；勿将 `.env` 提交。详细变量模板见 [`.env.example`](.env.example)。Qwen 结构化 Brief 可按模板配置 `QWEN_CHAT_ENDPOINT`。
 
 **M8 兼容图片响应：** Qwen 图片 API 在 `data[0]` 返回 HTTPS URL 或 `b64_json` 时均可解析 PNG/JPEG/WEBP；Base64 图片大小、像素、格式与 URL 下载接受相同的安全校验。仍不支持任意自定义 Provider、付费调用自动重试或生产多租户部署。适配来源、MIT 许可、离线测试和下一轮集成候选见 [上游模块集成记录](docs/upstream-integration.md) 与 [第三方源码声明](THIRD_PARTY_NOTICES.md)。
