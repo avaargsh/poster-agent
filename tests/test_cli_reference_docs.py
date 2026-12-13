@@ -16,11 +16,13 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 REFERENCE = ROOT / "docs" / "cli-reference.md"
 HEADING = re.compile(r"^### `(app\.run_local|scripts\.[a-z][a-z0-9_]*)`\s*$", re.M)
 NAMED = re.compile(r"(?<![A-Za-z0-9_])((?:scripts\.[a-z][a-z0-9_]*)|app\.run_local)\b")
-LONG_OPTION = re.compile(r"`(--[A-Za-z0-9][A-Za-z0-9-]*)`")
+OPTION_ROW = re.compile(r"^\|[ \t]*`(--[A-Za-z0-9][A-Za-z0-9-]*)`[ \t]*\|", re.M)
 
 
 def test_cli_reference_matches_parsers():
@@ -28,15 +30,27 @@ def test_cli_reference_matches_parsers():
     documented = _sections(text)
     missing_scripts = []
     missing_options = []
+    stale_options = []
+    duplicate_options = []
     for module in _cli_modules():
         if module not in documented:
             missing_scripts.append(module)
             continue
-        for option in _long_options(module):
-            if not re.search(rf"`{re.escape(option)}`", documented[module]):
-                missing_options.append(f"{module} {option}")
-    assert missing_scripts == []
-    assert missing_options == []
+        rows = OPTION_ROW.findall(documented[module])
+        actual = _long_options(module)
+        declared = set(rows)
+        missing_options.extend(f"{module} {flag}" for flag in sorted(actual - declared))
+        stale_options.extend(f"{module} {flag}" for flag in sorted(declared - actual))
+        # A flag may legitimately appear in different subcommand tables.
+        for group in re.split(r"^####[ \t]+", documented[module], flags=re.M):
+            group_rows = OPTION_ROW.findall(group)
+            duplicate_options.extend(
+                f"{module} {flag}" for flag in sorted(set(group_rows)) if group_rows.count(flag) > 1
+            )
+    assert missing_scripts == [], f"missing CLI sections: {missing_scripts}"
+    assert missing_options == [], f"missing option rows: {missing_options}"
+    assert stale_options == [], f"stale option rows: {stale_options}"
+    assert duplicate_options == [], f"duplicate option rows: {duplicate_options}"
 
 
 def test_cli_reference_names_only_real_modules():
@@ -54,9 +68,8 @@ def test_indexes_link_cli_reference():
     docs_index = (ROOT / "docs" / "README.md").read_text(encoding="utf-8")
     assert "docs/cli-reference.md" in readme
     assert "cli-reference.md" in docs_index
-    # The option list is what the drift check consumes, so a renamed flag in
-    # prose still has to appear as a code span somewhere in that script's section.
-    assert LONG_OPTION.search(REFERENCE.read_text(encoding="utf-8"))
+    # The drift check consumes actual option table rows, not prose mentions.
+    assert OPTION_ROW.search(REFERENCE.read_text(encoding="utf-8"))
 
 
 def _sections(text: str) -> dict[str, str]:
@@ -189,3 +202,51 @@ def _help_long_options(module: str) -> set[str]:
     flags = set(re.findall(r"(?<![A-Za-z0-9-])(--[A-Za-z0-9][A-Za-z0-9-]*)", completed.stdout))
     flags.discard("--help")
     return flags
+
+
+@pytest.mark.parametrize(
+    ("section", "options", "error"),
+    [
+        ("正文提到 `--port`。", {"--port"}, "missing"),
+        ("| `--port` | `8000` | 端口 |\n| `--removed` | 无 | 旧参数 |", {"--port"}, "stale"),
+        ("| `--port` | `8000` | 端口 |\n| `--port` | `9000` | 重复 |", {"--port"}, "duplicate"),
+    ],
+)
+def test_cli_option_table_rejects_drift(tmp_path, monkeypatch, section, options, error):
+    reference = tmp_path / "cli-reference.md"
+    reference.write_text(f"### `app.run_local`\n\n{section}\n", encoding="utf-8")
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "REFERENCE", reference)
+    monkeypatch.setattr(module, "_cli_modules", lambda: ["app.run_local"])
+    monkeypatch.setattr(module, "_long_options", lambda _: options)
+    with pytest.raises(AssertionError, match=error):
+        test_cli_reference_matches_parsers()
+
+
+def test_cli_option_table_accepts_exact_flags_and_prose(tmp_path, monkeypatch):
+    reference = tmp_path / "cli-reference.md"
+    reference.write_text(
+        "### `app.run_local`\n\n使用 `--help` 查看选项。\n\n"
+        "| `--port` | `8000` | 端口 |\n| `--host` | `127.0.0.1` | 主机 |\n",
+        encoding="utf-8",
+    )
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "REFERENCE", reference)
+    monkeypatch.setattr(module, "_cli_modules", lambda: ["app.run_local"])
+    monkeypatch.setattr(module, "_long_options", lambda _: {"--host", "--port"})
+    test_cli_reference_matches_parsers()
+
+
+def test_cli_option_table_accepts_shared_subcommand_flags(tmp_path, monkeypatch):
+    reference = tmp_path / "cli-reference.md"
+    reference.write_text(
+        "### `scripts.local_model_candidate`\n\n"
+        "#### `edit`\n| `--apply` | `false` | 执行 |\n"
+        "#### `critique`\n| `--apply` | `false` | 执行 |\n",
+        encoding="utf-8",
+    )
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "REFERENCE", reference)
+    monkeypatch.setattr(module, "_cli_modules", lambda: ["scripts.local_model_candidate"])
+    monkeypatch.setattr(module, "_long_options", lambda _: {"--apply"})
+    test_cli_reference_matches_parsers()
