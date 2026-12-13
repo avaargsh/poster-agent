@@ -512,7 +512,18 @@ jobs:
               image_ids.add(image_id)
               sbom = read(f"{target}.syft.json")
               assert sbom["descriptor"]["version"] == "1.54.0" and sbom["source"]["type"] == "image"
-              assert sbom["source"]["metadata"]["imageID"] in (image_id, image_id.removeprefix("sha256:"))
+              observed_id = sbom["source"]["metadata"]["imageID"]
+              # Emit bounded identity evidence before failing; never accept an alternate ID.
+              identity_matches = observed_id in (image_id, image_id.removeprefix("sha256:"))
+              observed_is_digest = isinstance(observed_id, str) and bool(re.fullmatch(r"(?:sha256:)?[0-9a-f]{64}", observed_id))
+              print("OCR_SBOM_IMAGE_IDENTITY=" + json.dumps({
+                  "target": target, "expected_docker_id": image_id,
+                  "observed_syft_id": observed_id if observed_is_digest else None,
+                  "observed_id_type": type(observed_id).__name__,
+                  "observed_id_is_digest": observed_is_digest,
+                  "matches": identity_matches,
+              }, sort_keys=True), flush=True)
+              assert identity_matches, f"{target}: Syft imageID does not match Docker image ID"
               artifacts = sbom["artifacts"]
               assert isinstance(artifacts, list) and artifacts
               python = {(canonical(p["name"]), p["version"]) for p in artifacts if p["type"] == "python"}
