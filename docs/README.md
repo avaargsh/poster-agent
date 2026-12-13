@@ -7,6 +7,7 @@
 | 内容 | 文档 | 适用范围 |
 | --- | --- | --- |
 | 平台与配置入口 | [根 README](../README.md) | 当前运行、限制、模块、下一步 |
+| 命令行入口与参数 | [cli-reference.md](cli-reference.md) | `scripts` 与 `app.run_local` 的用途、调用方式、选项和默认值 |
 | DesignDocument 已审批栅格 | [design-approved-raster.md](design-approved-raster.md) | 精确审批版本、SVG/PNG 哈希与渲染边界 |
 | DesignDocument 本地 OCR 模型固定 | [design-ocr-offline-model-pins.md](design-ocr-offline-model-pins.md) | 预装检测/识别权重、模型指纹，不自动下载 |
 | DesignDocument OCR 操作账本 | [design-ocr-operation-journal.md](design-ocr-operation-journal.md) | 显式操作、幂等与 UNKNOWN 恢复 |
