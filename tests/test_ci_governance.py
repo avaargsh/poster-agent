@@ -86,6 +86,16 @@ def test_frontend_changes_receive_merge_and_source_build_checks():
         assert not upload.get("continue-on-error")
 
 
+def test_python_quick_ci_budgets_for_both_locked_suites():
+    job = workflow("ci.yml")["jobs"]["python-tests"]
+    test_steps = [step for step in job["steps"] if "python -m pytest -q" in step.get("run", "")]
+    assert len(test_steps) == 2
+    assert test_steps[1]["if"] == "${{ github.event_name == 'pull_request' }}"
+    assert int(job["timeout-minutes"]) >= 30
+    assert "continue-on-error" not in job
+    assert not any(step.get("continue-on-error") for step in test_steps)
+
+
 @pytest.mark.parametrize("has_mcp", [False, True])
 def test_locked_install_supports_source_heads_before_the_mcp_extra(tmp_path, has_mcp):
     if not shutil.which("bash"):

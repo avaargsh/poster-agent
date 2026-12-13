@@ -8,7 +8,11 @@ import tempfile
 from pathlib import Path
 
 from browser_canvas_workspace import product_png
-from browser_support import chromium_launch_options
+from browser_support import (
+    capture_template_preview_bodies,
+    chromium_launch_options,
+    template_preview_body,
+)
 from playwright.sync_api import expect, sync_playwright
 from server_support import local_backend
 
@@ -50,6 +54,7 @@ def exercise(client, directory):
         try:
             for width in (1440, 390):
                 page = browser.new_page(viewport={"width": width, "height": 960})
+                capture_template_preview_bodies(page)
                 errors = []
                 page.on("pageerror", lambda error: errors.append(str(error)))
                 page.goto(f"{origin}/canvas?document={doc}")
@@ -84,7 +89,7 @@ def exercise(client, directory):
                     assert response.headers["x-template-sha256"] == pin["digest"]
                     assert (
                         response.headers["x-preview-svg-sha256"]
-                        == hashlib.sha256(response.body()).hexdigest()
+                        == hashlib.sha256(template_preview_body(page, response)).hexdigest()
                     )
                     expect(image).to_have_attribute("src", re.compile(r"^blob:"))
                     dimensions = image.evaluate(

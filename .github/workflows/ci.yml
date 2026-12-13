@@ -323,7 +323,8 @@ jobs:
           github.event.action == 'ready_for_review' ||
           (github.event.action == 'labeled' && github.event.label.name == 'ci:run') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # The PR lane runs the full suite twice; leave headroom for setup and cleanup.
+    timeout-minutes: 30
     concurrency:
       group: quick-python-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: true

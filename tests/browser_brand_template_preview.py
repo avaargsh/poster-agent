@@ -13,7 +13,11 @@ from io import BytesIO
 from pathlib import Path
 
 from browser_canvas_workspace import product_png
-from browser_support import chromium_launch_options
+from browser_support import (
+    capture_template_preview_bodies,
+    chromium_launch_options,
+    template_preview_body,
+)
 from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 from server_support import local_backend
@@ -70,6 +74,7 @@ def run(directory: Path):
         browser = pw.chromium.launch(headless=True, **chromium_launch_options())
         try:
             page = browser.new_page(viewport={"width": 1440, "height": 1000})
+            capture_template_preview_bodies(page)
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(origin + "/canvas?document=" + doc, wait_until="networkidle")
@@ -111,7 +116,7 @@ def run(directory: Path):
                 assert response.headers["x-brand-sha256"] == brand["digest"]
                 assert response.headers["x-template-sha256"] == pin["digest"]
                 assert response.headers["x-design-release-ready"] == "false"
-                raw = response.body()
+                raw = template_preview_body(page, response)
                 assert response.headers["x-preview-png-sha256"] == hashlib.sha256(raw).hexdigest()
                 with Image.open(BytesIO(raw)) as raster:
                     assert raster.size == (pin["width"], pin["height"])
@@ -130,7 +135,7 @@ def run(directory: Path):
                     submit.click()
                 edited_response = seen.value
                 assert edited_response.status == 200
-                edited_png = edited_response.body()
+                edited_png = template_preview_body(page, edited_response)
                 assert edited_png != raw
                 accepted.append(
                     (
@@ -168,7 +173,7 @@ def run(directory: Path):
                 ) as seen:
                     submit.click()
                 assert seen.value.status == 200
-                assert seen.value.body() == raw
+                assert template_preview_body(page, seen.value) == raw
                 assert seen.value.headers["x-preview-candidate-sha256"] == receipt
                 expect(save).to_be_visible()
                 confirm_url = origin + catalog_url + "/" + pin["template_id"] + "/confirm"
@@ -190,7 +195,10 @@ def run(directory: Path):
                 candidate_id = envelope["document"]["document_id"]
                 assert envelope["candidate_status"] == "persisted_unapproved"
                 assert envelope["release_ready"] is False
-                assert persisted.value.status == 200 and persisted.value.body() == raw
+                assert (
+                    persisted.value.status == 200
+                    and template_preview_body(page, persisted.value) == raw
+                )
                 assert persisted.value.headers["x-design-release-ready"] == "false"
                 expect(panel.get_by_text("品牌 PNG 候选 · 已保存、未审批")).to_be_visible()
                 expect(panel.get_by_text("候选已保存（未审批）：", exact=False)).to_contain_text(
@@ -241,11 +249,15 @@ def run(directory: Path):
                     assert edited_png.value.status == 200
                     assert edited_png.value.headers["x-design-revision"] == "2"
                     expect(candidate_panel.get_by_text("当前候选版本 2 · 未审批")).to_be_visible()
-                    with page.expect_response(
-                        candidate_url + "/revisions/1/preview.png"
-                    ) as old_png:
+                    previous_url = candidate_url + "/revisions/1/preview.png"
+                    # Navigation can leave a canceled automatic preview in this queue.
+                    page.evaluate("url => window.posterPreviewBodies.delete(url)", previous_url)
+                    with page.expect_response(previous_url) as old_png:
                         candidate_panel.get_by_role("button", name=re.compile("版本 1")).click()
-                    assert old_png.value.status == 200 and old_png.value.body() == raw
+                    assert (
+                        old_png.value.status == 200
+                        and template_preview_body(page, old_png.value) == raw
+                    )
                     with (
                         page.expect_response(candidate_url + "/commands") as restored,
                         page.expect_response(
@@ -261,7 +273,7 @@ def run(directory: Path):
                         {"op": "restore_revision", "revision": 1}
                     ]
                     assert restored_png.value.status == 200
-                    assert restored_png.value.body() == raw
+                    assert template_preview_body(page, restored_png.value) == raw
                     expect(candidate_panel.get_by_text("当前候选版本 3 · 未审批")).to_be_visible()
 
                     # This browser keeps its unsaved draft while a separate client advances the head.
