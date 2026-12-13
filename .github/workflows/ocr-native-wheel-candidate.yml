@@ -15,11 +15,12 @@ jobs:
     if: >-
       ${{ github.event_name == 'pull_request' &&
           github.event.action == 'labeled' &&
-          github.event.label.name == 'ci:ocr-opencv-no-ffmpeg' &&
+          (github.event.label.name == 'ci:ocr-opencv-no-ffmpeg' ||
+           github.event.label.name == 'ci:ocr-opencv-sbom-compare') &&
           github.event.pull_request.head.repo.full_name == github.repository &&
           github.event.pull_request.head.ref == 'validation/release-security-preflight-d18c03d' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 65
     env:
       SOURCE_SHA: 65cf18871f16322a168e9057fdafda7e77447b94
       OPENCV_SDIST_SHA: 4a3eae0ed9cadf1abe9293a6938a25a540e2fd6d7fc308595caa5896c8b36a0c
@@ -409,6 +410,141 @@ jobs:
           # Never infer model compatibility from importing the libraries.
           grep '^OCR_CANDIDATE_CONTAINER=' "$work/container-import.log" | sed 's/^OCR_CANDIDATE_CONTAINER=//' > "$work/evidence/container-summary.json"
           python3 -m json.tool "$work/evidence/container-summary.json" >/dev/null
+      - name: Compare official and experimental OCR squashed images with one advisory database
+        if: ${{ github.event.label.name == 'ci:ocr-opencv-sbom-compare' }}
+        timeout-minutes: 12
+        shell: bash
+        env:
+          SYFT_CHECK_FOR_APP_UPDATE: "false"
+          GRYPE_CHECK_FOR_APP_UPDATE: "false"
+          GRYPE_DB_VALIDATE_AGE: "true"
+          GRYPE_DB_VALIDATE_BY_HASH_ON_START: "true"
+          GRYPE_DB_MAX_ALLOWED_BUILT_AGE: "120h"
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$NATIVE_PROBE_DIR"
+          test -s "$work/evidence/container-summary.json"
+          test "$(uname -m)" = x86_64
+          audit="$(mktemp -d "$RUNNER_TEMP/ocr-sbom-compare.XXXXXX")"
+          trap 'rm -rf "$audit"' EXIT
+          export GRYPE_DB_CACHE_DIR="$audit/db"
+          mkdir "$GRYPE_DB_CACHE_DIR"
+          for target in official candidate; do
+            cp "$work/evidence/$target-image.txt" "$audit/$target-image.txt"
+            id="$(cat "$audit/$target-image.txt")"
+            [[ "$id" =~ ^sha256:[0-9a-f]{64}$ ]]
+            test "$(docker image inspect --format '{{.Id}}' "poster-ocr-$target:local")" = "$id"
+            docker image inspect --format '{{json .RootFS.Layers}}' "$id" > "$audit/$target-layers.json"
+          done
+          python3 - "$audit" <<'PY'
+          import json, sys
+          from pathlib import Path
+          root = Path(sys.argv[1])
+          official = json.loads((root / "official-layers.json").read_text())
+          candidate = json.loads((root / "candidate-layers.json").read_text())
+          assert official and len(candidate) > len(official) and candidate[:len(official)] == official
+          PY
+          fetch_tool() {
+            local name="$1" version="$2" digest="$3"
+            local archive="$audit/${name}_${version}_linux_amd64.tar.gz"
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --max-time 120 \
+              "https://github.com/anchore/$name/releases/download/v$version/$(basename "$archive")" -o "$archive"
+            printf '%s  %s\n' "$digest" "$archive" | sha256sum --check
+            tar -xOzf "$archive" "$name" > "$audit/$name"
+            chmod 0755 "$audit/$name"
+          }
+          fetch_tool syft 1.54.0 54a87372498168b2d033e876fd41fa4e8035b872699e525a57046e1f2f09c860
+          fetch_tool grype 0.122.0 e697e6f7224637df87e267e4318cc027feae99a8e1b80280241d32b9ee5d4920
+          "$audit/grype" db update
+          "$audit/grype" db status -o json > "$audit/db-status.json"
+          find "$GRYPE_DB_CACHE_DIR" -type f -name '*.db' -print0 | sort -z | xargs -0 -r sha256sum > "$audit/db-hashes-before.txt"
+          test -s "$audit/db-hashes-before.txt"
+          export GRYPE_DB_AUTO_UPDATE=false
+          for target in official candidate; do
+            id="$(cat "$audit/$target-image.txt")"
+            if ! "$audit/syft" scan "docker:$id" --scope squashed -o "syft-json=$audit/$target.syft.json" > "$audit/$target.syft.log" 2>&1; then
+              echo "SBOM collection incomplete for $target" >&2
+              exit 1
+            fi
+            if ! "$audit/grype" "sbom:$audit/$target.syft.json" -o json > "$audit/$target.grype.json" 2> "$audit/$target.grype.log"; then
+              echo "Vulnerability scan incomplete for $target" >&2
+              exit 1
+            fi
+          done
+          find "$GRYPE_DB_CACHE_DIR" -type f -name '*.db' -print0 | sort -z | xargs -0 -r sha256sum > "$audit/db-hashes-after.txt"
+          cmp "$audit/db-hashes-before.txt" "$audit/db-hashes-after.txt"
+          python3 - "$audit" <<'PY'
+          import hashlib
+          import json
+          import re
+          import sys
+          from collections import Counter
+          from pathlib import Path
+          
+          root = Path(sys.argv[1])
+          expected = {("opencv-contrib-python", "4.10.0.84"), ("paddlepaddle", "3.2.0"),
+                      ("paddleocr", "3.3.0"), ("paddlex", "3.3.13")}
+          severities = {"NEGLIGIBLE", "LOW", "MEDIUM", "HIGH", "CRITICAL", "UNKNOWN"}
+          ffmpeg = re.compile(r"ffmpeg|libavcodec|libavformat|libavutil|libavfilter|libavdevice|libswresample|libswscale", re.I)
+          
+          def canonical(name):
+              return re.sub(r"[-_.]+", "-", name).lower()
+          
+          def read(name):
+              return json.loads((root / name).read_text())
+          
+          before = (root / "db-hashes-before.txt").read_bytes()
+          after = (root / "db-hashes-after.txt").read_bytes()
+          assert before and before == after, "database identity drift"
+          db_hashes = [line.split()[0] for line in before.decode().splitlines()]
+          assert db_hashes and all(re.fullmatch(r"[0-9a-f]{64}", h) for h in db_hashes)
+          report = {"scope": "same_run_squashed_ocr_image_comparison", "release_gate": "HOLD",
+                    "syft_version": "1.54.0", "grype_version": "0.122.0",
+                    "database_file_sha256": sorted(db_hashes), "database_unchanged": True,
+                    "actual_ocr_verified": False, "official_parent_layers_retained": True,
+                    "all_layers_scanned": False, "exploitability_adjudicated": False, "model_calls": 0}
+          coordinates = {}
+          image_ids = set()
+          for target in ("official", "candidate"):
+              image_id = (root / f"{target}-image.txt").read_text().strip()
+              assert re.fullmatch(r"sha256:[0-9a-f]{64}", image_id) and image_id not in image_ids
+              image_ids.add(image_id)
+              sbom = read(f"{target}.syft.json")
+              assert sbom["descriptor"]["version"] == "1.54.0" and sbom["source"]["type"] == "image"
+              assert sbom["source"]["metadata"]["imageID"] in (image_id, image_id.removeprefix("sha256:"))
+              artifacts = sbom["artifacts"]
+              assert isinstance(artifacts, list) and artifacts
+              python = {(canonical(p["name"]), p["version"]) for p in artifacts if p["type"] == "python"}
+              assert expected <= python and any(p["type"] == "deb" for p in artifacts), "catalog coverage incomplete"
+              scan = read(f"{target}.grype.json")
+              assert scan["descriptor"]["version"] == "0.122.0" and isinstance(scan["matches"], list)
+              counts, fixes, ffmpeg_counts, coords = Counter(), Counter(), Counter(), set()
+              for match in scan["matches"]:
+                  v, p = match["vulnerability"], match["artifact"]
+                  severity = v["severity"].upper()
+                  assert severity in severities and isinstance(v["id"], str) and v["id"]
+                  counts[severity] += 1
+                  fixes[severity] += int(v.get("fix", {}).get("state") == "fixed")
+                  if severity in {"HIGH", "CRITICAL"}:
+                      assert all(isinstance(p[k], str) and p[k] for k in ("type", "name", "version"))
+                      coords.add((p["type"], p["name"], p["version"], v["id"], severity))
+                      if ffmpeg.search(p["name"]):
+                          ffmpeg_counts[severity] += 1
+              coordinates[target] = coords
+              report[target] = {"image_id": image_id, "sbom_sha256": hashlib.sha256((root / f"{target}.syft.json").read_bytes()).hexdigest(),
+                                "catalog_packages_by_type": dict(sorted(Counter(p["type"] for p in artifacts).items())),
+                                "required_python_packages_present": True,
+                                "raw_match_count": len(scan["matches"]), "severity_match_counts": dict(sorted(counts.items())),
+                                "fixable_match_counts": dict(sorted(fixes.items())),
+                                "ffmpeg_named_high_critical_matches": dict(sorted(ffmpeg_counts.items())),
+                                "high_critical_coordinate_count": len(coords)}
+          old, new = coordinates["official"], coordinates["candidate"]
+          report["comparison"] = {"added": len(new - old), "removed": len(old - new), "unchanged": len(old & new)}
+          (root / "summary.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+          print("OCR_SQUASHED_SBOM_COMPARISON=" + json.dumps(report, sort_keys=True))
+          PY
+          cp "$audit/summary.json" "$work/evidence/sbom-comparison.json"
       - name: Archive diagnostic metadata only (never the wheel or image)
         if: ${{ always() && env.NATIVE_PROBE_DIR != '' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -423,5 +559,6 @@ jobs:
             ${{ env.NATIVE_PROBE_DIR }}/evidence/official-image.txt
             ${{ env.NATIVE_PROBE_DIR }}/evidence/candidate-image.txt
             ${{ env.NATIVE_PROBE_DIR }}/evidence/container-summary.json
+            ${{ env.NATIVE_PROBE_DIR }}/evidence/sbom-comparison.json
           if-no-files-found: error
           retention-days: 7
