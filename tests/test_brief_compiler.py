@@ -124,3 +124,29 @@ def test_subtitle_is_not_title():
 
 def test_original_price_alias():
     assert brief_compiler._explicit_prices("原价格399元")["original_price"] == Decimal("399")
+
+
+@pytest.mark.parametrize(
+    ("brief", "field"),
+    [
+        ("活动价199元起", "price"),
+        ("活动价199-299元", "price"),
+        ("活动价199元至299元", "price"),
+        ("活动价199～299元", "price"),
+        ("活动价199元左右", "price"),
+        ("原价399元起", "original_price"),
+        ("活动价199元，售价199元起", "price"),
+        ("活动价19万元", "price"),
+        ("活动价199元 至299元", "price"),
+    ],
+)
+def test_non_exact_price_requires_manual_confirmation(brief, field):
+    assert brief_compiler._explicit_prices(brief)[field] is None
+
+
+@pytest.mark.parametrize(
+    "brief",
+    ["活动价199元，限时优惠", "活动价199元，买二送一"],
+)
+def test_exact_price_with_promotion_text(brief):
+    assert brief_compiler._explicit_prices(brief)["price"] == Decimal("199")

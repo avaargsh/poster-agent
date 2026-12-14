@@ -56,11 +56,20 @@ _PRICE_PATTERNS = {
 }
 
 
+_NON_EXACT_PRICE_SUFFIX = re.compile(
+    r"\s*(?:起|左右|上下|以上|以下|[万千百]|(?:[-－–—~～]|至|到)\s*[¥￥]?\s*\d)"
+)
+
+
 def _explicit_prices(brief: str) -> dict[str, Decimal | None]:
     result: dict[str, Decimal | None] = {}
     for field, pattern in _PRICE_PATTERNS.items():
         try:
-            values = {Decimal(match.group(1)) for match in pattern.finditer(brief)}
+            matches = list(pattern.finditer(brief))
+            if any(_NON_EXACT_PRICE_SUFFIX.match(brief, match.end()) for match in matches):
+                result[field] = None
+                continue
+            values = {Decimal(match.group(1)) for match in matches}
             result[field] = next(iter(values)) if len(values) == 1 else None
         except InvalidOperation:
             result[field] = None
