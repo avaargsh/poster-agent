@@ -2222,3 +2222,38 @@ def test_web_review_rejects_request_digest_drift(monkeypatch, tmp_path):
     assert client.get(url).status_code == 409
     journal.write_bytes(original)
     assert client.get(url).status_code == 200
+
+
+@pytest.mark.parametrize("count", [1, 20, 100])
+def test_frozen_request_digests_accept_exact_cohort(count):
+    routes = import_module("app.batch_import_routes")
+    ids = [f"sku-{i}" for i in range(count)]
+    values = {sku: "a" * 64 for sku in ids}
+    assert routes._frozen_request_digests(
+        {"sku_ids": ids, "request_sha256_by_sku": values}
+    ) == values
+
+
+@pytest.mark.parametrize(
+    "ids,values",
+    [
+        (["sku-one"], {}),
+        (["sku-one"], {"sku-one": "a" * 64, "sku-two": "b" * 64}),
+        (["sku-one"], {"sku-one": "A" * 64}),
+        (["sku-one"], {"sku-one": None}),
+        (["sku-one", "sku-one"], {"sku-one": "a" * 64}),
+        ([["bad"]], {"sku-one": "a" * 64}),
+        (["sku-one"], None),
+        ([], {}),
+        ([f"sku-{i}" for i in range(101)], {f"sku-{i}": "a" * 64 for i in range(101)}),
+    ],
+)
+def test_frozen_request_digests_reject_invalid_cohort(ids, values):
+    routes = import_module("app.batch_import_routes")
+    with pytest.raises(ValueError, match="预检 SKU 摘要不合法"):
+        routes._frozen_request_digests({"sku_ids": ids, "request_sha256_by_sku": values})
+
+
+def test_frozen_request_digests_preserve_legacy_plan():
+    routes = import_module("app.batch_import_routes")
+    assert routes._frozen_request_digests({"sku_ids": ["sku-one"]}) is None
