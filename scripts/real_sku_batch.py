@@ -97,7 +97,7 @@ def preflight(csv_path: Path) -> tuple[str, list[dict]]:
         raise BatchError("CSV 清单必须是普通文件")
     base = csv_path.parent
     raw_csv = csv_path.read_bytes()
-    with csv_path.open(encoding="utf-8-sig", newline="") as handle:
+    with io.StringIO(raw_csv.decode("utf-8-sig"), newline="") as handle:
         reader = csv.DictReader(handle)
         columns = reader.fieldnames
         if not columns or not REQUIRED.issubset(columns):
@@ -263,8 +263,16 @@ def run_batch(
     apply: bool = False,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     manage_lifespan: bool = True,
+    expected_manifest_sha256: str | None = None,
+    expected_request_sha256: dict[str, str] | None = None,
 ) -> dict:
     manifest_sha, prepared = preflight(manifest)
+    if expected_manifest_sha256 is not None and manifest_sha != expected_manifest_sha256:
+        raise BatchError("批次清单与已确认的预检摘要不一致，请重新预检")
+    if expected_request_sha256 is not None and expected_request_sha256 != {
+        item["sku_id"]: item["request_sha256"] for item in prepared
+    }:
+        raise BatchError("批次 SKU 输入与已确认的预检摘要不一致，请重新预检")
     output_dir = output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     output = output_dir / "batch_import_results.json"
