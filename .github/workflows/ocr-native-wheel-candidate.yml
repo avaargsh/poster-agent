@@ -21,6 +21,9 @@ jobs:
           github.event.pull_request.head.ref == 'validation/release-security-preflight-d18c03d' }}
     runs-on: ubuntu-latest
     timeout-minutes: 65
+    defaults:
+      run:
+        working-directory: ocr-frozen-source
     env:
       SOURCE_SHA: 65cf18871f16322a168e9057fdafda7e77447b94
       OPENCV_SDIST_SHA: 4a3eae0ed9cadf1abe9293a6938a25a540e2fd6d7fc308595caa5896c8b36a0c
@@ -33,6 +36,28 @@ jobs:
         with:
           ref: 65cf18871f16322a168e9057fdafda7e77447b94
           persist-credentials: false
+          path: ocr-frozen-source
+      - name: Check out the comparison verifier from the exact PR head
+        if: ${{ github.event.label.name == 'ci:ocr-opencv-sbom-compare' }}
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: ocr-verifier
+          persist-credentials: false
+          sparse-checkout: /scripts/verify_ocr_oci_identity.py
+          sparse-checkout-cone-mode: false
+      - name: Verify the comparison helper before compiling
+        if: ${{ github.event.label.name == 'ci:ocr-opencv-sbom-compare' }}
+        env:
+          VERIFIER_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          verifier="$GITHUB_WORKSPACE/ocr-verifier"
+          test "$(git -C "$verifier" rev-parse HEAD)" = "$VERIFIER_SHA"
+          script="scripts/verify_ocr_oci_identity.py"
+          test "$(git -C "$verifier" rev-parse "HEAD:$script")" = "$(git hash-object "$verifier/$script")"
+          python3 -I "$verifier/$script" --help >/dev/null
       - name: Verify exact source and download only locked public build inputs
         shell: bash
         run: |
@@ -471,7 +496,7 @@ jobs:
               echo "SBOM collection incomplete for $target" >&2
               exit 1
             fi
-            python3 -m scripts.verify_ocr_oci_identity "$image_archive" "$id" \
+            python3 -I "$GITHUB_WORKSPACE/ocr-verifier/scripts/verify_ocr_oci_identity.py" "$image_archive" "$id" \
               "$audit/$target.syft.json" "$audit/$target-layers.json" > "$audit/$target-identity.json"
             rm -f "$image_archive"
             if ! "$audit/grype" "sbom:$audit/$target.syft.json" -o json > "$audit/$target.grype.json" 2> "$audit/$target.grype.log"; then
