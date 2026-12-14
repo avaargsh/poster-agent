@@ -381,6 +381,28 @@ async def create_batch(
         raise
 
 
+def _frozen_request_digests(plan: dict) -> dict[str, str] | None:
+    """Return the frozen SKU digest map, or None for legacy staged batches."""
+    if "request_sha256_by_sku" not in plan:
+        return None
+    requests = plan["request_sha256_by_sku"]
+    expected = plan.get("sku_ids")
+    if (
+        not isinstance(expected, list)
+        or not 1 <= len(expected) <= 100
+        or any(not isinstance(sku, str) or not _BATCH_SKU.fullmatch(sku) for sku in expected)
+        or len(set(expected)) != len(expected)
+        or not isinstance(requests, dict)
+        or set(requests) != set(expected)
+        or any(
+            not isinstance(value, str) or not _BATCH_SHA.fullmatch(value)
+            for value in requests.values()
+        )
+    ):
+        raise ValueError("批次预检 SKU 摘要不合法")
+    return requests
+
+
 def _execute_batch(batch_id: str) -> None:
     try:
         batch_dir = _batch_dir(batch_id)
@@ -404,16 +426,7 @@ def _execute_batch(batch_id: str) -> None:
             digest = plan.get("manifest_sha256")
             if not isinstance(digest, str) or not _BATCH_SHA.fullmatch(digest):
                 raise batch.BatchError("缺少合法的批次预检清单摘要")
-            requests = plan.get("request_sha256_by_sku")
-            if "request_sha256_by_sku" in plan and (
-                not isinstance(requests, dict)
-                or not requests
-                or any(
-                    not isinstance(value, str) or not _BATCH_SHA.fullmatch(value)
-                    for value in requests.values()
-                )
-            ):
-                raise batch.BatchError("批次预检 SKU 摘要不合法")
+            requests = _frozen_request_digests(plan)
             result = batch.run_batch(
                 batch_dir / "manifest.csv",
                 batch_dir,
@@ -523,6 +536,10 @@ def _validated_review_scope(batch_id: str, state: dict, journal: object) -> dict
     rows = journal.get("rows")
     if not isinstance(rows, dict) or set(rows) != set(expected):
         raise HTTPException(status_code=409, detail="完成批次的 SKU 清单不完整")
+    try:
+        frozen = _frozen_request_digests(plan)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     scoped = []
     poster_ids = set()
     for sku in expected:
@@ -542,6 +559,8 @@ def _validated_review_scope(batch_id: str, state: dict, journal: object) -> dict
             or not _BATCH_SHA.fullmatch(item["request_sha256"])
         ):
             raise HTTPException(status_code=409, detail="批次海报记录缺失、重复或格式非法")
+        if frozen is not None and item["request_sha256"] != frozen[sku]:
+            raise HTTPException(status_code=409, detail="批次海报请求与预检摘要不一致")
         _verify_review_artifact(poster_id, item)
         poster_ids.add(poster_id)
         scoped.append({"sku_id": sku, "poster_id": poster_id})
