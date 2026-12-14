@@ -1,4 +1,5 @@
 import asyncio
+from decimal import Decimal
 
 import httpx
 import pytest
@@ -88,3 +89,38 @@ def test_qwen_429_does_not_retry_a_potentially_billable_request(monkeypatch):
     with pytest.raises(BriefCompilerError):
         asyncio.run(brief_compiler._qwen_extract("主标题：双十一电动牙刷，活动价199元"))
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "brief",
+    [
+        "活动价1234567元",
+        "活动价19.999元",
+        "活动价1,999元",
+        "活动价199元，售价299元",
+        "原价格399元",
+        "原售价399元",
+    ],
+)
+def test_explicit_price_does_not_invent_sale_price(brief):
+    assert brief_compiler._explicit_prices(brief)["price"] is None
+
+
+@pytest.mark.parametrize(
+    ("brief", "expected"),
+    [
+        ("活动价199元，原价399元", "199"),
+        ("活动价199元，售价199.00元", "199"),
+        ("活动价19.99元", "19.99"),
+    ],
+)
+def test_explicit_price_preserves_unambiguous_sale_price(brief, expected):
+    assert brief_compiler._explicit_prices(brief)["price"] == Decimal(expected)
+
+
+def test_subtitle_is_not_title():
+    assert "title" not in brief_compiler._demo_extract("副标题：清爽简洁")
+
+
+def test_original_price_alias():
+    assert brief_compiler._explicit_prices("原价格399元")["original_price"] == Decimal("399")
