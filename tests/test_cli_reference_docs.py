@@ -72,7 +72,30 @@ def test_indexes_link_cli_reference():
     assert OPTION_ROW.search(REFERENCE.read_text(encoding="utf-8"))
 
 
+def _without_fenced_examples(text: str) -> str:
+    """Ignore top-level Markdown code fences when reading the CLI reference."""
+    fence = None
+    visible = []
+    for line in text.splitlines(keepends=True):
+        match = re.fullmatch(r" {0,3}(`{3,}|~{3,})([^\r\n]*)", line.rstrip("\r\n"))
+        if fence is not None:
+            if match:
+                marker, rest = match.groups()
+                if marker[0] == fence[0] and len(marker) >= len(fence) and not rest.strip():
+                    fence = None
+            continue
+        if match:
+            marker, rest = match.groups()
+            if marker[0] == "~" or "`" not in rest:
+                fence = marker
+                visible.append("\n")
+                continue
+        visible.append(line)
+    return "".join(visible)
+
+
 def _sections(text: str) -> dict[str, str]:
+    text = _without_fenced_examples(text)
     matches = list(HEADING.finditer(text))
     found: dict[str, str] = {}
     for index, match in enumerate(matches):
@@ -321,3 +344,27 @@ def test_subcommand_option_scope_accepts_shared_flag():
         "#### `critique`\n| `--apply` | x |\n",
         _subcommand_fixture(),
     )
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~~", "  ````"])
+def test_cli_sections_ignore_fenced_examples(fence):
+    text = (
+        "### `app.run_local`\n\n"
+        f"{fence}markdown\n"
+        "| `--fake` | x |\n"
+        "### `scripts.fake`\n"
+        f"{fence}\n\n"
+        "| `--port` | 8000 |\n"
+    )
+    sections = _sections(text)
+    assert set(sections) == {"app.run_local"}
+    assert OPTION_ROW.findall(sections["app.run_local"]) == ["--port"]
+
+
+def test_cli_sections_ignore_unclosed_fence_and_shorter_nested_marker():
+    text = (
+        "### `app.run_local`\n\n| `--port` | x |\n"
+        "````markdown\n```\n| `--fake` | x |\n"
+    )
+    sections = _sections(text)
+    assert OPTION_ROW.findall(sections["app.run_local"]) == ["--port"]
