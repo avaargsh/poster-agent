@@ -463,10 +463,17 @@ jobs:
           export GRYPE_DB_AUTO_UPDATE=false
           for target in official candidate; do
             id="$(cat "$audit/$target-image.txt")"
-            if ! "$audit/syft" scan "docker:$id" --scope squashed -o "syft-json=$audit/$target.syft.json" > "$audit/$target.syft.log" 2>&1; then
+            # Scan the very same archive whose OCI descriptors we verify below.
+            # Keep one archive at a time; never upload these images.
+            image_archive="$audit/$target.oci.tar"
+            docker image save --output "$image_archive" "$id"
+            if ! "$audit/syft" scan "oci-archive:$image_archive" --platform linux/amd64 --scope squashed -o "syft-json=$audit/$target.syft.json" > "$audit/$target.syft.log" 2>&1; then
               echo "SBOM collection incomplete for $target" >&2
               exit 1
             fi
+            python3 -m scripts.verify_ocr_oci_identity "$image_archive" "$id" \
+              "$audit/$target.syft.json" "$audit/$target-layers.json" > "$audit/$target-identity.json"
+            rm -f "$image_archive"
             if ! "$audit/grype" "sbom:$audit/$target.syft.json" -o json > "$audit/$target.grype.json" 2> "$audit/$target.grype.log"; then
               echo "Vulnerability scan incomplete for $target" >&2
               exit 1
@@ -512,18 +519,9 @@ jobs:
               image_ids.add(image_id)
               sbom = read(f"{target}.syft.json")
               assert sbom["descriptor"]["version"] == "1.54.0" and sbom["source"]["type"] == "image"
-              observed_id = sbom["source"]["metadata"]["imageID"]
-              # Emit bounded identity evidence before failing; never accept an alternate ID.
-              identity_matches = observed_id in (image_id, image_id.removeprefix("sha256:"))
-              observed_is_digest = isinstance(observed_id, str) and bool(re.fullmatch(r"(?:sha256:)?[0-9a-f]{64}", observed_id))
-              print("OCR_SBOM_IMAGE_IDENTITY=" + json.dumps({
-                  "target": target, "expected_docker_id": image_id,
-                  "observed_syft_id": observed_id if observed_is_digest else None,
-                  "observed_id_type": type(observed_id).__name__,
-                  "observed_id_is_digest": observed_is_digest,
-                  "matches": identity_matches,
-              }, sort_keys=True), flush=True)
-              assert identity_matches, f"{target}: Syft imageID does not match Docker image ID"
+              identity = read(f"{target}-identity.json")
+              assert identity["docker_index_digest"] == image_id and identity["docker_rootfs_matches"]
+              assert identity["platform"] == "linux/amd64"
               artifacts = sbom["artifacts"]
               assert isinstance(artifacts, list) and artifacts
               python = {(canonical(p["name"]), p["version"]) for p in artifacts if p["type"] == "python"}
@@ -543,7 +541,7 @@ jobs:
                       if ffmpeg.search(p["name"]):
                           ffmpeg_counts[severity] += 1
               coordinates[target] = coords
-              report[target] = {"image_id": image_id, "sbom_sha256": hashlib.sha256((root / f"{target}.syft.json").read_bytes()).hexdigest(),
+              report[target] = {"image_id": image_id, "image_identity": identity, "sbom_sha256": hashlib.sha256((root / f"{target}.syft.json").read_bytes()).hexdigest(),
                                 "catalog_packages_by_type": dict(sorted(Counter(p["type"] for p in artifacts).items())),
                                 "required_python_packages_present": True,
                                 "raw_match_count": len(scan["matches"]), "severity_match_counts": dict(sorted(counts.items())),
