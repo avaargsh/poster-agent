@@ -7,7 +7,10 @@ import hmac
 import json
 import re
 from dataclasses import asdict, dataclass
+from decimal import Decimal
 from math import gcd
+
+from .template_identity import TemplateInputs
 
 
 @dataclass(frozen=True)
@@ -86,3 +89,28 @@ def resolve_profile(profile_id: str, version: int, digest: str) -> ChannelProfil
                 return profile
             break
     raise ValueError("unknown or changed profile pin")
+
+
+def prepare_channel_inputs(
+    profile_id: str,
+    version: int,
+    digest: str,
+    *,
+    title: str,
+    price: Decimal,
+    product_asset_id: str,
+    product_digest: str,
+    cta: str | None = None,
+) -> TemplateInputs:
+    """Intersect pinned channel copy limits with existing template fact validation.
+
+    This only prepares inputs; it does not render, approve or authorize delivery.
+    Never truncate copy or modify protected business facts to fit a channel.
+    """
+    profile = resolve_profile(profile_id, version, digest)
+    inputs = TemplateInputs(title, price, product_asset_id, product_digest, cta)
+    if len(inputs.title) > profile.title_limit:
+        raise ValueError("channel title limit exceeded")
+    if inputs.cta is not None and len(inputs.cta) > profile.cta_limit:
+        raise ValueError("channel CTA limit exceeded")
+    return inputs
