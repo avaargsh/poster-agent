@@ -250,3 +250,74 @@ def test_cli_option_table_accepts_shared_subcommand_flags(tmp_path, monkeypatch)
     monkeypatch.setattr(module, "_cli_modules", lambda: ["scripts.local_model_candidate"])
     monkeypatch.setattr(module, "_long_options", lambda _: {"--apply"})
     test_cli_reference_matches_parsers()
+
+
+def _assert_subcommand_options(section: str, parser: argparse.ArgumentParser) -> None:
+    commands = {}
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            commands.update(action.choices)
+    headings = list(re.finditer(r"^####[ \t]+`([a-z][a-z0-9_-]*)`[ \t]*$", section, re.M))
+    names = [heading.group(1) for heading in headings]
+    assert len(names) == len(set(names)), "duplicate subcommand heading"
+    assert set(names) == set(commands), "subcommand headings differ from parser"
+    root = section[: headings[0].start()] if headings else section
+    root_flags = {
+        flag
+        for action in parser._actions
+        if action.help is not argparse.SUPPRESS
+        for flag in action.option_strings
+        if flag.startswith("--") and flag != "--help"
+    }
+    assert set(OPTION_ROW.findall(root)) == root_flags, "root option rows differ from parser"
+    for index, heading in enumerate(headings):
+        end = headings[index + 1].start() if index + 1 < len(headings) else len(section)
+        name = heading.group(1)
+        declared = set(OPTION_ROW.findall(section[heading.end() : end]))
+        actual = _parser_long_options(commands[name])
+        assert declared == actual, (
+            f"subcommand {name}: missing {sorted(actual - declared)}, "
+            f"stale {sorted(declared - actual)}"
+        )
+
+
+@pytest.mark.parametrize("module", ["scripts.local_model_candidate", "scripts.data_backup"])
+def test_cli_reference_matches_subcommand_options(module):
+    section = _sections(REFERENCE.read_text(encoding="utf-8"))[module]
+    _assert_subcommand_options(section, _capture_parser(module))
+
+
+def _subcommand_fixture():
+    parser = argparse.ArgumentParser()
+    commands = parser.add_subparsers(dest="command", required=True)
+    edit = commands.add_parser("edit")
+    edit.add_argument("--prompt")
+    edit.add_argument("--apply", action="store_true")
+    critique = commands.add_parser("critique")
+    critique.add_argument("--apply", action="store_true")
+    return parser
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        "#### `edit`\n| `--apply` | x |\n"
+        "#### `critique`\n| `--apply` | x |\n| `--prompt` | x |\n",
+        "#### `edit`\n| `--prompt` | x |\n| `--apply` | x |\n",
+        "#### `edit`\n| `--prompt` | x |\n| `--apply` | x |\n"
+        "#### `edit`\n| `--apply` | x |\n",
+        "| `--prompt` | x |\n#### `edit`\n| `--apply` | x |\n"
+        "#### `critique`\n| `--apply` | x |\n",
+    ],
+)
+def test_subcommand_option_scope_rejects_drift(section):
+    with pytest.raises(AssertionError, match="subcommand|root"):
+        _assert_subcommand_options(section, _subcommand_fixture())
+
+
+def test_subcommand_option_scope_accepts_shared_flag():
+    _assert_subcommand_options(
+        "#### `edit`\n| `--prompt` | x |\n| `--apply` | x |\n"
+        "#### `critique`\n| `--apply` | x |\n",
+        _subcommand_fixture(),
+    )
