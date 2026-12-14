@@ -341,6 +341,9 @@ async def create_batch(
             "unique_source_files": len({item["product_sha256"] for item in prepared}),
             "no_paid_model": True,
             "sku_ids": [item["sku_id"] for item in prepared],
+            "request_sha256_by_sku": {
+                item["sku_id"]: item["request_sha256"] for item in prepared
+            },
         }
         if layout_source is not None:
             plan["layout_source"] = layout_source
@@ -381,7 +384,7 @@ async def create_batch(
 def _execute_batch(batch_id: str) -> None:
     try:
         batch_dir = _batch_dir(batch_id)
-        _read_state(batch_dir)
+        initial = _read_state(batch_dir)
 
         def report(event: dict) -> None:
             latest = _read_state(batch_dir)
@@ -397,12 +400,28 @@ def _execute_batch(batch_id: str) -> None:
 
         try:
             batch = import_module("scripts.real_sku_batch")
+            plan = initial.get("plan", {})
+            digest = plan.get("manifest_sha256")
+            if not isinstance(digest, str) or not _BATCH_SHA.fullmatch(digest):
+                raise batch.BatchError("缺少合法的批次预检清单摘要")
+            requests = plan.get("request_sha256_by_sku")
+            if "request_sha256_by_sku" in plan and (
+                not isinstance(requests, dict)
+                or not requests
+                or any(
+                    not isinstance(value, str) or not _BATCH_SHA.fullmatch(value)
+                    for value in requests.values()
+                )
+            ):
+                raise batch.BatchError("批次预检 SKU 摘要不合法")
             result = batch.run_batch(
                 batch_dir / "manifest.csv",
                 batch_dir,
                 apply=True,
                 progress_callback=report,
                 manage_lifespan=False,
+                expected_manifest_sha256=digest,
+                expected_request_sha256=requests,
             )
             state = _read_state(batch_dir)
             state.update(
