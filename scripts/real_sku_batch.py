@@ -265,10 +265,18 @@ def run_batch(
     manage_lifespan: bool = True,
     m6_registry: Path | None = None,
     m6_preflight_report: Path | None = None,
+    expected_manifest_sha256: str | None = None,
+    expected_request_sha256: dict[str, str] | None = None,
 ) -> dict:
     if (m6_registry is None) != (m6_preflight_report is None):
         raise BatchError("正式 M6 试验必须同时提供登记表与预检报告")
     manifest_sha, prepared = preflight(manifest)
+    if expected_manifest_sha256 is not None and manifest_sha != expected_manifest_sha256:
+        raise BatchError("批次清单与已确认的预检摘要不一致，请重新预检")
+    if expected_request_sha256 is not None and expected_request_sha256 != {
+        item["sku_id"]: item["request_sha256"] for item in prepared
+    }:
+        raise BatchError("批次 SKU 输入与已确认的预检摘要不一致，请重新预检")
     m6_gate = None
     if m6_registry is not None and m6_preflight_report is not None:
         from scripts.preflight_m6_inputs import verify_frozen_preflight

@@ -344,3 +344,44 @@ def test_preflight_rejects_invalid_utf8_manifest(batch_dir):
     manifest.write_bytes(b"sku_id,product_image,title,price\n\xff")
     with pytest.raises(batch.BatchError, match="不是合法 UTF-8 CSV"):
         batch.preflight(manifest)
+
+
+@pytest.mark.parametrize("changed", ["manifest", "image"])
+def test_frozen_preflight_rejects_changed_inputs_before_any_poster(batch_dir, tmp_path, changed):
+    manifest = _manifest(batch_dir, _rows())
+    digest, prepared = batch.preflight(manifest)
+    frozen = {item["sku_id"]: item["request_sha256"] for item in prepared}
+    if changed == "manifest":
+        rows = _rows()
+        rows[1]["price"] = "99"
+        _manifest(batch_dir, rows)
+    else:
+        (batch_dir / "sku_two.png").write_bytes(_png((10, 20, 30, 255)))
+    output = tmp_path / "results"
+    with pytest.raises(batch.BatchError, match="预检摘要不一致"):
+        batch.run_batch(
+            manifest,
+            output,
+            apply=True,
+            expected_manifest_sha256=digest,
+            expected_request_sha256=frozen,
+        )
+    assert not storage.root().exists()
+    assert not (output / "batch_import_results.json").exists()
+    assert not (tmp_path / "executions.sqlite3").exists()
+
+
+def test_frozen_preflight_unchanged_inputs_resume_idempotently(batch_dir, tmp_path):
+    manifest = _manifest(batch_dir, _rows()[:1])
+    digest, prepared = batch.preflight(manifest)
+    frozen = {item["sku_id"]: item["request_sha256"] for item in prepared}
+    output = tmp_path / "results"
+    kwargs = {
+        "apply": True,
+        "expected_manifest_sha256": digest,
+        "expected_request_sha256": frozen,
+    }
+    first = batch.run_batch(manifest, output, **kwargs)
+    second = batch.run_batch(manifest, output, **kwargs)
+    assert first["poster_ids"] == second["poster_ids"]
+    assert len(list(storage.root().iterdir())) == 1

@@ -113,6 +113,38 @@ class FrozenPreflightBindingTests(unittest.TestCase):
         self.assertFalse((self.output / "batch_import_results.json").exists())
         self.assertFalse(self.store.exists())
 
+    def test_web_and_m6_preflight_both_required_when_supplied(self):
+        digest, prepared = batch.preflight(self.manifest)
+        frozen = {item["sku_id"]: item["request_sha256"] for item in prepared}
+        kwargs = {
+            "m6_registry": self.registry,
+            "m6_preflight_report": self.report,
+            "expected_manifest_sha256": digest,
+            "expected_request_sha256": frozen,
+        }
+        with patch.object(batch, "TestClient") as client:
+            for overrides in (
+                {"expected_manifest_sha256": "0" * 64},
+                {"expected_request_sha256": {}},
+            ):
+                with self.subTest(overrides=overrides):
+                    with self.assertRaisesRegex(batch.BatchError, "预检摘要不一致"):
+                        batch.run_batch(
+                            self.manifest, self.output, apply=True, **(kwargs | overrides)
+                        )
+                    self.assertFalse(self.output.exists())
+            original = self.report.read_bytes()
+            self.report.write_text("{}", encoding="utf-8")
+            with self.assertRaises(batch.BatchError):
+                batch.run_batch(self.manifest, self.output, apply=True, **kwargs)
+            self.assertFalse(self.output.exists())
+            self.report.write_bytes(original)
+            plan = batch.run_batch(self.manifest, self.output, **kwargs)
+            self.assertEqual(plan["m6_preflight"], self.gate)
+            self.assertEqual(plan["total_skus"], 20)
+            client.assert_not_called()
+        self.assertFalse(self.store.exists())
+
     def test_optional_gate_requires_both_arguments(self):
         for kwargs in (
             {"m6_registry": self.registry},
