@@ -2229,9 +2229,9 @@ def test_frozen_request_digests_accept_exact_cohort(count):
     routes = import_module("app.batch_import_routes")
     ids = [f"sku-{i}" for i in range(count)]
     values = {sku: "a" * 64 for sku in ids}
-    assert routes._frozen_request_digests(
-        {"sku_ids": ids, "request_sha256_by_sku": values}
-    ) == values
+    assert (
+        routes._frozen_request_digests({"sku_ids": ids, "request_sha256_by_sku": values}) == values
+    )
 
 
 @pytest.mark.parametrize(
