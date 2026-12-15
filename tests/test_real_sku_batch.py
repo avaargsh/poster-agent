@@ -311,9 +311,7 @@ def test_batch_rejects_symlinked_manifest_and_result_journal(batch_dir, tmp_path
 
 
 @pytest.mark.parametrize("changed", ["manifest", "image"])
-def test_frozen_preflight_rejects_changed_inputs_before_any_poster(
-    batch_dir, tmp_path, changed
-):
+def test_frozen_preflight_rejects_changed_inputs_before_any_poster(batch_dir, tmp_path, changed):
     manifest = _manifest(batch_dir, _rows())
     digest, prepared = batch.preflight(manifest)
     frozen = {item["sku_id"]: item["request_sha256"] for item in prepared}
