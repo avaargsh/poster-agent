@@ -34,9 +34,17 @@ class ChannelProfile:
             or self.channel not in {"generic", "taobao", "xiaohongshu", "douyin", "jd", "wechat"}
             or self.status != "candidate"
             or self.asset_type != "product-poster"
-            or any(type(n) is not int for n in (
-                self.version, self.width, self.height, self.inset, self.title_limit, self.cta_limit
-            ))
+            or any(
+                type(n) is not int
+                for n in (
+                    self.version,
+                    self.width,
+                    self.height,
+                    self.inset,
+                    self.title_limit,
+                    self.cta_limit,
+                )
+            )
             or not 1 <= self.version
             or not (64 <= self.width <= 4096 and 64 <= self.height <= 4096)
             or not 0 <= 2 * self.inset < min(self.width, self.height)
