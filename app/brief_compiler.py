@@ -58,8 +58,7 @@ _PRICE_PATTERNS = {
     for field, label in _PRICE_LABELS.items()
 }
 _PRICE_MENTION_PATTERNS = {
-    field: re.compile(label + _PRICE_PREFIX + r"(?=\d)")
-    for field, label in _PRICE_LABELS.items()
+    field: re.compile(label + _PRICE_PREFIX + r"(?=\d)") for field, label in _PRICE_LABELS.items()
 }
 
 
