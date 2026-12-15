@@ -304,7 +304,14 @@ def _assert_subcommand_options(section: str, parser: argparse.ArgumentParser) ->
         )
 
 
-@pytest.mark.parametrize("module", ["scripts.local_model_candidate", "scripts.data_backup"])
+@pytest.mark.parametrize(
+    "module",
+    [
+        "scripts.local_model_candidate",
+        "scripts.data_backup",
+        "scripts.summarize_template_edit_study",
+    ],
+)
 def test_cli_reference_matches_subcommand_options(module):
     section = _sections(REFERENCE.read_text(encoding="utf-8"))[module]
     _assert_subcommand_options(section, _capture_parser(module))
