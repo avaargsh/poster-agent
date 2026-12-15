@@ -324,13 +324,10 @@ def _subcommand_fixture():
 @pytest.mark.parametrize(
     "section",
     [
-        "#### `edit`\n| `--apply` | x |\n"
-        "#### `critique`\n| `--apply` | x |\n| `--prompt` | x |\n",
+        "#### `edit`\n| `--apply` | x |\n#### `critique`\n| `--apply` | x |\n| `--prompt` | x |\n",
         "#### `edit`\n| `--prompt` | x |\n| `--apply` | x |\n",
-        "#### `edit`\n| `--prompt` | x |\n| `--apply` | x |\n"
-        "#### `edit`\n| `--apply` | x |\n",
-        "| `--prompt` | x |\n#### `edit`\n| `--apply` | x |\n"
-        "#### `critique`\n| `--apply` | x |\n",
+        "#### `edit`\n| `--prompt` | x |\n| `--apply` | x |\n#### `edit`\n| `--apply` | x |\n",
+        "| `--prompt` | x |\n#### `edit`\n| `--apply` | x |\n#### `critique`\n| `--apply` | x |\n",
     ],
 )
 def test_subcommand_option_scope_rejects_drift(section):
@@ -340,8 +337,7 @@ def test_subcommand_option_scope_rejects_drift(section):
 
 def test_subcommand_option_scope_accepts_shared_flag():
     _assert_subcommand_options(
-        "#### `edit`\n| `--prompt` | x |\n| `--apply` | x |\n"
-        "#### `critique`\n| `--apply` | x |\n",
+        "#### `edit`\n| `--prompt` | x |\n| `--apply` | x |\n#### `critique`\n| `--apply` | x |\n",
         _subcommand_fixture(),
     )
 
@@ -362,9 +358,6 @@ def test_cli_sections_ignore_fenced_examples(fence):
 
 
 def test_cli_sections_ignore_unclosed_fence_and_shorter_nested_marker():
-    text = (
-        "### `app.run_local`\n\n| `--port` | x |\n"
-        "````markdown\n```\n| `--fake` | x |\n"
-    )
+    text = "### `app.run_local`\n\n| `--port` | x |\n````markdown\n```\n| `--fake` | x |\n"
     sections = _sections(text)
     assert OPTION_ROW.findall(sections["app.run_local"]) == ["--port"]
