@@ -150,3 +150,25 @@ def test_non_exact_price_requires_manual_confirmation(brief, field):
 )
 def test_exact_price_with_promotion_text(brief):
     assert brief_compiler._explicit_prices(brief)["price"] == Decimal("199")
+
+
+@pytest.mark.parametrize(
+    ("brief", "field"),
+    [
+        ("活动价199元，售价19.999元", "price"),
+        ("活动价199元，售价1234567元", "price"),
+        ("活动价199元，售价1,999元", "price"),
+        ("原价399元，划线价19.999元", "original_price"),
+        ("售价19.999元，活动价199元", "price"),
+    ],
+)
+def test_malformed_numeric_mention_blocks_other_exact_prices(brief, field):
+    assert brief_compiler._explicit_prices(brief)[field] is None
+
+
+@pytest.mark.parametrize(
+    "brief",
+    ["活动价199元，价格优惠", "活动价199元，原价19.999元"],
+)
+def test_unrelated_text_or_other_price_field_preserves_exact_price(brief):
+    assert brief_compiler._explicit_prices(brief)["price"] == Decimal("199")
