@@ -341,9 +341,7 @@ async def create_batch(
             "unique_source_files": len({item["product_sha256"] for item in prepared}),
             "no_paid_model": True,
             "sku_ids": [item["sku_id"] for item in prepared],
-            "request_sha256_by_sku": {
-                item["sku_id"]: item["request_sha256"] for item in prepared
-            },
+            "request_sha256_by_sku": {item["sku_id"]: item["request_sha256"] for item in prepared},
         }
         if layout_source is not None:
             plan["layout_source"] = layout_source
