@@ -221,6 +221,8 @@ uv run --locked python -m scripts.real_sku_batch --help
 | `--manifest` | 必填 | （--help 未提供说明）。 |
 | `--output-dir` | `data/eval_runs/m5g_import` | （--help 未提供说明）。 |
 | `--apply` | `false` | 真正创建本地背景海报（不调用 AI）。 |
+| `--m6-registry` | 无 | 冻结 M6 登记表，与预检报告同时提供。 |
+| `--m6-preflight-report` | 无 | 冻结 READY_FOR_LOCAL_BATCH 报告。 |
 
 ### `scripts.import_abo_sample`
 
@@ -257,6 +259,7 @@ uv run --locked python -m scripts.prepare_m6_review --help
 | `--journal` | 必填 | （--help 未提供说明）。 |
 | `--output-dir` | `data/eval_runs/m6_review_package_001` | （--help 未提供说明）。 |
 | `--apply` | `false` | （--help 未提供说明）。 |
+| `--review-latest` | `false` | 单独冻结每个 SKU 最新发布版本的未审核快照。 |
 
 ### `scripts.local_cutout_cohort`
 
@@ -324,6 +327,8 @@ uv run --locked python -m scripts.validate_m6_cohort --help
 | `--require-ocr-evidence` | `false` | 除非提供一份完整且匹配的、声明为真实的 OCR 采集，否则结果为 BLOCKED。 |
 | `--ocr-source-reviews` | 无 | 当 --reviews 被改过时，原来那份冻结的、绑了 OCR 的 CSV。 |
 | `--output` | 必填 | 本地 JSON 报告的写出位置。 |
+| `--m6-registry` | 无 | 原始生产前登记表。 |
+| `--m6-preflight-report` | 无 | 原始冻结 M6 输入预检 JSON。 |
 
 ### `scripts.summarize_m6_operator_quality`
 
@@ -1045,3 +1050,294 @@ uv run --locked python -m scripts.verify_codex_design --help
 | `--base-url` | `http://127.0.0.1:8000` | （--help 未提供说明）。 |
 | `--output-dir` | 必填 | 新建的本地证据目录。 |
 | `--timeout` | `120` | （--help 未提供说明）。 |
+
+## 产品集成候选补充命令
+
+以下为内部/证据工具，按当前集成源码记录；不得视为真实 OCR、人工评审或发布授权。
+
+### `scripts.compare_m6_reviewers`
+
+比较两份 M6 人工复核表的一致性，不合并标签。
+
+```bash
+uv run --locked python -m scripts.compare_m6_reviewers --help
+```
+
+| 选项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--validation-report` | 必填 | 解析器未提供单独帮助说明。 |
+| `--reviewer-a` | 必填 | 解析器未提供单独帮助说明。 |
+| `--reviewer-b` | 必填 | 解析器未提供单独帮助说明。 |
+| `--output` | 必填 | 解析器未提供单独帮助说明。 |
+
+### `scripts.compare_template_benchmarks`
+
+比较固定摘要的合成评测归档，不推断时延因果。
+
+```bash
+uv run --locked python -m scripts.compare_template_benchmarks --help
+```
+
+| 选项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--reference` | 必填 | 解析器未提供单独帮助说明。 |
+| `--reference-sha256` | 必填 | 解析器未提供单独帮助说明。 |
+| `--candidate` | 必填 | 解析器未提供单独帮助说明。 |
+| `--candidate-sha256` | 必填 | 解析器未提供单独帮助说明。 |
+
+### `scripts.preflight_m6_inputs`
+
+生成只读 M6 输入预检报告；不证明资产权利或商品质量。
+
+```bash
+uv run --locked python -m scripts.preflight_m6_inputs --help
+```
+
+| 选项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--manifest` | 必填 | 解析器未提供单独帮助说明。 |
+| `--registry` | 必填 | 解析器未提供单独帮助说明。 |
+| `--output` | 必填 | 解析器未提供单独帮助说明。 |
+
+### `scripts.prepare_m6_effort_pairs`
+
+准备私有 M6 首次与最终审核身份对照，不推断人工耗时。
+
+```bash
+uv run --locked python -m scripts.prepare_m6_effort_pairs --help
+```
+
+| 选项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--journal` | 必填 | 解析器未提供单独帮助说明。 |
+| `--first-reviews` | 必填 | 解析器未提供单独帮助说明。 |
+| `--final-reviews` | 必填 | 解析器未提供单独帮助说明。 |
+| `--output` | 必填 | 解析器未提供单独帮助说明。 |
+
+### `scripts.preview_campaign`
+
+检查本地 CampaignPlan 与商品输入，不渲染或记录审批决定。
+
+```bash
+uv run --locked python -m scripts.preview_campaign --help
+```
+
+| 选项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--plan` | 必填 | 解析器未提供单独帮助说明。 |
+| `--product` | 必填 | 解析器未提供单独帮助说明。 |
+
+### `scripts.probe_template_raster_pixels`
+
+记录六个合成用例的 PNG 与 RGBA 指纹。
+
+```bash
+uv run --locked python -m scripts.probe_template_raster_pixels --help
+```
+
+| 选项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--compare` | 无 | 可选，两个本地/托管 JSON 报告路径。 |
+
+### `scripts.record_template_raster_identity`
+
+Linux 本地字体及 Cairo 原生库诊断；不构成字形或执行证明。
+
+无命令行参数；直接运行会执行本地诊断。
+
+### `scripts.replay_template_snapshots`
+
+重建固定合成初始快照，不代表人工审核。
+
+```bash
+uv run --locked python -m scripts.replay_template_snapshots --help
+```
+
+| 选项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--reference` | 必填 | 解析器未提供单独帮助说明。 |
+| `--reference-sha256` | 必填 | 解析器未提供单独帮助说明。 |
+| `--output-dir` | 必填 | 解析器未提供单独帮助说明。 |
+
+### `scripts.reproduce_legacy_raster`
+
+Linux 离线旧渲染基准复现，需本地固定输入。
+
+```bash
+uv run --locked python -m scripts.reproduce_legacy_raster --help
+```
+
+| 选项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--reference-worktree` | 必填 | 解析器未提供单独帮助说明。 |
+| `--freetype` | 必填 | 解析器未提供单独帮助说明。 |
+| `--rgb-rule` | 必填 | 解析器未提供单独帮助说明。 |
+| `--output-dir` | 必填 | 解析器未提供单独帮助说明。 |
+
+### `scripts.run_controlled_template_benchmark`
+
+用同一本地解释器串行运行可信且干净的固定工作树；时延仅为观察结果。
+
+```bash
+uv run --locked python -m scripts.run_controlled_template_benchmark --help
+```
+
+| 选项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--reference-worktree` | 必填 | 解析器未提供单独帮助说明。 |
+| `--candidate-worktree` | 必填 | 解析器未提供单独帮助说明。 |
+| `--candidate-sha` | 必填 | 解析器未提供单独帮助说明。 |
+| `--output-dir` | 必填 | 解析器未提供单独帮助说明。 |
+| `--rounds` | `4` | 可选 2、4、6。 |
+
+### `scripts.run_template_brand_benchmark`
+
+运行配对模板/品牌合成基准，要求本地固定字体与品牌注册表。
+
+```bash
+uv run --locked python -m scripts.run_template_brand_benchmark --help
+```
+
+| 选项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--output-dir` | `data/eval_runs/template_brand_benchmark` | 输出目录。 |
+| `--dataset` | `regression` | 可选 regression、challenge。 |
+| `--profile` | `false` | 另行执行 cProfile。 |
+
+### `scripts.sqlite_contention_probe`
+
+隔离 SQLite 锁竞争探测，不访问生产仓库或模型。
+
+```bash
+uv run --locked python -m scripts.sqlite_contention_probe --help
+```
+
+| 选项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--rounds` | `5` | 轮次。 |
+| `--hold-ms` | `5` | 持锁毫秒数。 |
+| `--payload-bytes` | `65536` | 负载字节数。 |
+
+### `scripts.summarize_m6_effort_pairs`
+
+汇总经重新校验的操作员申报耗时。
+
+```bash
+uv run --locked python -m scripts.summarize_m6_effort_pairs --help
+```
+
+| 选项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--journal` | 必填 | 解析器未提供单独帮助说明。 |
+| `--first-reviews` | 必填 | 解析器未提供单独帮助说明。 |
+| `--final-reviews` | 必填 | 解析器未提供单独帮助说明。 |
+| `--measurements` | 必填 | 解析器未提供单独帮助说明。 |
+| `--output` | 必填 | 解析器未提供单独帮助说明。 |
+
+### `scripts.summarize_template_blind_review`
+
+验证离线 A/B 审核表并汇总单个揭盲批次。
+
+```bash
+uv run --locked python -m scripts.summarize_template_blind_review --help
+```
+
+| 选项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--key` | 必填 | 解析器未提供单独帮助说明。 |
+| `--review` | 必填 | 可重复提供审核表路径。 |
+| `--output` | 必填 | 解析器未提供单独帮助说明。 |
+| `--allow-legacy-unbound` | `false` | 仅在人工核实旧审核表来源后使用。 |
+
+### `scripts.summarize_template_edit_study`
+
+准备及汇总私有的编辑任务观测记录。
+
+```bash
+uv run --locked python -m scripts.summarize_template_edit_study --help
+```
+
+#### `prepare`
+
+| 选项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--key` | 必填 | 解析器未提供单独帮助说明。 |
+| `--output` | 必填 | 解析器未提供单独帮助说明。 |
+| `--operator-id` | 必填 | 解析器未提供单独帮助说明。 |
+
+#### `report`
+
+| 选项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--key` | 必填 | 解析器未提供单独帮助说明。 |
+| `--output` | 必填 | 解析器未提供单独帮助说明。 |
+| `--tasks` | 必填 | 可重复提供任务记录路径。 |
+| `--evidence-dir` | 无 | 本地证据目录。 |
+| `--require-render-receipts` | `false` | 核对绑定的 start.png 及保留的起始/最终 PNG。 |
+
+### `scripts.verify_controlled_template_benchmark`
+
+核对托管 CPU 基准归档，不构成独立执行证明。
+
+```bash
+uv run --locked python -m scripts.verify_controlled_template_benchmark --help
+```
+
+| 选项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--archive` | 必填 | 解析器未提供单独帮助说明。 |
+| `--archive-sha256` | 必填 | 解析器未提供单独帮助说明。 |
+| `--manifest` | `Path(MANIFEST)` | 源码内固定清单路径。 |
+| `--manifest-sha256` | `PIN` | 源码内固定摘要。 |
+| `--candidate` | 必填 | 解析器未提供单独帮助说明。 |
+| `--checkout` | 必填 | 解析器未提供单独帮助说明。 |
+| `--run-id` | 必填 | 解析器未提供单独帮助说明。 |
+| `--attempt` | 必填 | 解析器未提供单独帮助说明。 |
+| `--rounds` | `2` | 可选 2、4、6。 |
+| `--require-raster-identity` | `false` | 要求栅格身份记录。 |
+| `--require-complete-raster-record` | `false` | 要求完整栅格记录。 |
+| `--analyze-challenge-tail` | `false` | 分析挑战样本尾部。 |
+
+### `scripts.verify_template_benchmark_reference`
+
+核对新生成的合成评测记录与固定参考清单。
+
+```bash
+uv run --locked python -m scripts.verify_template_benchmark_reference --help
+```
+
+| 选项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--reference` | 必填 | 解析器未提供单独帮助说明。 |
+| `--reference-sha256` | 必填 | 解析器未提供单独帮助说明。 |
+| `--benchmark-dir` | 必填 | 解析器未提供单独帮助说明。 |
+| `--source` | 必填 | 解析器未提供单独帮助说明。 |
+| `--checkout` | 必填 | 解析器未提供单独帮助说明。 |
+
+### `scripts.verify_template_raster_pixel_probe`
+
+按固定回放清单核对托管像素探针归档。
+
+```bash
+uv run --locked python -m scripts.verify_template_raster_pixel_probe --help
+```
+
+| 选项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--archive` | 必填 | 解析器未提供单独帮助说明。 |
+| `--archive-sha256` | 必填 | 解析器未提供单独帮助说明。 |
+| `--manifest` | `docs/examples/template-replay-reference.synthetic.json` | 参考清单。 |
+
+### `scripts.verify_template_replay`
+
+核对回放 PNG 文件身份，不证明渲染执行或人工工作。
+
+```bash
+uv run --locked python -m scripts.verify_template_replay --help
+```
+
+| 选项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--reference` | 必填 | 解析器未提供单独帮助说明。 |
+| `--reference-sha256` | 必填 | 解析器未提供单独帮助说明。 |
+| `--render-dir` | 必填 | 解析器未提供单独帮助说明。 |
