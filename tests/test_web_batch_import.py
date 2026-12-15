@@ -86,6 +86,25 @@ def _upload_batch(monkeypatch, tmp_path, rows=None):
     return response
 
 
+def test_web_rejects_manifest_over_shared_byte_limit(monkeypatch, tmp_path):
+    from scripts.m5g_input_identity import MAX_MANIFEST_BYTES
+
+    monkeypatch.setenv("POSTER_BATCH_DIR", str(tmp_path / "batch-root"))
+    monkeypatch.setenv("POSTER_DATA_DIR", str(tmp_path / "posters"))
+    monkeypatch.setenv("POSTER_EXECUTION_DB", str(tmp_path / "executions.sqlite3"))
+    response = client.post(
+        "/api/batches",
+        files=[
+            ("manifest", ("real_skus.csv", b"x" * (MAX_MANIFEST_BYTES + 1), "text/csv")),
+            ("images", ("sku_one.png", _png((60, 110, 195, 255)), "image/png")),
+        ],
+    )
+    assert response.status_code == 413, response.text
+    assert not (tmp_path / "batch-root").exists()
+    assert not storage.root().exists()
+    assert not (tmp_path / "executions.sqlite3").exists()
+
+
 def test_web_preflight_validates_entire_cohort_without_creating_posters(
     monkeypatch,
     tmp_path,

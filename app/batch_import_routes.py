@@ -18,6 +18,8 @@ from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, Query, UploadFile
 
+from scripts.m5g_input_identity import MAX_MANIFEST_BYTES
+
 from .batch_artifact_integrity import (
     BatchArtifactIntegrityError,
     verify_batch_artifact,
@@ -27,7 +29,6 @@ from .layout_templates import embed_template, read_template
 router = APIRouter(prefix="/api/batches", tags=["batch-import"])
 logger = logging.getLogger(__name__)
 
-MAX_MANIFEST_BYTES = 1 * 1024 * 1024
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_BATCH_BYTES = 100 * 1024 * 1024
 MAX_IMAGE_FILES = 200
