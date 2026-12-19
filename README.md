@@ -29,6 +29,14 @@ uv run --locked python -m app.run_local --port 8000
 
 如需在画布中下载批准版 PNG，准备 Cairo、Fontconfig 和指定字体后，使用 `uv run --locked --extra mcp --extra raster python -m app.run_local --port 8000` 替代默认启动命令。默认 SVG 导出仍可用；完整步骤见 [画布审核与导出](docs/canvas-export.md)。
 
+### 从哪里开始体验
+
+先用上面的离线启动命令，不配置 API Key，也不启用模型 Profile。
+
+1. **体验已保存设计的编辑与导出：** 打开 `/canvas`，用生成的示例商品图创建普通设计。修改标题或位置、保存、刷新验证版本，再按[画布审核与导出](docs/canvas-export.md)显式审核并导出。默认可用 SVG；PNG 需要本地栅格依赖。
+2. **体验模板和品牌候选：** 在同一页展开“模板预览”。默认样式只生成临时 SVG；配置了[合成品牌注册和固定字体](docs/design-brand-kit-v1.md#本地-v3-确认编辑与历史工作台)后，才会出现可显式保存的品牌 PNG 候选。V3 候选支持受限标题编辑和历史恢复；它不是上一步的正式审批与导出产品路径。
+3. **不要把演示当成发布验收：** 示例为合成素材，不证明真实 SKU 质量或 OCR 准确率；真实 OCR、外部模型和 M6 人工验收仍分开。
+
 ### 前提（Prerequisites）
 
 在 Linux x86_64 上按上面的命令首次跑通时，实际使用的是：
@@ -194,6 +202,8 @@ POSTER_M6_OCR_DEVICE=cpu
 所有自动化质量检查仍需人工最终审核；尚未实现自主 VLM 修复、SKU 视觉保真验证或所有渠道原生响应式排版。
 
 ## 常用操作
+
+各命令的参数、默认值和分组说明见 [命令行参考](docs/cli-reference.md)。
 
 服务仅支持本机访问：`uv run --locked python -m app.run_local --port 8000`。开发时可加 `--reload`。不要用 `uvicorn app.main:app --host 0.0.0.0` 或反向代理/容器端口映射暴露服务；新增 Linux Compose 方式仅使用 host network 和原有回环启动器，不开放非回环访问；该启动保护不提供身份认证，原始 Uvicorn 命令也能绕过启动器。详见 [本地部署边界](docs/local-only-deployment.md)。
 

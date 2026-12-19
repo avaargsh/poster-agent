@@ -92,7 +92,14 @@ class FontProfile:
         ) as exc:
             raise FontProfileError("unreadable font face") from exc
         object.__setattr__(self, "coverage", coverage)
-        payload = {
+        raw = json.dumps(
+            self.provenance(), sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        ).encode()
+        object.__setattr__(self, "fingerprint", hashlib.sha256(raw).hexdigest())
+
+    def provenance(self) -> dict:
+        """Exact physical-face and runtime fingerprint payload; never font bytes."""
+        return {
             "domain": "poster-agent/font-profile/candidate-1",
             "sha256": self.sha256,
             "index": self.index,
@@ -104,10 +111,6 @@ class FontProfile:
             "fonttools": fontTools.__version__,
             "unicode": unicodedata.unidata_version,
         }
-        raw = json.dumps(
-            payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
-        ).encode()
-        object.__setattr__(self, "fingerprint", hashlib.sha256(raw).hexdigest())
 
     def font(self, size: int) -> ImageFont.FreeTypeFont:
         if type(size) is not int or not 1 <= size <= 512:

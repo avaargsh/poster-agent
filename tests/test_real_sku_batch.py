@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
+from pathlib import Path
 
 import pytest
 from PIL import Image
@@ -37,6 +39,7 @@ def _manifest(folder, entries):
 def batch_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("POSTER_DATA_DIR", str(tmp_path / "store"))
     monkeypatch.setenv("POSTER_EXECUTION_DB", str(tmp_path / "executions.sqlite3"))
+    monkeypatch.setenv("POSTER_CHECKPOINT_DB", str(tmp_path / "checkpoints.sqlite3"))
     samples = tmp_path / "samples"
     samples.mkdir()
     (samples / "sku_one.png").write_bytes(_png((60, 110, 195, 255)))
@@ -82,6 +85,24 @@ def test_default_preflight_checks_entire_cohort_without_creating_posters(
     assert not (output / "batch_import_results.json").exists()
     assert not storage.root().exists()
     assert not (tmp_path / "executions.sqlite3").exists()
+
+
+def test_preflight_hashes_and_parses_single_manifest_snapshot(batch_dir, monkeypatch):
+    manifest = _manifest(batch_dir, _rows())
+    expected = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    original_open = Path.open
+    reads = []
+
+    def track_manifest_reads(path, *args, **kwargs):
+        if path == manifest:
+            reads.append(args)
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", track_manifest_reads)
+    digest, prepared = batch.preflight(manifest)
+    assert digest == expected
+    assert [item["sku_id"] for item in prepared] == ["sku-one", "sku-two"]
+    assert reads == [("rb",)]
 
 
 def test_apply_creates_two_local_posters_and_rerun_reuses_ids(
@@ -308,3 +329,59 @@ def test_batch_rejects_symlinked_manifest_and_result_journal(batch_dir, tmp_path
     with pytest.raises(batch.BatchError, match="符号链接"):
         batch.run_batch(manifest, output, apply=True)
     assert not storage.root().exists()
+
+
+@pytest.mark.parametrize("raw", [b"", b"x" * (batch.MAX_MANIFEST_BYTES + 1)])
+def test_preflight_rejects_empty_or_oversized_manifest(batch_dir, raw):
+    manifest = batch_dir / "real_skus.csv"
+    manifest.write_bytes(raw)
+    with pytest.raises(batch.BatchError, match="CSV 清单为空或超过 1 MiB"):
+        batch.preflight(manifest)
+
+
+def test_preflight_rejects_invalid_utf8_manifest(batch_dir):
+    manifest = batch_dir / "real_skus.csv"
+    manifest.write_bytes(b"sku_id,product_image,title,price\n\xff")
+    with pytest.raises(batch.BatchError, match="不是合法 UTF-8 CSV"):
+        batch.preflight(manifest)
+
+
+@pytest.mark.parametrize("changed", ["manifest", "image"])
+def test_frozen_preflight_rejects_changed_inputs_before_any_poster(batch_dir, tmp_path, changed):
+    manifest = _manifest(batch_dir, _rows())
+    digest, prepared = batch.preflight(manifest)
+    frozen = {item["sku_id"]: item["request_sha256"] for item in prepared}
+    if changed == "manifest":
+        rows = _rows()
+        rows[1]["price"] = "99"
+        _manifest(batch_dir, rows)
+    else:
+        (batch_dir / "sku_two.png").write_bytes(_png((10, 20, 30, 255)))
+    output = tmp_path / "results"
+    with pytest.raises(batch.BatchError, match="预检摘要不一致"):
+        batch.run_batch(
+            manifest,
+            output,
+            apply=True,
+            expected_manifest_sha256=digest,
+            expected_request_sha256=frozen,
+        )
+    assert not storage.root().exists()
+    assert not (output / "batch_import_results.json").exists()
+    assert not (tmp_path / "executions.sqlite3").exists()
+
+
+def test_frozen_preflight_unchanged_inputs_resume_idempotently(batch_dir, tmp_path):
+    manifest = _manifest(batch_dir, _rows()[:1])
+    digest, prepared = batch.preflight(manifest)
+    frozen = {item["sku_id"]: item["request_sha256"] for item in prepared}
+    output = tmp_path / "results"
+    kwargs = {
+        "apply": True,
+        "expected_manifest_sha256": digest,
+        "expected_request_sha256": frozen,
+    }
+    first = batch.run_batch(manifest, output, **kwargs)
+    second = batch.run_batch(manifest, output, **kwargs)
+    assert first["poster_ids"] == second["poster_ids"]
+    assert len(list(storage.root().iterdir())) == 1
