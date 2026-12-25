@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { LayoutTemplate } from 'lucide-react';
 
-import { CanvasError } from './api';
+import { CanvasError, validId } from './api';
 import { brandOptionKey, confirmTemplatePreview, loadBrandPreviewCatalog, loadTemplateCatalog, requestConfirmablePreview } from './templatePreview';
 import type { BrandPreviewCatalog, ConfirmablePreview, TemplatePin } from './templatePreview';
 import { VersionedCandidatePanel } from './VersionedCandidatePanel';
@@ -18,8 +18,16 @@ function templateLabel(pin: TemplatePin): string {
     return `${family} · ${pin.width} × ${pin.height}`;
 }
 
+function bookmarkedCandidate(): string {
+    const ids = new URL(location.href).searchParams.getAll('candidate');
+    return ids.length === 1 && validId(ids[0]) ? ids[0] : '';
+}
+
 export function TemplatePreviewPanel() {
-    const [open, setOpen] = useState(false);
+    const [candidateId, setCandidateId] = useState(bookmarkedCandidate);
+    const [candidateInput, setCandidateInput] = useState(candidateId);
+    const [candidateError, setCandidateError] = useState('');
+    const [open, setOpen] = useState(!!candidateId);
     const [reload, setReload] = useState(0);
     const [catalog, setCatalog] = useState<TemplatePin[] | null>(null);
     const [loading, setLoading] = useState(false);
@@ -36,6 +44,37 @@ export function TemplatePreviewPanel() {
     const [savedId, setSavedId] = useState('');
     const [saving, setSaving] = useState(false);
     const [controller, setController] = useState<AbortController | null>(null);
+
+    function selectCandidate(id: string) {
+        const url = new URL(location.href);
+        url.searchParams.set('candidate', id);
+        history.replaceState(history.state, '', url);
+        setCandidateId(id);
+        setCandidateInput(id);
+        setCandidateError('');
+    }
+
+    function reopenCandidate(event: FormEvent<HTMLFormElement>) {
+        event.preventDefault();
+        const id = candidateInput.trim();
+        if (!validId(id)) {
+            setCandidateError('请输入有效的品牌候选 ID。');
+            return;
+        }
+        if (!busy && !saving) selectCandidate(id);
+    }
+
+    useEffect(() => {
+        function onNavigate() {
+            const id = bookmarkedCandidate();
+            setCandidateId(id);
+            setCandidateInput(id);
+            setCandidateError('');
+            if (id) setOpen(true);
+        }
+        window.addEventListener('popstate', onNavigate);
+        return () => window.removeEventListener('popstate', onNavigate);
+    }, []);
 
     useEffect(() => {
         if (!open) return;
@@ -140,7 +179,10 @@ export function TemplatePreviewPanel() {
         setFailure('');
         try {
             const id = await confirmTemplatePreview(preview, read.signal);
-            if (!read.signal.aborted) setSavedId(id);
+            if (!read.signal.aborted) {
+                setSavedId(id);
+                selectCandidate(id);
+            }
         } catch (error) {
             if (!read.signal.aborted)
                 setFailure(error instanceof CanvasError ? error.message : '保存结果未知，可使用同一预览重试。');
@@ -152,6 +194,7 @@ export function TemplatePreviewPanel() {
     return (
         <details
             className="canvas-open canvas-template-preview"
+            open={open}
             onToggle={(event) => {
                 const next = event.currentTarget.open;
                 if (!next) {
@@ -169,6 +212,26 @@ export function TemplatePreviewPanel() {
                 模板预览
             </summary>
             <p>先试布局；生成预览不会保存商品图。品牌候选可单独确认保存，不修改当前画布。</p>
+            {open && (
+                <form onSubmit={reopenCandidate}>
+                    <label className="canvas-field">
+                        打开品牌候选 ID
+                        <input
+                            value={candidateInput}
+                            maxLength={64}
+                            required
+                            disabled={busy || saving}
+                            onChange={(event) => {
+                                setCandidateInput(event.target.value);
+                                setCandidateError('');
+                            }}
+                        />
+                    </label>
+                    <button type="submit" disabled={busy || saving}>打开品牌候选</button>
+                    <small>保存的候选可通过当前地址或 ID 重新打开；切换会放弃未保存草稿，已保存版本不变。</small>
+                    {candidateError && <p role="alert">{candidateError}</p>}
+                </form>
+            )}
             {open && loading && <p role="status">正在加载模板…</p>}
             {failure && <p role="alert">{failure}</p>}
             {!loading && !busy && !saving && (stale || catalog?.length === 0 || brandFailed) && (
@@ -266,7 +329,7 @@ export function TemplatePreviewPanel() {
                     {savedId && <p role="status">候选已保存（未审批）：<code>{savedId}</code></p>}
                 </figure>
             )}
-            {savedId && <VersionedCandidatePanel documentId={savedId} />}
+            {open && candidateId && <VersionedCandidatePanel key={candidateId} documentId={candidateId} />}
         </details>
     );
 }
