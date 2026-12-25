@@ -264,8 +264,22 @@ export function VersionedCandidatePanel({ documentId }: { documentId: string }) 
                 }
             }
         } catch (reason) {
-            if (!controller.signal.aborted)
-                setError(reason instanceof Error ? reason.message : 'OCR 检查未确认。');
+            if (controller.signal.aborted) return;
+            if (reason instanceof CanvasError && reason.code === 'REVISION_CONFLICT') {
+                // The prior preview is no longer current. Reuse the canonical
+                // refresh path and require a new explicit OCR check.
+                setNeedsRefresh(true);
+                try {
+                    await refresh(controller.signal);
+                    if (!controller.signal.aborted)
+                        setError('候选已被其他客户端更新。已显示最新版本，请重新检查 OCR。');
+                } catch {
+                    if (!controller.signal.aborted)
+                        setError('候选已更新，但刷新失败。请点击「刷新候选」后再检查 OCR。');
+                }
+                return;
+            }
+            setError(reason instanceof Error ? reason.message : 'OCR 检查未确认。');
         } finally {
             if (!controller.signal.aborted) setBusy(false);
         }
@@ -285,9 +299,11 @@ export function VersionedCandidatePanel({ documentId }: { documentId: string }) 
                 <figure className="canvas-template-image">
                     <img src={previewUrl} alt={`V3 候选版本 ${previewRevision} 的 PNG`} />
                     <figcaption>
-                        {previewRevision === document?.revision
-                            ? `当前候选版本 ${previewRevision} · 未审批`
-                            : `只读历史预览 · 版本 ${previewRevision}`}
+                        {needsRefresh
+                            ? `待刷新快照 · 版本 ${previewRevision}`
+                            : previewRevision === document?.revision
+                              ? `当前候选版本 ${previewRevision} · 未审批`
+                              : `只读历史预览 · 版本 ${previewRevision}`}
                     </figcaption>
                     <small>PNG SHA-256：{preview.digest}</small>
                 </figure>
