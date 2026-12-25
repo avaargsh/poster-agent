@@ -360,9 +360,25 @@ export function VersionedCandidatePanel({ documentId }: { documentId: string }) 
                         <p>版本 {diagnostic.revision} · 仅区域文字诊断</p>
                         <button type="button" disabled={busy || needsRefresh || pending !== null || !reviewToken.trim()}
                             onClick={() => void runDiagnostic(true)}>重新检查并下载诊断 JSON</button>
-                        <ul>{diagnostic.field_checks.map(check => <li key={check.field}>
-                            {check.field}：{check.expected} · {check.status === 'REGION_MATCH' ? '区域文字匹配' : '需要人工复核'}
-                        </li>)}</ul>
+                        <ul>{diagnostic.field_checks.map(check => {
+                            const line = check.matched_line_index === null ? null : diagnostic.observations[check.matched_line_index];
+                            return <li key={check.field} data-ocr-field={check.field}>
+                                {check.field}：{check.expected} · {check.status === 'REGION_MATCH' ? '区域文字匹配' : '需要人工复核'}
+                                {line ? <div>匹配识别行：<span>{line.text}</span> · 模型分数 {line.score.toFixed(3)}</div>
+                                    : <div>无已确认匹配行</div>}
+                            </li>;
+                        })}</ul>
+                        <details aria-label="全部 OCR 识别行">
+                            <summary>全部 OCR 识别行（{diagnostic.observations.length}）</summary>
+                            <p className="canvas-hint">原始识别文本及模型分数，不等于审核通过。</p>
+                            <p>未识别区域：{diagnostic.unrecognized_count}</p>
+                            <ol>{diagnostic.observations.map((line, index) => (
+                                <li key={index} data-line-index={index}>
+                                    <span>{line.text}</span> · 模型分数 {line.score.toFixed(3)}
+                                    {line.bbox ? <small> · 像素框 [{line.bbox.join(', ')}]</small> : <small> · 无像素框</small>}
+                                </li>
+                            ))}</ol>
+                        </details>
                     </div>}
                 </section>
             )}

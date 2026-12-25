@@ -280,9 +280,32 @@ export async function postCandidateCommand(
     };
 }
 
+interface CandidateOCRLine {
+    text: string;
+    score: number;
+    bbox: number[] | null;
+}
+
+function validOCRBox(value: unknown): value is number[] {
+    return Array.isArray(value) && value.length === 4 &&
+        value.every(n => isInteger(n, 0, 4096)) &&
+        value[0] < value[2] && value[1] < value[3];
+}
+
+function validOCRLine(value: unknown): value is CandidateOCRLine {
+    return isRecord(value) && Object.keys(value).sort().join(',') === 'bbox,score,text' &&
+        typeof value.text === 'string' && Array.from(value.text).length >= 1 &&
+        Array.from(value.text).length <= 200 &&
+        typeof value.score === 'number' && Number.isFinite(value.score) &&
+        value.score >= 0 && value.score <= 1 &&
+        (value.bbox === null || validOCRBox(value.bbox));
+}
+
 export interface CandidateOCRDiagnostic {
     revision: number;
-    field_checks: Array<{ field: string; expected: string; status: 'REGION_MATCH' | 'REVIEW_REQUIRED' }>;
+    field_checks: Array<{ field: string; expected: string; status: 'REGION_MATCH' | 'REVIEW_REQUIRED'; matched_line_index: number | null }>;
+    observations: CandidateOCRLine[];
+    unrecognized_count: number;
     diagnostic_sha256: string;
     /** Exact server JSON, preserving the numeric representation for independent digest verification. */
     rawJson: string;
@@ -313,6 +336,9 @@ export async function diagnoseCandidate(
         value.release_ready !== false || value.journaled !== false ||
         !isDigest(value.diagnostic_sha256) || !isDigest(value.model_profile_sha256) ||
         !Array.isArray(value.observations) || !Array.isArray(value.unrecognized_zero_confidence_boxes) ||
+        value.observations.length + value.unrecognized_zero_confidence_boxes.length > 200 ||
+        !value.observations.every(validOCRLine) ||
+        !value.unrecognized_zero_confidence_boxes.every(validOCRBox) ||
         !isRecord(value.runtime) || value.runtime.attested !== false ||
         Object.keys(value).sort().join(',') !== [
             'binding_sha256','candidate_status','diagnostic_sha256','document_id','field_checks',
@@ -323,5 +349,21 @@ export async function diagnoseCandidate(
         value.field_checks.some((check: unknown, index: number) => !isRecord(check) ||
             check.field !== ['title','price','cta'][index] || typeof check.expected !== 'string' ||
             !['REGION_MATCH','REVIEW_REQUIRED'].includes(String(check.status)))) throw invalid();
-    return {revision,field_checks:value.field_checks,diagnostic_sha256:value.diagnostic_sha256,rawJson};
+    // Preserve server observation identity, not a second text matcher. A
+    // matched field must point to one distinct usable observation.
+    const used = new Set<number>();
+    for (const check of value.field_checks) {
+        const index = check.matched_line_index;
+        if (check.status === 'REVIEW_REQUIRED') {
+            if (index !== null) throw invalid();
+        } else {
+            if (!isInteger(index, 0, value.observations.length - 1) || used.has(index) ||
+                value.observations[index].bbox === null || value.observations[index].score < 0.4)
+                throw invalid();
+            used.add(index);
+        }
+    }
+    return {revision,field_checks:value.field_checks,observations:value.observations,
+        unrecognized_count:value.unrecognized_zero_confidence_boxes.length,
+        diagnostic_sha256:value.diagnostic_sha256,rawJson};
 }

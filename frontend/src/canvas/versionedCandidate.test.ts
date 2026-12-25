@@ -155,6 +155,23 @@ test('OCR diagnostics preserve exact server JSON for export and reject wrong sco
     const raw=JSON.stringify(value).replace('"score":1','"score":1.0');
     const res=await diagnoseCandidate(id,2,preview,'token',new AbortController().signal,async()=>new Response(raw));
     assert.equal(res.rawJson,raw);
-    for(const bad of [{...value,revision:1},{...value,release_ready:true},{...value,unexpected:'extra'}])
+    assert.deepEqual(res.observations,value.observations);
+    assert.equal(res.unrecognized_count,0);
+    const matches=value.field_checks.map((check,index)=>index===0?{...check,status:'REGION_MATCH',matched_line_index:0}:check);
+    const valid={...value,field_checks:matches,unrecognized_zero_confidence_boxes:[[5,6,7,8]]};
+    const matched=await diagnoseCandidate(id,2,preview,'token',new AbortController().signal,async()=>Response.json(valid));
+    assert.equal(matched.field_checks[0].matched_line_index,0);
+    assert.equal(matched.unrecognized_count,1);
+    for(const bad of [{...value,revision:1},{...value,release_ready:true},{...value,unexpected:'extra'},
+        {...value,observations:[{text:'新品',score:2,bbox:[1,2,3,4]}]},
+        {...value,observations:[{text:'新品',score:0.9,bbox:[4,2,3,4]}]},
+        {...value,observations:[{text:'',score:0,bbox:[1,2,3,4]}]},
+        {...value,unrecognized_zero_confidence_boxes:[[1,2,0,4]]},
+        {...valid,field_checks:matches.map((check,index)=>index===0?{...check,matched_line_index:8}:check)},
+        {...valid,field_checks:matches.map((check,index)=>index===0?{...check,matched_line_index:null}:check)},
+        {...valid,field_checks:matches.map((check,index)=>index===1?{...check,status:'REGION_MATCH',matched_line_index:0}:check)},
+        {...valid,observations:[{text:'新品',score:0.3,bbox:[1,2,3,4]}]},
+        {...valid,observations:[{text:'新品',score:0.9,bbox:null}]},
+        {...value,field_checks:value.field_checks.map((check,index)=>index===0?{...check,matched_line_index:0}:check)}])
         await assert.rejects(diagnoseCandidate(id,2,preview,'token',new AbortController().signal,async()=>Response.json(bad)));
 });
