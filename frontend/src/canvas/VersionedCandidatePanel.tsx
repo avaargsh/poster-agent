@@ -58,6 +58,10 @@ export function VersionedCandidatePanel({ documentId }: { documentId: string }) 
     async function refresh(signal: AbortSignal) {
         const current = await readCandidate(documentId, signal);
         const page = await readCandidateRevisionPage(documentId, null, signal);
+        // Current-document and history reads may straddle another client's
+        // commit. Do not label an older raster current against a newer head.
+        if (page.head_revision !== current.revision)
+            throw new Error('候选版本在刷新期间发生变化，请重新刷新。');
         const image = await readCandidatePreview(documentId, current.revision, signal);
         if (signal.aborted) return;
         setDocument(current);
