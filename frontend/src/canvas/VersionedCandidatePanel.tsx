@@ -227,6 +227,13 @@ export function VersionedCandidatePanel({ documentId }: { documentId: string }) 
                 documentId, history.next_cursor, controller.signal
             );
             if (!controller.signal.aborted) {
+                // A cursor can still resolve after another client commits.
+                // Never merge history pages from different observed heads.
+                if (next.head_revision !== history.head_revision) {
+                    setNeedsRefresh(true);
+                    setError('候选版本在浏览历史期间发生变化，请刷新候选后再操作。');
+                    return;
+                }
                 const seen = new Set(history.revisions.map((item) => item.revision));
                 setHistory({
                     ...next,
