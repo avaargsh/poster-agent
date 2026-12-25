@@ -5,6 +5,7 @@ import { CanvasError } from './api';
 import {
     createRestoreCommand,
     createTitleEditCommand,
+    diagnoseCandidate,
     newCandidateCommandId,
     postCandidateCommand,
     readCandidate,
@@ -14,6 +15,7 @@ import {
 } from './versionedCandidate';
 import type {
     CandidateCommand,
+    CandidateOCRDiagnostic,
     CandidatePreview,
     CandidateRevisionPage,
     VersionedCandidateDocument,
@@ -38,6 +40,8 @@ export function VersionedCandidatePanel({ documentId }: { documentId: string }) 
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
     const [loading, setLoading] = useState(true);
+    const [reviewToken, setReviewToken] = useState('');
+    const [diagnostic, setDiagnostic] = useState<CandidateOCRDiagnostic | null>(null);
     const requestControl = useRef<AbortController | null>(null);
     const pendingRef = useRef<CandidateCommand | null>(null);
 
@@ -69,6 +73,8 @@ export function VersionedCandidatePanel({ documentId }: { documentId: string }) 
         setLoading(true);
         setError('');
         setDocument(null);
+        setReviewToken('');
+        setDiagnostic(null);
         setTitleDraft(null);
         setNeedsRefresh(false);
         setBusy(false);
@@ -90,6 +96,7 @@ export function VersionedCandidatePanel({ documentId }: { documentId: string }) 
     }, [documentId]);
 
     function startRequest(): AbortController {
+        setDiagnostic(null);
         requestControl.current?.abort();
         const controller = new AbortController();
         requestControl.current = controller;
@@ -233,6 +240,23 @@ export function VersionedCandidatePanel({ documentId }: { documentId: string }) 
         }
     }
 
+    async function runDiagnostic() {
+        if (!document || !preview || previewRevision !== document.revision || busy || needsRefresh ||
+            pending !== null || !reviewToken.trim()) return;
+        const controller = startRequest();
+        setBusy(true);setError('');
+        try {
+            const result = await diagnoseCandidate(documentId, document.revision, preview,
+                reviewToken.trim(), controller.signal);
+            if (!controller.signal.aborted) setDiagnostic(result);
+        } catch (reason) {
+            if (!controller.signal.aborted)
+                setError(reason instanceof Error ? reason.message : 'OCR 检查未确认。');
+        } finally {
+            if (!controller.signal.aborted) setBusy(false);
+        }
+    }
+
     return (
         <section className="canvas-history canvas-v3-candidate" aria-label="V3 候选编辑与历史">
             <div className="canvas-history-heading">
@@ -280,6 +304,24 @@ export function VersionedCandidatePanel({ documentId }: { documentId: string }) 
                     )}
                     {pending && <p role="status">保留原命令 ID；重试不会重复创建版本。</p>}
                 </form>
+            )}
+            {document && preview && previewRevision === document.revision && (
+                <section aria-label="V3 当前候选 OCR 检查">
+                    <h3>原图文字检查（未审批）</h3>
+                    <p className="canvas-hint">真实本地 OCR，检查标题、活动价和 CTA 的候选区域。结果不代表质量或发布审核。</p>
+                    <label className="canvas-field">本地审核凭据
+                        <input type="password" autoComplete="off" value={reviewToken}
+                            disabled={busy} onChange={(event) => {setReviewToken(event.target.value);setDiagnostic(null);}} />
+                    </label>
+                    <button type="button" disabled={busy || needsRefresh || pending !== null || !reviewToken.trim()}
+                        onClick={() => void runDiagnostic()}>检查当前候选 OCR</button>
+                    {diagnostic && <div role="status" aria-label="当前 OCR 检查结果">
+                        <p>版本 {diagnostic.revision} · 仅区域文字诊断</p>
+                        <ul>{diagnostic.field_checks.map(check => <li key={check.field}>
+                            {check.field}：{check.expected} · {check.status === 'REGION_MATCH' ? '区域文字匹配' : '需要人工复核'}
+                        </li>)}</ul>
+                    </div>}
+                </section>
             )}
             <div className="canvas-history-list" aria-busy={busy}>
                 {history?.revisions.map((item) => (

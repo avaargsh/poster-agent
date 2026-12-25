@@ -279,3 +279,38 @@ export async function postCandidateCommand(
         restored_from: value.restored_from,
     };
 }
+
+export interface CandidateOCRDiagnostic {
+    revision: number;
+    field_checks: Array<{ field: string; expected: string; status: 'REGION_MATCH' | 'REVIEW_REQUIRED' }>;
+    diagnostic_sha256: string;
+}
+
+export async function diagnoseCandidate(
+    documentId: string, revision: number, preview: CandidatePreview, token: string,
+    signal: AbortSignal, fetcher: typeof fetch = fetch,
+): Promise<CandidateOCRDiagnostic> {
+    const query = new URLSearchParams({
+        binding_sha256: preview.bindingSha256, png_sha256: preview.digest,
+    });
+    const response = await fetcher(
+        `/api/design-candidates/${encodeURIComponent(documentId)}/revisions/${revision}/ocr-diagnostic?${query}`,
+        {method: 'POST', signal, cache: 'no-store', headers: {Authorization: `Bearer ${token}`}},
+    );
+    if (!response.ok) throw new CanvasError(
+        response.status === 409 ? 'REVISION_CONFLICT' : 'OCR_DIAGNOSTIC_FAILED',
+        response.status === 409 ? '候选已更新，请刷新后检查。' : '本地 OCR 检查未完成，请核对凭据或模型。',
+    );
+    const value: unknown = await response.json();
+    if (!isRecord(value) || value.schema_version !== 'native-candidate-ocr-diagnostic.v1' ||
+        value.document_id !== documentId || value.revision !== revision ||
+        value.binding_sha256 !== preview.bindingSha256 || value.png_sha256 !== preview.digest ||
+        value.candidate_status !== 'persisted_unapproved' || value.quality_verified !== false ||
+        value.release_ready !== false || value.journaled !== false ||
+        !isDigest(value.diagnostic_sha256) || !Array.isArray(value.field_checks) ||
+        value.field_checks.length !== 3 ||
+        value.field_checks.some((check: unknown, index: number) => !isRecord(check) ||
+            check.field !== ['title','price','cta'][index] || typeof check.expected !== 'string' ||
+            !['REGION_MATCH','REVIEW_REQUIRED'].includes(String(check.status)))) throw invalid();
+    return {revision,field_checks:value.field_checks,diagnostic_sha256:value.diagnostic_sha256};
+}

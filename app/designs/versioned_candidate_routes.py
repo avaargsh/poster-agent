@@ -10,10 +10,15 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 from pydantic import ValidationError
 
+from app.ocr_provider import OCRExecutionError, OCRUnavailable
+
+from .candidate_ocr_diagnostic import diagnose_current_candidate
 from .commands import CommandBatch
 from .errors import DesignError
 from .font_profile import FontProfile
 from .models import VersionedDesignDocument
+from .ocr_model_policy import OCRModelProfileError
+from .reviewer_auth import ReviewerAccessError, reviewer_for_request
 from .service import DesignManager, DesignStorageUnavailable
 from .template_preview_routes import _reject_json_constant, _unique_json_object
 from .versioned_edits import MAX_VERSIONED_REVISIONS, checked_versioned_batch
@@ -182,3 +187,41 @@ async def get_candidate_preview(
         )
     except DesignError as exc:
         return _design_error(exc)
+
+
+@router.post("/{document_id}/revisions/{revision}/ocr-diagnostic")
+def candidate_ocr_diagnostic(
+    document_id: str,
+    revision: Annotated[int, Path(ge=1, le=MAX_VERSIONED_REVISIONS)],
+    binding_sha256: Annotated[str, Query(pattern=r"^[0-9a-f]{64}$")],
+    png_sha256: Annotated[str, Query(pattern=r"^[0-9a-f]{64}$")],
+    request: Request,
+) -> JSONResponse:
+    """Explicit local read-only OCR; it cannot authorize approval or export."""
+    if getattr(request.app.state, "design_ocr_runs_enabled", False) is not True:
+        return _error(403, "OCR_EXECUTION_DISABLED", "local OCR execution disabled")
+    try:
+        reviewer = reviewer_for_request(request, "export")
+        if reviewer is None:
+            return _error(403, "OCR_REVIEWER_REQUIRED", "named reviewer policy required")
+        if set(request.query_params.keys()) != {"binding_sha256", "png_sha256"} or any(
+            len(request.query_params.getlist(key)) != 1 for key in request.query_params
+        ):
+            return _error(422, "INVALID_OCR_BINDING", "ambiguous candidate preview binding")
+        result = diagnose_current_candidate(
+            _manager(request).repository(),
+            document_id,
+            revision,
+            binding_sha256=binding_sha256,
+            png_sha256=png_sha256,
+            model_config_raw=getattr(request.app.state, "design_ocr_model_profile_raw", None),
+        )
+        return JSONResponse(result, headers=_NO_STORE)
+    except ReviewerAccessError as exc:
+        return _error(exc.status, exc.code, exc.message)
+    except DesignError as exc:
+        return _design_error(exc)
+    except OCRModelProfileError:
+        return _error(503, "OCR_LOCAL_MODEL_PROFILE_UNAVAILABLE", "local model profile unavailable")
+    except (OCRExecutionError, OCRUnavailable, ValueError, OSError):
+        return _error(503, "OCR_DIAGNOSTIC_UNAVAILABLE", "local candidate diagnostic unavailable")
