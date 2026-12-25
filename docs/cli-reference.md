@@ -442,6 +442,7 @@ uv run --locked python -m scripts.ocr_profile --help
 | --- | --- | --- |
 | `--detector` | 必填 | （--help 未提供说明）。 |
 | `--recognizer` | 必填 | （--help 未提供说明）。 |
+| `--model-variant` | `default` | 选择固定模型配对：`default` 保持 schema v1；`mobile` 使用 PP-OCRv5 mobile 检测/识别配对并生成 schema v2。必须提供已预置的本机模型目录，不下载模型或改变发布门禁。 |
 
 ### `scripts.render_m6_ocr_overlays`
 
