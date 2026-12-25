@@ -289,7 +289,7 @@ export function VersionedCandidatePanel({ documentId }: { documentId: string }) 
         <section className="canvas-history canvas-v3-candidate" aria-label="V3 候选编辑与历史">
             <div className="canvas-history-heading">
                 <h2>已保存的品牌候选</h2>
-                {document && <strong>版本 {document.revision}</strong>}
+                {document && <strong>版本 {document.revision}{needsRefresh && " · 待刷新"}</strong>}
             </div>
             <p>候选 ID：<code>{documentId}</code></p>
             <p className="canvas-hint">此候选尚未审批。编辑只生成新的 V3 候选版本，不修改当前 V1/V2 画布。</p>
@@ -364,7 +364,7 @@ export function VersionedCandidatePanel({ documentId }: { documentId: string }) 
                             aria-pressed={previewRevision === item.revision}
                             onClick={() => void showRevision(item.revision)}
                         >
-                            <strong>版本 {item.revision}{item.revision === document?.revision ? ' · 当前' : ''}</strong>
+                            <strong>版本 {item.revision}{item.revision === document?.revision ? (needsRefresh ? ' · 待刷新' : ' · 当前') : ''}</strong>
                             <span>{item.title}</span>
                         </button>
                         {document && item.revision < document.revision && (
@@ -388,9 +388,12 @@ export function VersionedCandidatePanel({ documentId }: { documentId: string }) 
                 const controller = startRequest();
                 setBusy(true);
                 setError('');
-                void refresh(controller.signal).catch((reason) => {
+                // A user-requested refresh must confirm the current head again.
+                // Retain only an explicitly stale snapshot if any read fails.
+                setNeedsRefresh(true);
+                void refresh(controller.signal).catch(() => {
                     if (!controller.signal.aborted)
-                        setError(reason instanceof Error ? reason.message : '刷新失败。');
+                        setError('刷新失败，当前候选未确认。请点击「刷新候选」重试。');
                 }).finally(() => {
                     if (!controller.signal.aborted) setBusy(false);
                 });
