@@ -240,7 +240,7 @@ export function VersionedCandidatePanel({ documentId }: { documentId: string }) 
         }
     }
 
-    async function runDiagnostic() {
+    async function runDiagnostic(download = false) {
         if (!document || !preview || previewRevision !== document.revision || busy || needsRefresh ||
             pending !== null || !reviewToken.trim()) return;
         const controller = startRequest();
@@ -248,7 +248,21 @@ export function VersionedCandidatePanel({ documentId }: { documentId: string }) 
         try {
             const result = await diagnoseCandidate(documentId, document.revision, preview,
                 reviewToken.trim(), controller.signal);
-            if (!controller.signal.aborted) setDiagnostic(result);
+            if (controller.signal.aborted) return;
+            setDiagnostic(result);
+            if (download) {
+                // Export only the fresh, scope-checked diagnostic from the
+                // same existing route; never an approval or protected raster.
+                const url = URL.createObjectURL(new Blob([result.rawJson], {type: 'application/json'}));
+                const link = window.document.createElement('a');
+                link.href = url;
+                link.download = `candidate-${documentId}-v${document.revision}-ocr-diagnostic.json`;
+                window.document.body.append(link);
+                try { link.click(); } finally {
+                    link.remove();
+                    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                }
+            }
         } catch (reason) {
             if (!controller.signal.aborted)
                 setError(reason instanceof Error ? reason.message : 'OCR 检查未确认。');
@@ -317,6 +331,8 @@ export function VersionedCandidatePanel({ documentId }: { documentId: string }) 
                         onClick={() => void runDiagnostic()}>检查当前候选 OCR</button>
                     {diagnostic && <div role="status" aria-label="当前 OCR 检查结果">
                         <p>版本 {diagnostic.revision} · 仅区域文字诊断</p>
+                        <button type="button" disabled={busy || needsRefresh || pending !== null || !reviewToken.trim()}
+                            onClick={() => void runDiagnostic(true)}>重新检查并下载诊断 JSON</button>
                         <ul>{diagnostic.field_checks.map(check => <li key={check.field}>
                             {check.field}：{check.expected} · {check.status === 'REGION_MATCH' ? '区域文字匹配' : '需要人工复核'}
                         </li>)}</ul>

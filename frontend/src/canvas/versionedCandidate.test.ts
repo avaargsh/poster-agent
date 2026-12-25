@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import {
     createRestoreCommand,
     createTitleEditCommand,
+    diagnoseCandidate,
     parseCandidatePayload,
     parseCandidateRevisionPage,
     postCandidateCommand,
@@ -138,4 +139,22 @@ test('historical PNG read checks revision, no-store receipt and actual bytes', a
             new Response(png, { headers: { 'content-type': 'image/png' } }),
         ),
     );
+});
+
+test('OCR diagnostics preserve exact server JSON for export and reject wrong scope or unknown fields', async () => {
+    const preview = {blob: new Blob(), bindingSha256: digest, digest};
+    const value = {
+        schema_version:'native-candidate-ocr-diagnostic.v1',document_id:id,revision:2,
+        binding_sha256:digest,png_sha256:digest,model_profile_sha256:digest,
+        observations:[{text:'新品',score:1.0,bbox:[1,2,3,4]}],
+        unrecognized_zero_confidence_boxes:[],
+        field_checks:['title','price','cta'].map(field=>({field,expected:'新品',status:'REVIEW_REQUIRED',matched_line_index:null})),
+        runtime:{attested:false},candidate_status:'persisted_unapproved',quality_verified:false,
+        release_ready:false,journaled:false,diagnostic_sha256:digest
+    };
+    const raw=JSON.stringify(value).replace('"score":1','"score":1.0');
+    const res=await diagnoseCandidate(id,2,preview,'token',new AbortController().signal,async()=>new Response(raw));
+    assert.equal(res.rawJson,raw);
+    for(const bad of [{...value,revision:1},{...value,release_ready:true},{...value,unexpected:'extra'}])
+        await assert.rejects(diagnoseCandidate(id,2,preview,'token',new AbortController().signal,async()=>Response.json(bad)));
 });
