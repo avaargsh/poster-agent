@@ -38,7 +38,7 @@ NATIVE_ZONES = {
     "original_price": (54, 1014, 515, 1097),
 }
 PRODUCT_FOCUS_ZONES = {
-    "price": (54, 990, 600, 1120),
+    "price": (54, 990, 600, 1110),
     "original_price": (54, 1110, 600, 1200),
 }
 NATIVE_ZONES_BY_VARIANT = {

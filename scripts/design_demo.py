@@ -98,10 +98,8 @@ def _build_manifest(
             for font in document.font_refs
         ],
         "limitations": [
-            "A1 renders deterministic SVG only; PNG export and browser fidelity are not verified.",
-            "Line coordinates are explicit and fixed; font metrics are not measured in A1.",
-            "Template creation records asset ids; hashes are bound by rendering and the demo manifest "
-            "until the A2 asset repository exists.",
+            "This standalone sample exports SVG only; it does not verify PNG or browser fidelity.",
+            "The sample bypasses the design repository and does not exercise approval or export.",
         ],
     }
 
@@ -126,8 +124,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         price=DEMO_PRICE,
         product_asset_id=DEMO_ASSET_ID,
     )
-    # The demo binds the content hash before writing the snapshot.  Templates
-    # only receive an id; a later A2 asset repository binds hashes at upload.
+    # The standalone sample binds asset bytes without writing to the design repository.
     document = document.model_copy(
         update={
             "asset_refs": [

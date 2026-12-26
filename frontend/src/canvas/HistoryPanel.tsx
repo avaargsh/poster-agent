@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Ref } from 'react';
+import { assertSameBrand } from './api';
 import type { Design } from './api';
 import { readHistoricalView, readRevisionPage } from './history';
 import type { HistoryView, RevisionPage } from './history';
@@ -82,6 +83,7 @@ export function HistoryPanel({
         onPreview(null);
         try {
             const next = await readHistoricalView(design.document_id, revision, control.signal);
+            assertSameBrand(design, next.design);
             if (!control.signal.aborted) {
                 onPreview(next, true);
             }

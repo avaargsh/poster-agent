@@ -96,7 +96,7 @@ export function Stage({
         if (!target) return;
         onSelect(target.node_id);
         surface.current?.focus();
-        if (target.locked) return;
+        if (target.locked || design.brand) return;
         const box = surface.current?.querySelector('svg')?.getBoundingClientRect();
         if (!box?.width || !box.height) return;
         event.preventDefault();
@@ -126,6 +126,7 @@ export function Stage({
     async function up(event: PointerEvent<HTMLDivElement>) {
         const current = drag.current;
         if (!current || current.pointer !== event.pointerId) return;
+        if (design.brand) { cancel(); return; }
         drag.current = null;
         if (current.dx || current.dy) {
             await onEdit([
@@ -145,7 +146,7 @@ export function Stage({
             cancel();
             return;
         }
-        if (!node || node.locked || busy || readOnly || drag.current) return;
+        if (!node || node.locked || design.brand || busy || readOnly || drag.current) return;
         const step = event.shiftKey ? 10 : 1;
         let x = node.x,
             y = node.y;
@@ -210,7 +211,7 @@ export function Stage({
                     {!svg && <div className="canvas-loading">预览暂不可用</div>}
                     {svg && node?.visible && (
                         <div
-                            className={`canvas-selection${node.locked ? ' is-locked' : ''}`}
+                            className={`canvas-selection${node.locked || design.brand ? ' is-locked' : ''}`}
                             data-testid="canvas-selection"
                             style={{
                                 left: `${((node.x + dx) / design.page.width) * 100}%`,
@@ -222,7 +223,7 @@ export function Stage({
                         >
                             <span>
                                 {layerName(node)}
-                                {node.locked ? ' · 已锁定' : ''}
+                                {node.locked ? ' · 已锁定' : design.brand ? ' · 品牌布局固定' : ''}
                             </span>
                         </div>
                     )}

@@ -12,6 +12,7 @@ from PIL import Image
 
 from app import storage
 from scripts import real_sku_batch as batch
+from scripts import validate_m6_cohort
 from scripts.validate_m6_cohort import (
     M6ValidationError,
     _publish_report,
@@ -92,10 +93,19 @@ def _png(path: Path, size: tuple[int, int], color: tuple[int, int, int]) -> None
     Image.new("RGB", size, color).save(path, format="PNG")
 
 
-def _bundle(tmp_path, monkeypatch, count: int = 2, source_format: str = "PNG") -> dict:
+def _bundle(
+    tmp_path,
+    monkeypatch,
+    count: int = 2,
+    source_format: str = "PNG",
+    original_price: str = "",
+    *,
+    formal: bool = False,
+) -> dict:
     store = tmp_path / "poster_store"
     monkeypatch.setenv("POSTER_DATA_DIR", str(store))
     monkeypatch.setenv("POSTER_EXECUTION_DB", str(tmp_path / "executions.sqlite3"))
+    monkeypatch.setenv("POSTER_CHECKPOINT_DB", str(tmp_path / "checkpoints.sqlite3"))
     source_dir = tmp_path / "source"
     source_dir.mkdir()
     manifest_rows = []
@@ -112,7 +122,7 @@ def _bundle(tmp_path, monkeypatch, count: int = 2, source_format: str = "PNG") -
                 "product_image": source_name,
                 "title": f"测试商品{i + 1}",
                 "price": str(99 + i),
-                "original_price": "",
+                "original_price": original_price,
                 "subtitle": "",
                 "cta": "立即抢购",
                 "style": "蓝色科技风",
@@ -135,13 +145,48 @@ def _bundle(tmp_path, monkeypatch, count: int = 2, source_format: str = "PNG") -
         ],
         manifest_rows,
     )
+    registry_rows = []
+    for i, item in enumerate(manifest_rows):
+        sku = item["sku_id"]
+        registry_rows.append(
+            {
+                "cohort_id": "provisional-test-cohort",
+                "sku_id": sku,
+                "product_category": "care" if i % 2 == 0 else "home",
+                "product_family_id": f"family-{i + 1}",
+                "variant_or_packaging_condition": "plain-background-test",
+                "source_asset_authorization_status": "AUTHORIZED",
+                "authorization_evidence_ref": "tests-only-fixture",
+                "logo_authorization_status": "NOT_APPLICABLE",
+                "source_image_sha256": _sha(source_dir / item["product_image"]),
+                "distinct_sku_verified": "YES",
+                "duplicate_source_image_reviewed": "YES",
+                "reviewer_alias": "test-reviewer",
+                "notes": "",
+            }
+        )
+    formal_options = {}
+    if formal:
+        from scripts.preflight_m6_inputs import preflight_sources
+
+        original_registry = tmp_path / "original_registry.csv"
+        original_report = tmp_path / "input_preflight.json"
+        _write_csv(original_registry, REGISTRY_FIELDS, registry_rows)
+        frozen = preflight_sources(manifest, original_registry)
+        assert frozen["status"] == "READY_FOR_LOCAL_BATCH"
+        original_report.write_text(json.dumps(frozen), encoding="utf-8")
+        formal_options = {
+            "m6_registry": original_registry,
+            "m6_preflight_report": original_report,
+        }
     output_dir = tmp_path / "m5g"
-    batch.run_batch(manifest, output_dir, apply=True)
+    batch.run_batch(manifest, output_dir, apply=True, **formal_options)
     journal_path = output_dir / "batch_import_results.json"
     journal = json.loads(journal_path.read_text(encoding="utf-8"))
     cohort_id = "m6-" + _sha(journal_path)[:12]
 
-    registry_rows = []
+    for row in registry_rows:
+        row["cohort_id"] = cohort_id
     review_rows = []
     native_manifest_rows = []
     for i, item in enumerate(manifest_rows):
@@ -170,23 +215,6 @@ def _bundle(tmp_path, monkeypatch, count: int = 2, source_format: str = "PNG") -
                 "action": "synthetic test fixture",
             }
         )
-        registry_rows.append(
-            {
-                "cohort_id": cohort_id,
-                "sku_id": sku,
-                "product_category": "care" if i % 2 == 0 else "home",
-                "product_family_id": f"family-{i + 1}",
-                "variant_or_packaging_condition": "plain-background-test",
-                "source_asset_authorization_status": "AUTHORIZED",
-                "authorization_evidence_ref": "tests-only-fixture",
-                "logo_authorization_status": "NOT_APPLICABLE",
-                "source_image_sha256": journal_row["product_sha256"],
-                "distinct_sku_verified": "YES",
-                "duplicate_source_image_reviewed": "YES",
-                "reviewer_alias": "test-reviewer",
-                "notes": "",
-            }
-        )
         common = {
             "cohort_id": cohort_id,
             "sku_id": sku,
@@ -202,9 +230,9 @@ def _bundle(tmp_path, monkeypatch, count: int = 2, source_format: str = "PNG") -
             "title": "PASS",
             "subtitle": "PASS",
             "price": "PASS",
-            "original_price": "N/A",
+            "original_price": "PASS" if original_price else "N/A",
             "price_position": "PASS",
-            "original_price_position": "N/A",
+            "original_price_position": "PASS" if original_price else "N/A",
             "cta": "PASS",
             "composition": "PASS",
             "overall_accept": "PASS",
@@ -260,10 +288,11 @@ def _bundle(tmp_path, monkeypatch, count: int = 2, source_format: str = "PNG") -
         "review_rows": review_rows,
         "native_manifest_rows": native_manifest_rows,
         "readiness_data": readiness,
+        "formal_options": formal_options,
     }
 
 
-def _validate(bundle: dict, *, min_skus: int = 2) -> dict:
+def _validate(bundle: dict, *, min_skus: int = 2, **kwargs) -> dict:
     return validate_bundle(
         bundle["manifest"],
         bundle["registry"],
@@ -272,6 +301,7 @@ def _validate(bundle: dict, *, min_skus: int = 2) -> dict:
         bundle["native_manifest"],
         bundle["readiness"],
         min_skus=min_skus,
+        **kwargs,
     )
 
 
@@ -325,6 +355,150 @@ def test_valid_synthetic_bundle_passes_without_quality_score(tmp_path, monkeypat
     assert report["ocr_inference_performed"] is False
     assert report["paid_model_calls"] == 0
     assert report["input_sha256"]["batch_journal"] == _sha(bundle["journal"])
+    assert report["m6_preflight_binding"] == "NOT_RECORDED"
+
+
+def test_formal_final_gate_rechecks_original_files_and_emits_receipt(tmp_path, monkeypatch):
+    # Synthetic code-rendered fixtures, not actual authorized SKU or OCR quality evidence.
+    bundle = _bundle(tmp_path, monkeypatch, count=20, formal=True)
+    report = _validate(bundle, min_skus=20, **bundle["formal_options"])
+    assert report["status"] == "PASS", report["errors"]
+    assert report["m6_preflight_binding"] == "MATCHED_FROZEN_INPUTS"
+    assert report["input_sha256"]["m6_preflight_registry"] == _sha(
+        bundle["formal_options"]["m6_registry"]
+    )
+    assert report["input_sha256"]["m6_input_preflight"] == _sha(
+        bundle["formal_options"]["m6_preflight_report"]
+    )
+    assert report["expected_output_count"] == 40
+    assert report["ocr_runtime_attested"] is False
+    assert report["product_quality_score_computed"] is False
+    missing = _validate(bundle, min_skus=20)
+    assert missing["status"] == "BLOCKED"
+    assert missing["m6_preflight_binding"] == "BLOCKED"
+    assert missing["expected_output_count"] == 40
+
+
+def test_final_gate_blocks_bound_journal_without_original_preflight_files(tmp_path, monkeypatch):
+    bundle = _bundle(tmp_path, monkeypatch)
+    journal = json.loads(bundle["journal"].read_text())
+    journal["m6_preflight"] = {
+        "report_sha256": "1" * 64,
+        "registry_sha256": "2" * 64,
+        "m5g_request_set_sha256": "3" * 64,
+    }
+    bundle["journal"].write_text(json.dumps(journal), encoding="utf-8")
+    report = _validate(bundle)
+    assert report["status"] == "BLOCKED"
+    assert report["m6_preflight_binding"] == "BLOCKED"
+    assert report["expected_output_count"] == 4
+    assert any("原登记表及原预检报告" in error for error in report["errors"])
+
+
+def test_m6_gate_rejects_changed_original_upload_with_unchanged_csv(tmp_path, monkeypatch):
+    bundle = _bundle(tmp_path, monkeypatch)
+    before = _validate(bundle)
+    assert before["status"] == "PASS"
+    assert before["m5g_input_identity"] == "MATCHED"
+    assert before["matched_m5g_input_count"] == 2
+    manifest_hash = _sha(bundle["manifest"])
+    journal_hash = _sha(bundle["journal"])
+    # Only replace the original upload; the review, imported asset, journal,
+    # manifest text and both rendered outputs retain their original bytes.
+    source = bundle["manifest"].parent / "sku-01.png"
+    _png(source, (128, 160), (232, 89, 42))
+    assert _sha(bundle["manifest"]) == manifest_hash
+    assert _sha(bundle["journal"]) == journal_hash
+
+    result = _validate(bundle)
+    assert result["status"] == "BLOCKED"
+    assert result["m5g_input_identity"] == "BLOCKED"
+    assert result["matched_m5g_input_count"] == 1
+    assert result["expected_output_count"] == 4
+    assert any("当前 M5g 输入 product_sha256" in error for error in result["errors"])
+    assert any("当前 M5g 输入 request_sha256" in error for error in result["errors"])
+
+
+def test_m6_input_identity_requires_original_manifest_even_when_rows_match(tmp_path, monkeypatch):
+    bundle = _bundle(tmp_path, monkeypatch)
+    before = _validate(bundle)
+    assert before["status"] == "PASS"
+    assert before["m5g_input_identity"] == "MATCHED"
+    # A trailing blank line keeps the parsed request identities, but not the frozen CSV digest.
+    manifest = bundle["manifest"]
+    manifest.write_bytes(manifest.read_bytes() + b"\n")
+    result = _validate(bundle)
+    assert result["status"] == "BLOCKED"
+    assert result["m5g_input_identity"] == "BLOCKED"
+    assert result["matched_m5g_input_count"] == 2
+    assert result["expected_output_count"] == 4
+
+
+def test_m6_pre_generation_gate_does_not_create_posters(tmp_path, monkeypatch):
+    from scripts.preflight_m6_inputs import preflight_sources
+
+    monkeypatch.setenv("POSTER_DATA_DIR", str(tmp_path / "store"))
+    monkeypatch.setenv("POSTER_EXECUTION_DB", str(tmp_path / "executions.sqlite3"))
+    source = tmp_path / "input"
+    manifest = source / "real_skus.csv"
+    entries = []
+    registry_rows = []
+    for index in range(2):
+        sku = f"sku-{index}"
+        image = source / f"{sku}.png"
+        _png(image, (128, 160), (20 + index, 70, 140))
+        entries.append(
+            {"sku_id": sku, "product_image": image.name, "title": "测试商品", "price": "99"}
+        )
+        registry_rows.append(
+            dict.fromkeys(REGISTRY_FIELDS, "")
+            | {
+                "cohort_id": "pending-fixture",
+                "sku_id": sku,
+                "product_category": f"category-{index}",
+                "product_family_id": f"family-{index}",
+                "variant_or_packaging_condition": "fixture",
+                "source_asset_authorization_status": "AUTHORIZED",
+                "authorization_evidence_ref": "test-only",
+                "logo_authorization_status": "NOT_APPLICABLE",
+                "source_image_sha256": _sha(image),
+                "distinct_sku_verified": "YES",
+                "duplicate_source_image_reviewed": "YES",
+                "reviewer_alias": "fixture-reviewer",
+            }
+        )
+    _write_csv(manifest, ["sku_id", "product_image", "title", "price"], entries)
+    registry = source / "registry.csv"
+    _write_csv(registry, REGISTRY_FIELDS, registry_rows)
+
+    too_small = preflight_sources(manifest, registry)
+    assert too_small["status"] == "BLOCKED"
+    assert too_small["expected_output_count"] == 4
+    assert too_small["minimum_skus_required"] == 20
+    ready = preflight_sources(manifest, registry, min_skus=2)
+    assert ready["status"] == "READY_FOR_LOCAL_BATCH"
+    assert ready["authorization_attested"] is False
+    assert ready["ocr_inference_performed"] is False
+    assert ready["paid_model_calls"] == 0
+    assert not storage.root().exists()
+    assert not (tmp_path / "executions.sqlite3").exists()
+
+    _png(source / "sku-0.png", (128, 160), (200, 70, 140))
+    drift = preflight_sources(manifest, registry, min_skus=2)
+    assert drift["status"] == "BLOCKED"
+    assert drift["m5g_request_set_sha256"] != ready["m5g_request_set_sha256"]
+    assert any("当前 M5g 输入" in error for error in drift["errors"])
+
+
+def test_preflight_request_commitment_matches_final_m6_report(tmp_path, monkeypatch):
+    from scripts.preflight_m6_inputs import preflight_sources
+
+    bundle = _bundle(tmp_path, monkeypatch)
+    preflight = preflight_sources(bundle["manifest"], bundle["registry"], min_skus=2)
+    final = _validate(bundle)
+    assert preflight["status"] == "READY_FOR_LOCAL_BATCH"
+    assert final["status"] == "PASS"
+    assert preflight["m5g_request_set_sha256"] == final["m5g_request_set_sha256"]
 
 
 def test_cohort_id_must_bind_current_journal_sha(tmp_path, monkeypatch):
@@ -419,6 +593,37 @@ def test_native_manifest_hash_must_match_reviewed_native_png(tmp_path, monkeypat
     report = _validate(bundle)
     assert report["status"] == "BLOCKED"
     assert any("M5j native_image_sha256 不一致" in error for error in report["errors"])
+
+
+@pytest.mark.parametrize("field", ["original_price", "original_price_position"])
+@pytest.mark.parametrize("label", ["PASS", "FAIL", "UNVERIFIED"])
+def test_absent_original_price_is_not_a_scored_field(tmp_path, monkeypatch, field, label):
+    bundle = _bundle(tmp_path, monkeypatch)
+    row = bundle["review_rows"][0]
+    row[field] = label
+    if label != "PASS":
+        row["overall_accept"] = label
+        row["overall_reason"] = "Fixture for an inapplicable price field"
+    _write_csv(bundle["reviews"], REVIEW_FIELDS, bundle["review_rows"])
+
+    report = _validate(bundle)
+
+    assert report["status"] == "BLOCKED"
+    assert report["expected_output_count"] == 4
+    assert any(f"{field} 缺失于冻结规格，必须标记 N/A" in err for err in report["errors"])
+
+
+def test_present_original_price_and_position_are_scored(tmp_path, monkeypatch):
+    bundle = _bundle(tmp_path, monkeypatch, original_price="199")
+    report = _validate(bundle)
+    assert report["status"] == "PASS", report["errors"]
+
+    for row in bundle["review_rows"]:
+        row["original_price_position"] = "N/A"
+    _write_csv(bundle["reviews"], REVIEW_FIELDS, bundle["review_rows"])
+    report = _validate(bundle)
+    assert report["status"] == "BLOCKED"
+    assert any("original_price_position" in err and "N/A" in err for err in report["errors"])
 
 
 def test_overall_pass_is_blocked_when_any_field_fails(tmp_path, monkeypatch):
@@ -1054,7 +1259,10 @@ def test_m6_operator_quality_summary_reports_denominators_and_two_variant_pairin
     assert summary["by_variant"]["feed_4x5_native"]["UNVERIFIED"] == 1
     assert summary["by_field"]["price"]["FAIL"] == 1
     assert summary["by_field"]["price"]["UNVERIFIED"] == 1
-    assert summary["by_field"]["original_price"]["N/A"] == 4
+    for field in ("original_price", "original_price_position"):
+        assert summary["by_field"][field]["N/A"] == 4
+        assert summary["by_field"][field]["applicable_denominator"] == 0
+        assert summary["by_field"][field]["reported_pass_fraction"] is None
     assert summary["ocr_runtime_attested"] is False
     assert summary["source_authorizations_verified"] is False
     assert summary["approved_for_publication"] is False
@@ -1205,4 +1413,17 @@ def test_m6_readiness_rejects_non_strict_json(tmp_path, monkeypatch, mutation):
     bundle["readiness"].write_text(raw, encoding="utf-8")
 
     with pytest.raises(M6ValidationError, match="duplicate JSON key|non-finite JSON constant"):
+        _validate(bundle)
+
+
+def test_m6_gate_rejects_journal_change_between_reads(tmp_path, monkeypatch):
+    bundle = _bundle(tmp_path, monkeypatch)
+    original_load_scope = validate_m6_cohort.load_batch_scope
+
+    def mutate_before_scope(path):
+        path.write_bytes(path.read_bytes() + b"\n")
+        return original_load_scope(path)
+
+    monkeypatch.setattr(validate_m6_cohort, "load_batch_scope", mutate_before_scope)
+    with pytest.raises(M6ValidationError, match="账本在读取过程中变化"):
         _validate(bundle)

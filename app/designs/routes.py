@@ -78,6 +78,7 @@ _PREVIEW_CSP = "default-src 'none'; img-src data:; sandbox"
 
 _DOMAIN_STATUS = {
     "NOT_FOUND": 404,
+    "BRAND_REGISTRY_UNAVAILABLE": 503,
     "REVISION_CONFLICT": 409,
     "LOCKED_NODE": 409,
     "IDEMPOTENCY_CONFLICT": 409,
@@ -161,6 +162,24 @@ def _create_document(
         price=price,
         product_bytes=product_bytes,
         cta=cta,
+    )
+
+
+@router.get("/api/design-brand-kits")
+def list_brand_kits(request: Request):
+    """Read-only local catalog; public V2 creation remains explicitly disabled."""
+
+    try:
+        registry = _manager(request).brand_registry()
+    except DesignError as exc:
+        return _design_error_response(exc)
+    return JSONResponse(
+        {
+            "schema_version": 1,
+            "entries": [policy.model_dump(mode="json") for policy in registry.entries],
+            "public_create_enabled": False,
+        },
+        headers={"Cache-Control": "no-store"},
     )
 
 

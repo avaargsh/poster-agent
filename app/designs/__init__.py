@@ -38,6 +38,7 @@ from .errors import (
 from .models import (
     RENDERER_VERSION,
     SCHEMA_VERSION,
+    VERSIONED_SCHEMA_VERSION,
     AssetRef,
     BusinessFacts,
     DesignDocument,
@@ -45,9 +46,11 @@ from .models import (
     FontRef,
     ImageNode,
     Page,
+    PinnedTemplateSource,
     RectNode,
     TextLine,
     TextNode,
+    VersionedDesignDocument,
     format_price_text,
 )
 from .rendering import (
@@ -62,6 +65,7 @@ from .templates import create_template
 __all__ = [
     "RENDERER_VERSION",
     "SCHEMA_VERSION",
+    "VERSIONED_SCHEMA_VERSION",
     "AssetInvalidError",
     "AssetRef",
     "AssetValidationError",
@@ -69,6 +73,8 @@ __all__ = [
     "CommandBatch",
     "CommandResult",
     "DesignDocument",
+    "PinnedTemplateSource",
+    "VersionedDesignDocument",
     "DesignError",
     "DesignRenderError",
     "DesignRepository",
