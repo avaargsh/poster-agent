@@ -361,10 +361,10 @@ export function VersionedCandidatePanel({ documentId }: { documentId: string }) 
                         <button type="button" disabled={busy || needsRefresh || pending !== null || !reviewToken.trim()}
                             onClick={() => void runDiagnostic(true)}>重新检查并下载诊断 JSON</button>
                         <ul>{diagnostic.field_checks.map(check => {
-                            const line = check.matched_line_index === null ? null : diagnostic.observations[check.matched_line_index];
+                            const lines = check.matched_line_indices.map(index => diagnostic.observations[index]);
                             return <li key={check.field} data-ocr-field={check.field}>
                                 {check.field}：{check.expected} · {check.status === 'REGION_MATCH' ? '区域文字匹配' : '需要人工复核'}
-                                {line ? <div>匹配识别行：<span>{line.text}</span> · 模型分数 {line.score.toFixed(3)}</div>
+                                {lines.length ? lines.map((line, index) => <div key={check.matched_line_indices[index]}>匹配识别行：<span>{line.text}</span> · 模型分数 {line.score.toFixed(3)}</div>)
                                     : <div>无已确认匹配行</div>}
                             </li>;
                         })}</ul>

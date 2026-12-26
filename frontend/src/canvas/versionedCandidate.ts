@@ -303,7 +303,7 @@ function validOCRLine(value: unknown): value is CandidateOCRLine {
 
 export interface CandidateOCRDiagnostic {
     revision: number;
-    field_checks: Array<{ field: string; expected: string; status: 'REGION_MATCH' | 'REVIEW_REQUIRED'; matched_line_index: number | null }>;
+    field_checks: Array<{ field: string; expected: string; status: 'REGION_MATCH' | 'REVIEW_REQUIRED'; matched_line_indices: number[] }>;
     observations: CandidateOCRLine[];
     unrecognized_count: number;
     diagnostic_sha256: string;
@@ -329,7 +329,7 @@ export async function diagnoseCandidate(
     const rawJson = await response.text();
     if (rawJson.length > 300_000) throw invalid();
     const value: unknown = JSON.parse(rawJson);
-    if (!isRecord(value) || value.schema_version !== 'native-candidate-ocr-diagnostic.v1' ||
+    if (!isRecord(value) || value.schema_version !== 'native-candidate-ocr-diagnostic.v2' ||
         value.document_id !== documentId || value.revision !== revision ||
         value.binding_sha256 !== preview.bindingSha256 || value.png_sha256 !== preview.digest ||
         value.candidate_status !== 'persisted_unapproved' || value.quality_verified !== false ||
@@ -349,18 +349,23 @@ export async function diagnoseCandidate(
         value.field_checks.some((check: unknown, index: number) => !isRecord(check) ||
             check.field !== ['title','price','cta'][index] || typeof check.expected !== 'string' ||
             !['REGION_MATCH','REVIEW_REQUIRED'].includes(String(check.status)))) throw invalid();
-    // Preserve server observation identity, not a second text matcher. A
-    // matched field must point to one distinct usable observation.
+    // The server owns text matching. Preserve the ordered, distinct source
+    // observations, allowing multiple only for the authored title.
     const used = new Set<number>();
     for (const check of value.field_checks) {
-        const index = check.matched_line_index;
+        const indices = check.matched_line_indices;
+        if (Object.keys(check).sort().join(',') !== 'expected,field,matched_line_indices,status' ||
+            !Array.isArray(indices) || indices.length > 12) throw invalid();
         if (check.status === 'REVIEW_REQUIRED') {
-            if (index !== null) throw invalid();
+            if (indices.length !== 0) throw invalid();
         } else {
-            if (!isInteger(index, 0, value.observations.length - 1) || used.has(index) ||
-                value.observations[index].bbox === null || value.observations[index].score < 0.4)
-                throw invalid();
-            used.add(index);
+            if (indices.length === 0 || (check.field !== 'title' && indices.length !== 1)) throw invalid();
+            for (const index of indices) {
+                if (!isInteger(index, 0, value.observations.length - 1) || used.has(index) ||
+                    value.observations[index].bbox === null || value.observations[index].score < 0.4)
+                    throw invalid();
+                used.add(index);
+            }
         }
     }
     return {revision,field_checks:value.field_checks,observations:value.observations,

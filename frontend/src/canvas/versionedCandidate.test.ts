@@ -144,11 +144,11 @@ test('historical PNG read checks revision, no-store receipt and actual bytes', a
 test('OCR diagnostics preserve exact server JSON for export and reject wrong scope or unknown fields', async () => {
     const preview = {blob: new Blob(), bindingSha256: digest, digest};
     const value = {
-        schema_version:'native-candidate-ocr-diagnostic.v1',document_id:id,revision:2,
+        schema_version:'native-candidate-ocr-diagnostic.v2',document_id:id,revision:2,
         binding_sha256:digest,png_sha256:digest,model_profile_sha256:digest,
         observations:[{text:'新品',score:1.0,bbox:[1,2,3,4]}],
         unrecognized_zero_confidence_boxes:[],
-        field_checks:['title','price','cta'].map(field=>({field,expected:'新品',status:'REVIEW_REQUIRED',matched_line_index:null})),
+        field_checks:['title','price','cta'].map(field=>({field,expected:'新品',status:'REVIEW_REQUIRED',matched_line_indices:[]})),
         runtime:{attested:false},candidate_status:'persisted_unapproved',quality_verified:false,
         release_ready:false,journaled:false,diagnostic_sha256:digest
     };
@@ -157,21 +157,25 @@ test('OCR diagnostics preserve exact server JSON for export and reject wrong sco
     assert.equal(res.rawJson,raw);
     assert.deepEqual(res.observations,value.observations);
     assert.equal(res.unrecognized_count,0);
-    const matches=value.field_checks.map((check,index)=>index===0?{...check,status:'REGION_MATCH',matched_line_index:0}:check);
+    const matches=value.field_checks.map((check,index)=>index===0?{...check,status:'REGION_MATCH',matched_line_indices:[0]}:check);
     const valid={...value,field_checks:matches,unrecognized_zero_confidence_boxes:[[5,6,7,8]]};
+    const multiline={...valid,observations:[...value.observations,{text:"特惠",score:.9,bbox:[1,8,3,12]}],field_checks:matches.map((check,index)=>index===0?{...check,matched_line_indices:[0,1]}:check)};
+    assert.deepEqual((await diagnoseCandidate(id,2,preview,"token",new AbortController().signal,async()=>Response.json(multiline))).field_checks[0].matched_line_indices,[0,1]);
     const matched=await diagnoseCandidate(id,2,preview,'token',new AbortController().signal,async()=>Response.json(valid));
-    assert.equal(matched.field_checks[0].matched_line_index,0);
+    assert.deepEqual(matched.field_checks[0].matched_line_indices,[0]);
     assert.equal(matched.unrecognized_count,1);
     for(const bad of [{...value,revision:1},{...value,release_ready:true},{...value,unexpected:'extra'},
         {...value,observations:[{text:'新品',score:2,bbox:[1,2,3,4]}]},
         {...value,observations:[{text:'新品',score:0.9,bbox:[4,2,3,4]}]},
         {...value,observations:[{text:'',score:0,bbox:[1,2,3,4]}]},
         {...value,unrecognized_zero_confidence_boxes:[[1,2,0,4]]},
-        {...valid,field_checks:matches.map((check,index)=>index===0?{...check,matched_line_index:8}:check)},
-        {...valid,field_checks:matches.map((check,index)=>index===0?{...check,matched_line_index:null}:check)},
-        {...valid,field_checks:matches.map((check,index)=>index===1?{...check,status:'REGION_MATCH',matched_line_index:0}:check)},
+        {...valid,field_checks:matches.map((check,index)=>index===0?{...check,matched_line_indices:[8]}:check)},
+        {...valid,field_checks:matches.map((check,index)=>index===0?{...check,matched_line_indices:[]}:check)},
+        {...valid,field_checks:matches.map((check,index)=>index===1?{...check,status:'REGION_MATCH',matched_line_indices:[0]}:check)},
+        {...multiline,field_checks:multiline.field_checks.map((check,index)=>index===0?{...check,matched_line_indices:[0,0]}:check)},
+        {...multiline,field_checks:multiline.field_checks.map((check,index)=>index===1?{...check,status:"REGION_MATCH",matched_line_indices:[0,1]}:check)},
         {...valid,observations:[{text:'新品',score:0.3,bbox:[1,2,3,4]}]},
         {...valid,observations:[{text:'新品',score:0.9,bbox:null}]},
-        {...value,field_checks:value.field_checks.map((check,index)=>index===0?{...check,matched_line_index:0}:check)}])
+        {...value,field_checks:value.field_checks.map((check,index)=>index===0?{...check,matched_line_indices:[0]}:check)}])
         await assert.rejects(diagnoseCandidate(id,2,preview,'token',new AbortController().signal,async()=>Response.json(bad)));
 });

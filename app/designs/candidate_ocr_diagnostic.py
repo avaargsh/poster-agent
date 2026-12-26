@@ -16,10 +16,63 @@ from .ocr_spatial_evidence import _bounded_box
 from .repository import DesignRepository
 
 
+def _inside(node: TextNode, box: object, *, width: int, height: int) -> bool:
+    return (
+        _bounded_box(box, width=width, height=height)
+        and node.x <= box[0] < box[2] <= node.x + node.width
+        and node.y <= box[1] < box[3] <= node.y + node.height
+    )
+
+
+def _wrapped_title_matches(
+    node: TextNode, lines: list[dict], *, width: int, height: int
+) -> list[int]:
+    """A wrapped title may match only the complete authored, vertically ordered lines.
+
+    Never concatenate arbitrary OCR fragments or accept an ambiguous second
+    recognition. A partially out-of-region, weak, extra, or duplicated line
+    leaves this diagnostic in human review.
+    """
+    expected = [_normalize(line.text) for line in node.lines]
+    if not all(expected) or any(a.y >= b.y for a, b in zip(node.lines, node.lines[1:])):
+        return []
+    candidates: list[int] = []
+    for index, line in enumerate(lines):
+        value = _normalize(line["text"])
+        box = line["bbox"]
+        bounded = _bounded_box(box, width=width, height=height)
+        inside = _inside(node, box, width=width, height=height)
+        intersects = bounded and (
+            box[0] < node.x + node.width
+            and node.x < box[2]
+            and box[1] < node.y + node.height
+            and node.y < box[3]
+        )
+        if inside:
+            if line["score"] < 0.4 or value not in expected:
+                return []
+            candidates.append(index)
+        elif intersects or value in expected:
+            return []
+    if len(candidates) != len(expected):
+        return []
+    candidates.sort(key=lambda index: lines[index]["bbox"][1] + lines[index]["bbox"][3])
+    if [_normalize(lines[index]["text"]) for index in candidates] != expected:
+        return []
+    for upper, lower in zip(candidates, candidates[1:]):
+        a, b = lines[upper]["bbox"], lines[lower]["bbox"]
+        # Small overlap at glyph edges is normal. Same-row fragments or
+        # ambiguous overlapping observations are not independent text lines.
+        if (b[1] + b[3]) - (a[1] + a[3]) < min(a[3] - a[1], b[3] - b[1]):
+            return []
+    return candidates
+
+
 def candidate_region_checks(document: VersionedDesignDocument, lines: list[dict]) -> list[dict]:
     """Conservative role-bounded literal checks, not calibrated quality judgments."""
     used: set[int] = set()
     checks = []
+    width, height = document.page.width, document.page.height
     for role in ("title", "price", "cta"):
         nodes = [
             node for node in document.nodes if node.role == role and isinstance(node, TextNode)
@@ -29,7 +82,6 @@ def candidate_region_checks(document: VersionedDesignDocument, lines: list[dict]
             f"{document.facts.price:.2f}" if role == "price" else node.plain_text if node else ""
         )
         matches: list[int] = []
-        outside: list[int] = []
         if (
             node is not None
             and node.visible
@@ -37,32 +89,33 @@ def candidate_region_checks(document: VersionedDesignDocument, lines: list[dict]
             and node.rotation == 0
             and expected
         ):
-            for index, line in enumerate(lines):
-                if line["score"] < 0.4:
-                    continue
-                value = _normalize(line["text"])
-                target = _normalize(expected)
-                same = _price_matches(value, target) if role == "price" else value == target
-                if not same:
-                    continue
-                box = line["bbox"]
-                if (
-                    _bounded_box(box, width=document.page.width, height=document.page.height)
-                    and node.x <= box[0] < box[2] <= node.x + node.width
-                    and node.y <= box[1] < box[3] <= node.y + node.height
-                ):
-                    matches.append(index)
-                else:
-                    outside.append(index)
-        matched = len(matches) == 1 and not outside and matches[0] not in used
+            if role == "title" and len(node.lines) > 1:
+                matches = _wrapped_title_matches(node, lines, width=width, height=height)
+            else:
+                outside: list[int] = []
+                for index, line in enumerate(lines):
+                    if line["score"] < 0.4:
+                        continue
+                    value = _normalize(line["text"])
+                    target = _normalize(expected)
+                    same = _price_matches(value, target) if role == "price" else value == target
+                    if not same:
+                        continue
+                    if _inside(node, line["bbox"], width=width, height=height):
+                        matches.append(index)
+                    else:
+                        outside.append(index)
+                if len(matches) != 1 or outside:
+                    matches = []
+        matched = bool(matches) and not any(index in used for index in matches)
         if matched:
-            used.add(matches[0])
+            used.update(matches)
         checks.append(
             {
                 "field": role,
                 "expected": expected,
                 "status": "REGION_MATCH" if matched else "REVIEW_REQUIRED",
-                "matched_line_index": matches[0] if matched else None,
+                "matched_line_indices": matches if matched else [],
             }
         )
     return checks
@@ -126,7 +179,7 @@ def diagnose_current_candidate(
     current()
     checks = candidate_region_checks(snapshot.document, lines)
     result = {
-        "schema_version": "native-candidate-ocr-diagnostic.v1",
+        "schema_version": "native-candidate-ocr-diagnostic.v2",
         "document_id": document_id,
         "revision": revision,
         "binding_sha256": binding_sha256,
