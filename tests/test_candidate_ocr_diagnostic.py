@@ -239,6 +239,7 @@ def test_optional_cta_absence_is_explicit_but_required_or_present_unmatched_revi
 
 def test_single_line_native_roles_refuse_conflicting_recognition_in_region():
     from copy import deepcopy
+
     from app.designs.models import TextLine, TextNode
 
     roles = [
