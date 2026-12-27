@@ -144,7 +144,7 @@ test('historical PNG read checks revision, no-store receipt and actual bytes', a
 test('OCR diagnostics preserve exact server JSON for export and reject wrong scope or unknown fields', async () => {
     const preview = {blob: new Blob(), bindingSha256: digest, digest};
     const value = {
-        schema_version:'native-candidate-ocr-diagnostic.v2',document_id:id,revision:2,
+        schema_version:'native-candidate-ocr-diagnostic.v3',document_id:id,revision:2,
         binding_sha256:digest,png_sha256:digest,model_profile_sha256:digest,
         observations:[{text:'新品',score:1.0,bbox:[1,2,3,4]}],
         unrecognized_zero_confidence_boxes:[],
@@ -164,6 +164,14 @@ test('OCR diagnostics preserve exact server JSON for export and reject wrong sco
     const matched=await diagnoseCandidate(id,2,preview,'token',new AbortController().signal,async()=>Response.json(valid));
     assert.deepEqual(matched.field_checks[0].matched_line_indices,[0]);
     assert.equal(matched.unrecognized_count,1);
+    const omitted = {...value, field_checks:value.field_checks.map((check,index)=>index===2?{...check,expected:'',status:'OPTIONAL_NOT_PRESENT'}:check)};
+    assert.equal((await diagnoseCandidate(id,2,preview,'token',new AbortController().signal,async()=>Response.json(omitted))).field_checks[2].status,'OPTIONAL_NOT_PRESENT');
+    for (const check of [
+        {...omitted,field_checks:omitted.field_checks.map((item,index)=>index===0?{...item,expected:'',status:'OPTIONAL_NOT_PRESENT'}:item)},
+        {...omitted,field_checks:omitted.field_checks.map((item,index)=>index===2?{...item,expected:'x'}:item)},
+        {...omitted,field_checks:omitted.field_checks.map((item,index)=>index===2?{...item,matched_line_indices:[0]}:item)},
+        {...omitted,schema_version:'native-candidate-ocr-diagnostic.v2'},
+    ]) await assert.rejects(diagnoseCandidate(id,2,preview,'token',new AbortController().signal,async()=>Response.json(check)));
     for(const bad of [{...value,revision:1},{...value,release_ready:true},{...value,unexpected:'extra'},
         {...value,observations:[{text:'新品',score:2,bbox:[1,2,3,4]}]},
         {...value,observations:[{text:'新品',score:0.9,bbox:[4,2,3,4]}]},

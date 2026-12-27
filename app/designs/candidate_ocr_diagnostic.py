@@ -76,6 +76,16 @@ def candidate_region_checks(document: VersionedDesignDocument, lines: list[dict]
     checks = []
     width, height = document.page.width, document.page.height
     for role in ("title", "price", "cta"):
+        # An omitted optional role has no authored text to verify. A present
+        # but hidden, malformed or unmatched role must still require review.
+        if role == "cta" and not any(node.role == "cta" for node in document.nodes):
+            checks.append({
+                "field": role,
+                "expected": "",
+                "status": "OPTIONAL_NOT_PRESENT",
+                "matched_line_indices": [],
+            })
+            continue
         nodes = [
             node for node in document.nodes if node.role == role and isinstance(node, TextNode)
         ]
@@ -181,7 +191,7 @@ def diagnose_current_candidate(
     current()
     checks = candidate_region_checks(snapshot.document, lines)
     result = {
-        "schema_version": "native-candidate-ocr-diagnostic.v2",
+        "schema_version": "native-candidate-ocr-diagnostic.v3",
         "document_id": document_id,
         "revision": revision,
         "binding_sha256": binding_sha256,

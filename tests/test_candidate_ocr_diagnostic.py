@@ -206,3 +206,32 @@ def test_wrapped_native_title_matches_only_exact_ordered_in_region_lines():
         check = diagnostic.candidate_region_checks(document, bad)[0]
         assert check["status"] == "REVIEW_REQUIRED"
         assert check["matched_line_indices"] == []
+
+
+def test_optional_cta_absence_is_explicit_but_required_or_present_unmatched_review():
+    from app.designs.models import TextLine, TextNode
+
+    title = TextNode(node_id="title", role="title", x=10, y=10, width=200, height=40,
+                     lines=[TextLine(text="新品", x=20, y=35)])
+    price = TextNode(node_id="price", role="price", x=10, y=60, width=200, height=40,
+                     lines=[TextLine(text="￥199.90", x=20, y=85)])
+    cta = TextNode(node_id="cta", role="cta", x=10, y=110, width=200, height=40,
+                   lines=[TextLine(text="马上抢购", x=20, y=135)])
+    doc = SimpleNamespace(nodes=[title, price], facts=SimpleNamespace(price=199.90),
+                          page=SimpleNamespace(width=300, height=300))
+    rows = [{"text": "新品","score":0.9,"bbox":[20,15,80,40]},
+            {"text": "199.90","score":0.9,"bbox":[20,65,80,90]}]
+    checks = diagnostic.candidate_region_checks(doc, rows)
+    assert [c["status"] for c in checks] == ["REGION_MATCH","REGION_MATCH","OPTIONAL_NOT_PRESENT"]
+    assert checks[2] == {"field":"cta","expected":"","status":"OPTIONAL_NOT_PRESENT","matched_line_indices":[]}
+    for nodes in ([price], [title], [title, price, cta], [title, price, cta.model_copy(update={"visible":False})]):
+        doc.nodes = nodes
+        result = diagnostic.candidate_region_checks(doc, rows)
+        if cta.role in [n.role for n in nodes]:
+            assert result[2]["status"] == "REVIEW_REQUIRED"
+        else:
+            assert result[2]["status"] == "OPTIONAL_NOT_PRESENT"
+            assert result[0 if title not in nodes else 1]["status"] == "REVIEW_REQUIRED"
+    doc.nodes = [title, price, cta]
+    assert diagnostic.candidate_region_checks(doc, rows+[
+        {"text":"马上抢购","score":0.9,"bbox":[20,115,80,140]}])[2]["status"] == "REGION_MATCH"

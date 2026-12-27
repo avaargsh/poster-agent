@@ -363,9 +363,9 @@ export function VersionedCandidatePanel({ documentId }: { documentId: string }) 
                         <ul>{diagnostic.field_checks.map(check => {
                             const lines = check.matched_line_indices.map(index => diagnostic.observations[index]);
                             return <li key={check.field} data-ocr-field={check.field}>
-                                {check.field}：{check.expected} · {check.status === 'REGION_MATCH' ? '区域文字匹配' : '需要人工复核'}
+                                {check.field}：{check.expected} · {check.status === 'REGION_MATCH' ? '区域文字匹配' : check.status === 'OPTIONAL_NOT_PRESENT' ? '未设置（可选）' : '需要人工复核'}
                                 {lines.length ? lines.map((line, index) => <div key={check.matched_line_indices[index]}>匹配识别行：<span>{line.text}</span> · 模型分数 {line.score.toFixed(3)}</div>)
-                                    : <div>无已确认匹配行</div>}
+                                    : check.status !== 'OPTIONAL_NOT_PRESENT' && <div>无已确认匹配行</div>}
                             </li>;
                         })}</ul>
                         <details aria-label="全部 OCR 识别行">
