@@ -105,19 +105,25 @@ def candidate_region_checks(document: VersionedDesignDocument, lines: list[dict]
                 matches = _wrapped_title_matches(node, lines, width=width, height=height)
             else:
                 outside: list[int] = []
+                contradictory_inside = False
+                target = _normalize(expected)
                 for index, line in enumerate(lines):
-                    if line["score"] < 0.4:
-                        continue
+                    inside = _inside(node, line["bbox"], width=width, height=height)
                     value = _normalize(line["text"])
-                    target = _normalize(expected)
                     same = _price_matches(value, target) if role == "price" else value == target
-                    if not same:
+                    # A single correct observation is not sufficient proof when
+                    # another recognized line is weak or contradictory within
+                    # that authored region. Neighboring unrelated text outside
+                    # the region is not itself a conflicting observation.
+                    if inside and (line["score"] < 0.4 or not same):
+                        contradictory_inside = True
+                    if line["score"] < 0.4 or not same:
                         continue
-                    if _inside(node, line["bbox"], width=width, height=height):
+                    if inside:
                         matches.append(index)
                     else:
                         outside.append(index)
-                if len(matches) != 1 or outside:
+                if len(matches) != 1 or outside or contradictory_inside:
                     matches = []
         matched = bool(matches) and not any(index in used for index in matches)
         if matched:

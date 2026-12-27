@@ -235,3 +235,40 @@ def test_optional_cta_absence_is_explicit_but_required_or_present_unmatched_revi
     doc.nodes = [title, price, cta]
     assert diagnostic.candidate_region_checks(doc, rows+[
         {"text":"马上抢购","score":0.9,"bbox":[20,115,80,140]}])[2]["status"] == "REGION_MATCH"
+
+
+def test_single_line_native_roles_refuse_conflicting_recognition_in_region():
+    from copy import deepcopy
+    from app.designs.models import TextLine, TextNode
+
+    roles = [
+        ("title", "合成商品", 10, 10),
+        ("price", "199.90", 10, 90),
+        ("cta", "立即购买", 10, 170),
+    ]
+    doc = SimpleNamespace(
+        nodes=[
+            TextNode(node_id=role, role=role, x=x, y=y, width=240, height=70,
+                     lines=[TextLine(text=text, x=x+5, y=y+20)])
+            for role, text, x, y in roles
+        ],
+        facts=SimpleNamespace(price=199.90), page=SimpleNamespace(width=400, height=300),
+    )
+    rows = [
+        {"text": text, "score": 0.95, "bbox": [x+5, y+5, x+100, y+25]}
+        for role, text, x, y in roles
+    ]
+    assert all(x["status"] == "REGION_MATCH" for x in diagnostic.candidate_region_checks(doc, rows))
+    for idx, (role, _text, x, y) in enumerate(roles):
+        for score in (0.95, 0.2):
+            wrong = deepcopy(rows)
+            wrong.append({
+                "text": "159.90" if role == "price" else "错误文案",
+                "score": score, "bbox": [x+5, y+40, x+100, y+58],
+            })
+            checks = diagnostic.candidate_region_checks(doc, wrong)
+            assert checks[idx]["status"] == "REVIEW_REQUIRED", (role, score, checks)
+            assert all(c["status"] == "REGION_MATCH" for i, c in enumerate(checks) if i != idx)
+    # Unrelated neighboring text is not a match but must not poison another role.
+    outside = rows + [{"text": "159.90", "score": 0.95, "bbox": [260, 90, 350, 120]}]
+    assert all(c["status"] == "REGION_MATCH" for c in diagnostic.candidate_region_checks(doc, outside))
