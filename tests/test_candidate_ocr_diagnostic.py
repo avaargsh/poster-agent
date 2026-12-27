@@ -168,6 +168,20 @@ def test_wrapped_native_title_matches_only_exact_ordered_in_region_lines():
     swapped[0]["bbox"], swapped[3]["bbox"] = swapped[3]["bbox"], swapped[0]["bbox"]
     overlapping = deepcopy(rows)
     overlapping[0]["bbox"] = [20, 14, 160, 50]
+    # A smaller OCR observation can be entirely contained by a taller box
+    # while its center is far enough away to fool a center-distance check.
+    nested_upper = deepcopy(rows)
+    nested_upper[3]["bbox"] = [20, 13, 160, 88]
+    nested_upper[0]["bbox"] = [20, 66, 160, 80]
+    nested_lower = deepcopy(rows)
+    nested_lower[0]["bbox"] = [20, 45, 160, 118]
+    nested_lower[2]["bbox"] = [20, 100, 100, 110]
+    # Small glyph-edge overlap remains accepted, even with unequal heights.
+    small_overlap = deepcopy(rows)
+    small_overlap[0]["bbox"] = [20, 45, 160, 63]
+    assert diagnostic.candidate_region_checks(document, small_overlap)[0][
+        "matched_line_indices"
+    ] == [3, 0, 2]
     weak = deepcopy(rows)
     weak[0]["score"] = 0.3
     wrong = deepcopy(rows)
@@ -180,6 +194,8 @@ def test_wrapped_native_title_matches_only_exact_ordered_in_region_lines():
         rows[1:],
         swapped,
         overlapping,
+        nested_upper,
+        nested_lower,
         weak,
         wrong,
         foreign,

@@ -61,9 +61,11 @@ def _wrapped_title_matches(
         return []
     for upper, lower in zip(candidates, candidates[1:]):
         a, b = lines[upper]["bbox"], lines[lower]["bbox"]
-        # Small overlap at glyph edges is normal. Same-row fragments or
-        # ambiguous overlapping observations are not independent text lines.
-        if (b[1] + b[3]) - (a[1] + a[3]) < min(a[3] - a[1], b[3] - b[1]):
+        # Small glyph-edge overlap is normal. Bound the actual vertical
+        # intersection relative to the smaller observation: a tall box must
+        # not hide a second, substantially overlapping recognition.
+        overlap = min(a[3], b[3]) - max(a[1], b[1])
+        if 2 * overlap > min(a[3] - a[1], b[3] - b[1]):
             return []
     return candidates
 
