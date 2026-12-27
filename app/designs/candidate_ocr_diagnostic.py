@@ -24,6 +24,16 @@ def _inside(node: TextNode, box: object, *, width: int, height: int) -> bool:
     )
 
 
+def _intersects(node: TextNode, box: object, *, width: int, height: int) -> bool:
+    return (
+        _bounded_box(box, width=width, height=height)
+        and box[0] < node.x + node.width
+        and node.x < box[2]
+        and box[1] < node.y + node.height
+        and node.y < box[3]
+    )
+
+
 def _wrapped_title_matches(
     node: TextNode, lines: list[dict], *, width: int, height: int
 ) -> list[int]:
@@ -40,14 +50,8 @@ def _wrapped_title_matches(
     for index, line in enumerate(lines):
         value = _normalize(line["text"])
         box = line["bbox"]
-        bounded = _bounded_box(box, width=width, height=height)
         inside = _inside(node, box, width=width, height=height)
-        intersects = bounded and (
-            box[0] < node.x + node.width
-            and node.x < box[2]
-            and box[1] < node.y + node.height
-            and node.y < box[3]
-        )
+        intersects = _intersects(node, box, width=width, height=height)
         if inside:
             if line["score"] < 0.4 or value not in expected:
                 return []
@@ -105,25 +109,27 @@ def candidate_region_checks(document: VersionedDesignDocument, lines: list[dict]
                 matches = _wrapped_title_matches(node, lines, width=width, height=height)
             else:
                 outside: list[int] = []
-                contradictory_inside = False
+                contradictory_overlap = False
                 target = _normalize(expected)
                 for index, line in enumerate(lines):
                     inside = _inside(node, line["bbox"], width=width, height=height)
                     value = _normalize(line["text"])
                     same = _price_matches(value, target) if role == "price" else value == target
                     # A single correct observation is not sufficient proof when
-                    # another recognized line is weak or contradictory within
-                    # that authored region. Neighboring unrelated text outside
-                    # the region is not itself a conflicting observation.
-                    if inside and (line["score"] < 0.4 or not same):
-                        contradictory_inside = True
+                    # another recognized line is weak or contradictory and
+                    # intersects that region, even when its OCR box crosses
+                    # an edge. Non-intersecting neighboring text is irrelevant.
+                    if _intersects(node, line["bbox"], width=width, height=height) and (
+                        line["score"] < 0.4 or not same
+                    ):
+                        contradictory_overlap = True
                     if line["score"] < 0.4 or not same:
                         continue
                     if inside:
                         matches.append(index)
                     else:
                         outside.append(index)
-                if len(matches) != 1 or outside or contradictory_inside:
+                if len(matches) != 1 or outside or contradictory_overlap:
                     matches = []
         matched = bool(matches) and not any(index in used for index in matches)
         if matched:

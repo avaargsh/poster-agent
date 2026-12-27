@@ -273,3 +273,32 @@ def test_single_line_native_roles_refuse_conflicting_recognition_in_region():
     # Unrelated neighboring text is not a match but must not poison another role.
     outside = rows + [{"text": "159.90", "score": 0.95, "bbox": [260, 90, 350, 120]}]
     assert all(c["status"] == "REGION_MATCH" for c in diagnostic.candidate_region_checks(doc, outside))
+
+
+def test_single_line_native_roles_refuse_partial_boundary_conflicts():
+    from app.designs.models import TextLine, TextNode
+
+    nodes = [
+        TextNode(node_id=role, role=role, x=10, y=y, width=200, height=60,
+                 lines=[TextLine(text=text, x=20, y=y+30)])
+        for role, text, y in (("title", "新品", 10), ("price", "199.90", 110),
+                              ("cta", "立即购买", 210))
+    ]
+    doc = SimpleNamespace(nodes=nodes, facts=SimpleNamespace(price=199.90),
+                          page=SimpleNamespace(width=300, height=320))
+    rows = [{"text": node.plain_text, "score": 0.9,
+             "bbox": [20, int(node.y)+5, 70, int(node.y)+25]} for node in nodes]
+    assert all(c["status"] == "REGION_MATCH" for c in diagnostic.candidate_region_checks(doc, rows))
+    for idx, node in enumerate(nodes):
+        # A contradictory OCR line is almost wholly in the authored region,
+        # but its observed bounding box crosses the lower edge by two pixels.
+        partial = rows + [{"text": "159.90" if node.role == "price" else "错误文案",
+                           "score": 0.9, "bbox": [20, int(node.y)+40, 80, int(node.y)+62]}]
+        checks = diagnostic.candidate_region_checks(doc, partial)
+        assert checks[idx]["status"] == "REVIEW_REQUIRED", (node.role, checks)
+        assert all(c["status"] == "REGION_MATCH" for i, c in enumerate(checks) if i != idx)
+        # Non-intersecting unrelated neighbor remains irrelevant.
+        outside = rows + [{"text": "额外文案", "score": 0.9,
+                           "bbox": [20, int(node.y)+65, 80, int(node.y)+85]}]
+        assert all(c["status"] == "REGION_MATCH"
+                   for c in diagnostic.candidate_region_checks(doc, outside))
