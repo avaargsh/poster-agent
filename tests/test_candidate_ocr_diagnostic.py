@@ -302,3 +302,30 @@ def test_single_line_native_roles_refuse_partial_boundary_conflicts():
                            "bbox": [20, int(node.y)+65, 80, int(node.y)+85]}]
         assert all(c["status"] == "REGION_MATCH"
                    for c in diagnostic.candidate_region_checks(doc, outside))
+
+
+def test_native_candidate_price_requires_complete_single_amount():
+    from app.designs.models import TextLine, TextNode
+
+    price = TextNode(
+        node_id="price", role="price", x=10, y=60, width=240, height=70,
+        lines=[TextLine(text="¥199.90", x=20, y=90)],
+    )
+    doc = SimpleNamespace(
+        nodes=[price], facts=SimpleNamespace(price=199.90),
+        page=SimpleNamespace(width=300, height=300),
+    )
+    for observed in ("199.90", "¥199.90", "￥ 199.90"):
+        checks = diagnostic.candidate_region_checks(
+            doc, [{"text": observed, "score": 0.95, "bbox": [20, 65, 220, 120]}]
+        )
+        assert checks[1]["status"] == "REGION_MATCH", observed
+    for observed in (
+        "¥1,199.90", "-199.90", "$199.90", "199.90/159.90",
+        "199.90¥159.90", "199.90元起", "199.90.5",
+    ):
+        checks = diagnostic.candidate_region_checks(
+            doc, [{"text": observed, "score": 0.95, "bbox": [20, 65, 220, 120]}]
+        )
+        assert checks[1]["status"] == "REVIEW_REQUIRED", observed
+        assert checks[1]["matched_line_indices"] == []

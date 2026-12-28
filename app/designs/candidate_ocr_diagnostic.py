@@ -10,7 +10,7 @@ from app.ocr_provider import OCRLines
 from .errors import RevisionConflictError
 from .models import TextNode, VersionedDesignDocument
 from .ocr_model_policy import load_model_profile
-from .ocr_observations import _canonical_sha256, _normalize, _price_matches
+from .ocr_observations import _canonical_sha256, _normalize
 from .ocr_runs import _capture_model_output, _recognize_serialized
 from .ocr_spatial_evidence import _bounded_box
 from .repository import DesignRepository
@@ -114,7 +114,10 @@ def candidate_region_checks(document: VersionedDesignDocument, lines: list[dict]
                 for index, line in enumerate(lines):
                     inside = _inside(node, line["bbox"], width=width, height=height)
                     value = _normalize(line["text"])
-                    same = _price_matches(value, target) if role == "price" else value == target
+                    # The native price slot renders one yuan amount. A matching
+                    # substring inside another amount, a different currency or
+                    # a combined offer is not literal evidence of that slot.
+                    same = value in (target, f"¥{target}") if role == "price" else value == target
                     # A single correct observation is not sufficient proof when
                     # another recognized line is weak or contradictory and
                     # intersects that region, even when its OCR box crosses
