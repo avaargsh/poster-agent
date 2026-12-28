@@ -1,0 +1,49 @@
+{
+  "cohorts": {
+    "challenge": {
+      "cases": 60,
+      "dataset_sha256": "6f78acef4dfec9f194f101cb186c14cb1bf9df5da4137cc3c6db94e4d832d48a",
+      "reference_ms": {
+        "fixed_template_baseline": {
+          "p50": 75.57,
+          "p95": 80.097
+        },
+        "template_brand_candidate": {
+          "p50": 187.33,
+          "p95": 230.619
+        }
+      },
+      "rows_sha256": "8d5366873a0a74e6c131a95e63592ad1d710fc4c5ff18e97a77a92275a40c9e0",
+      "summary_sha256": "41c5944eb6f45d1842b44124b254e862d9db4c72cda4d675670a69a132b388fc"
+    },
+    "regression": {
+      "cases": 60,
+      "dataset_sha256": "68653373c2e91879f9e286a1ca91102e55199edc99951dd6b32b2ce8f96d3138",
+      "reference_ms": {
+        "fixed_template_baseline": {
+          "p50": 62.835,
+          "p95": 74.586
+        },
+        "template_brand_candidate": {
+          "p50": 166.547,
+          "p95": 192.743
+        }
+      },
+      "rows_sha256": "517b2f735f140f80c30a34cc4aafd72e66d182b36f80dfd0a3f09652bbf591a2",
+      "summary_sha256": "be5b04ab34524931b101e112a7d508610e05bb3a64a5dd62520e652b21fd9c3d"
+    }
+  },
+  "run_identity": [
+    "checked_out=e8efa1d01d9b66b392b01d70ec9307a9411386de",
+    "source=d1893d94cb8cabe69a95ebe6f4410f52345f17fa",
+    "fdf92b7dbfdefe1539f64ce2bab5a44e643230aee08f982e416c49dd92562e59  uv.lock",
+    "faa5f3656a78b2e2d450d27fe8382c778bc2b6bb5ea29c986664a6a435056ceb  /usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+    "0a97362cc037b4ac85dba55161b18457c5b2176ea0d031bf4a720856e08debd1  docs/examples/brand-registry.synthetic.json",
+    "Python 3.12.16",
+    "CairoSVG 2.9.1 Pillow 13.0.0"
+  ],
+  "schema_version": 1,
+  "scope": "synthetic_benchmark_reference_only",
+  "source_archive_sha256": "9a9d3c0e50af55a97237c5c560970abc9140933481484afca18ae2ee03253972",
+  "source_artifact_id": 16026481521
+}

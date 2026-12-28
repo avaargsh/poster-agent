@@ -1,0 +1,9 @@
+# CPU image SBOM candidate
+
+Refs #289. Exact parent #296 12784b7c6a0c31d2f2d7e9871ba940a4d9d68e0f passed dual CPU inventory run 47794004834; original artifacts 16047069101 and 16048087153 verified. Preserve historical source identity.
+
+Use Syft v1.54.0 from the official Anchore release (2026-10-01; annotated tag resolves to cc326e45a6213360266dda4b30cc68095946d676, tag verification reported unsigned). Official release API asset digest for syft_1.54.0_linux_amd64.tar.gz is sha256:54a87372498168b2d033e876fd41fa4e8035b872699e525a57046e1f2f09c860. Source: https://api.github.com/repos/anchore/syft/releases/tags/v1.54.0. This is checksum-pinned publisher release retrieval, not independent signature verification. Do not refresh automatically or execute an unpinned installer. Download over HTTPS, verify bytes before extracting only the syft executable; no sudo.
+
+Run only explicit same-repository ci:container labeled PR lanes. Scan the exact local Docker image config ID already captured from running service (not a mutable tag or registry fallback). Generate native Syft JSON, SPDX 2.3 JSON and CycloneDX 1.6 JSON from one scan. Check reported source image and tool version, nonempty catalogs and format markers, compare all unique runtime Python name/version pairs to the native catalog. Archive source/scanner identity, coverage, outputs and hashes. Reference: https://oss.anchore.com/docs/reference/syft/cli/ and https://oss.anchore.com/docs/guides/sbom/formats/.
+
+No full schema validation, OS catalog reconciliation, publisher signature verification, vulnerability scanning or advisory database attestation in this candidate; these remain separate acceptance work. Missing runtime Python records fail the lane rather than silently claiming full coverage. Cataloging cannot establish absence of vulnerabilities or perfect coverage of unmanaged binaries. No models, GPU, release or main writes.

@@ -18,6 +18,8 @@ from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, Query, UploadFile
 
+from scripts.m5g_input_identity import MAX_MANIFEST_BYTES
+
 from .batch_artifact_integrity import (
     BatchArtifactIntegrityError,
     verify_batch_artifact,
@@ -27,7 +29,6 @@ from .layout_templates import embed_template, read_template
 router = APIRouter(prefix="/api/batches", tags=["batch-import"])
 logger = logging.getLogger(__name__)
 
-MAX_MANIFEST_BYTES = 1 * 1024 * 1024
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_BATCH_BYTES = 100 * 1024 * 1024
 MAX_IMAGE_FILES = 200
@@ -341,6 +342,7 @@ async def create_batch(
             "unique_source_files": len({item["product_sha256"] for item in prepared}),
             "no_paid_model": True,
             "sku_ids": [item["sku_id"] for item in prepared],
+            "request_sha256_by_sku": {item["sku_id"]: item["request_sha256"] for item in prepared},
         }
         if layout_source is not None:
             plan["layout_source"] = layout_source
@@ -378,10 +380,32 @@ async def create_batch(
         raise
 
 
+def _frozen_request_digests(plan: dict) -> dict[str, str] | None:
+    """Return the frozen SKU digest map, or None for legacy staged batches."""
+    if "request_sha256_by_sku" not in plan:
+        return None
+    requests = plan["request_sha256_by_sku"]
+    expected = plan.get("sku_ids")
+    if (
+        not isinstance(expected, list)
+        or not 1 <= len(expected) <= 100
+        or any(not isinstance(sku, str) or not _BATCH_SKU.fullmatch(sku) for sku in expected)
+        or len(set(expected)) != len(expected)
+        or not isinstance(requests, dict)
+        or set(requests) != set(expected)
+        or any(
+            not isinstance(value, str) or not _BATCH_SHA.fullmatch(value)
+            for value in requests.values()
+        )
+    ):
+        raise ValueError("批次预检 SKU 摘要不合法")
+    return requests
+
+
 def _execute_batch(batch_id: str) -> None:
     try:
         batch_dir = _batch_dir(batch_id)
-        _read_state(batch_dir)
+        initial = _read_state(batch_dir)
 
         def report(event: dict) -> None:
             latest = _read_state(batch_dir)
@@ -397,12 +421,19 @@ def _execute_batch(batch_id: str) -> None:
 
         try:
             batch = import_module("scripts.real_sku_batch")
+            plan = initial.get("plan", {})
+            digest = plan.get("manifest_sha256")
+            if not isinstance(digest, str) or not _BATCH_SHA.fullmatch(digest):
+                raise batch.BatchError("缺少合法的批次预检清单摘要")
+            requests = _frozen_request_digests(plan)
             result = batch.run_batch(
                 batch_dir / "manifest.csv",
                 batch_dir,
                 apply=True,
                 progress_callback=report,
                 manage_lifespan=False,
+                expected_manifest_sha256=digest,
+                expected_request_sha256=requests,
             )
             state = _read_state(batch_dir)
             state.update(
@@ -504,6 +535,10 @@ def _validated_review_scope(batch_id: str, state: dict, journal: object) -> dict
     rows = journal.get("rows")
     if not isinstance(rows, dict) or set(rows) != set(expected):
         raise HTTPException(status_code=409, detail="完成批次的 SKU 清单不完整")
+    try:
+        frozen = _frozen_request_digests(plan)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     scoped = []
     poster_ids = set()
     for sku in expected:
@@ -523,6 +558,8 @@ def _validated_review_scope(batch_id: str, state: dict, journal: object) -> dict
             or not _BATCH_SHA.fullmatch(item["request_sha256"])
         ):
             raise HTTPException(status_code=409, detail="批次海报记录缺失、重复或格式非法")
+        if frozen is not None and item["request_sha256"] != frozen[sku]:
+            raise HTTPException(status_code=409, detail="批次海报请求与预检摘要不一致")
         _verify_review_artifact(poster_id, item)
         poster_ids.add(poster_id)
         scoped.append({"sku_id": sku, "poster_id": poster_id})

@@ -1,6 +1,6 @@
 # uv-first 开发与依赖管理（2026-10）
 
-本项目以 **uv + pyproject.toml + uv.lock** 为唯一依赖来源。要求 Python 3.12；`uv` 可以在 Mac M1 上安装独立的 ARM64 Python，无需改变系统 Python 3.14。项目是 FastAPI 应用，而非需要发布 wheel 的库，使用 `[tool.uv] package=false`。该配置遵循 uv 官方项目、依赖组与锁文件机制。
+本项目以 **uv + pyproject.toml + uv.lock** 管理应用依赖；OCR 容器的平台专属补充 wheel 使用独立哈希锁。要求 Python 3.12；`uv` 可以在 Mac M1 上安装独立的 ARM64 Python，无需改变系统 Python 3.14。项目是 FastAPI 应用，而非需要发布 wheel 的库，使用 `[tool.uv] package=false`。该配置遵循 uv 官方项目、依赖组与锁文件机制。
 
 ## 首次配置（Mac/Linux）
 
@@ -64,7 +64,7 @@ uv run --no-sync python -m scripts.ocr_probe --infer \
 
 因为 PaddlePaddle 引擎由平台专属索引单独安装，**它不在 uv.lock 的默认依赖环境中**。真实 OCR 命令显式使用 `uv run --no-sync`，避免运行前再次解析或修改已装配的环境。uv 0.13.10 的 `uv run --locked` 默认进行非精确同步，不会仅因未选择 extra 就删除额外包；`uv sync` 默认精确同步，`uv run --exact` 也会移除未选中的依赖及额外平台包。需要重建环境时先同步所有所需 extras（仅 OCR 时 `uv sync --locked --extra ocr`），再安装引擎。安装后按上述 `--no-sync` 顺序运行，不要在推理前再次精确同步。
 
-此处的 PaddleOCR Python 包版本由 uv.lock 固定；额外的 PaddlePaddle 平台包则由固定版本号和官方索引约束。它是**有说明的混合安装机制**，不能声称 PaddlePaddle 引擎也完全锁在 uv.lock 中。
+此处的 PaddleOCR Python 包版本由 uv.lock 固定；额外的 PaddlePaddle 平台包则由固定版本号和官方索引约束。它是**有说明的混合安装机制**，不能声称 PaddlePaddle 引擎也完全锁在 uv.lock 中。 上述命令仍是宿主机原生安装路径；Linux amd64 / CPython 3.12 的 Docker OCR 目标另用 [独立 wheel 哈希锁](compose-deployment.md#可选-paddleocr-cpu-容器)，禁网验证安装五个补充包，不改变 macOS 或其他宿主机的安装方式。
 
 ## GitHub Actions 与配额
 

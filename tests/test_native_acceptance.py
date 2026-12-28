@@ -279,3 +279,24 @@ def test_native_acceptance_rejects_unknown_layout_variant(
         ).status_code
         == 422
     )
+
+
+def test_product_focus_equal_prices_require_distinct_spatial_evidence():
+    """Real mobile OCR observed an original-only line centered at y=1113.5."""
+    from app.ocr_price_layout import assess_price_zones
+    from app.schemas import PosterSpec
+
+    spec = PosterSpec(title="保温杯特惠", price="79.90", original_price="79.90")
+    original_only = [{"text": "原价¥79.90", "score": 0.98, "bbox": [65, 1094, 241, 1133]}]
+    checks = assess_price_zones(
+        spec, "OK", original_only, zones=PRODUCT_FOCUS_ZONES, layout_size=(1080, 1350)
+    )
+    assert [check["status"] for check in checks] == ["FAIL", "PASS"]
+    genuine_separate_sale = [
+        {"text": "￥79.9", "score": 0.98, "bbox": [57, 1032, 274, 1120]},
+        {"text": "原价¥79.9", "score": 0.98, "bbox": [66, 1139, 200, 1171]},
+    ]
+    checks = assess_price_zones(
+        spec, "OK", genuine_separate_sale, zones=PRODUCT_FOCUS_ZONES, layout_size=(1080, 1350)
+    )
+    assert [check["status"] for check in checks] == ["PASS", "PASS"]

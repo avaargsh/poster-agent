@@ -86,6 +86,25 @@ def _upload_batch(monkeypatch, tmp_path, rows=None):
     return response
 
 
+def test_web_rejects_manifest_over_shared_byte_limit(monkeypatch, tmp_path):
+    from scripts.m5g_input_identity import MAX_MANIFEST_BYTES
+
+    monkeypatch.setenv("POSTER_BATCH_DIR", str(tmp_path / "batch-root"))
+    monkeypatch.setenv("POSTER_DATA_DIR", str(tmp_path / "posters"))
+    monkeypatch.setenv("POSTER_EXECUTION_DB", str(tmp_path / "executions.sqlite3"))
+    response = client.post(
+        "/api/batches",
+        files=[
+            ("manifest", ("real_skus.csv", b"x" * (MAX_MANIFEST_BYTES + 1), "text/csv")),
+            ("images", ("sku_one.png", _png((60, 110, 195, 255)), "image/png")),
+        ],
+    )
+    assert response.status_code == 413, response.text
+    assert not (tmp_path / "batch-root").exists()
+    assert not storage.root().exists()
+    assert not (tmp_path / "executions.sqlite3").exists()
+
+
 def test_web_preflight_validates_entire_cohort_without_creating_posters(
     monkeypatch,
     tmp_path,
@@ -2172,3 +2191,88 @@ def test_batch_failure_state_write_error_is_logged_without_sensitive_details(
     assert all(r.exc_info is None for r in records)
     assert private_marker not in caplog.text
     assert str(tmp_path) not in caplog.text
+
+
+@pytest.mark.parametrize("changed", ["manifest", "product", "logo"])
+def test_web_batch_rejects_staged_input_drift_and_recovers(monkeypatch, tmp_path, changed):
+    response = _upload_batch(monkeypatch, tmp_path)
+    assert response.status_code == 201, response.text
+    batch_id = response.json()["batch_id"]
+    folder = tmp_path / "batch-root" / batch_id
+    if changed == "manifest":
+        target = folder / "manifest.csv"
+        rows = _rows()
+        rows[1]["price"] = "99"
+        replacement = _csv(rows)
+    else:
+        target = folder / ("sku_two.png" if changed == "product" else "logo.png")
+        replacement = _png((10, 20, 30, 255))
+    original = target.read_bytes()
+    target.write_bytes(replacement)
+    assert client.post(f"/api/batches/{batch_id}/apply").status_code == 202
+    failed = client.get(f"/api/batches/{batch_id}").json()
+    assert failed["status"] == "FAILED"
+    assert failed["processed"] == 0
+    assert "预检摘要不一致" in failed["error"]
+    assert not storage.root().exists()
+    assert not (folder / "batch_import_results.json").exists()
+    assert client.get(f"/api/batches/{batch_id}/review-scope").status_code == 409
+
+    target.write_bytes(original)
+    assert client.post(f"/api/batches/{batch_id}/apply").status_code == 202
+    complete = client.get(f"/api/batches/{batch_id}").json()
+    assert complete["status"] == "COMPLETED"
+    assert complete["processed"] == 2
+    assert len(list(storage.root().iterdir())) == 2
+
+
+def test_web_review_rejects_request_digest_drift(monkeypatch, tmp_path):
+    staged = _upload_batch(monkeypatch, tmp_path)
+    assert staged.status_code == 201, staged.text
+    batch_id = staged.json()["batch_id"]
+    assert client.post(f"/api/batches/{batch_id}/apply").status_code == 202
+    url = f"/api/batches/{batch_id}/review-scope"
+    assert client.get(url).status_code == 200
+    journal = tmp_path / "batch-root" / batch_id / "batch_import_results.json"
+    original = journal.read_bytes()
+    changed = json.loads(original)
+    changed["rows"]["sku-two"]["request_sha256"] = "0" * 64
+    journal.write_text(json.dumps(changed), encoding="utf-8")
+    assert client.get(url).status_code == 409
+    journal.write_bytes(original)
+    assert client.get(url).status_code == 200
+
+
+@pytest.mark.parametrize("count", [1, 20, 100])
+def test_frozen_request_digests_accept_exact_cohort(count):
+    routes = import_module("app.batch_import_routes")
+    ids = [f"sku-{i}" for i in range(count)]
+    values = {sku: "a" * 64 for sku in ids}
+    assert (
+        routes._frozen_request_digests({"sku_ids": ids, "request_sha256_by_sku": values}) == values
+    )
+
+
+@pytest.mark.parametrize(
+    "ids,values",
+    [
+        (["sku-one"], {}),
+        (["sku-one"], {"sku-one": "a" * 64, "sku-two": "b" * 64}),
+        (["sku-one"], {"sku-one": "A" * 64}),
+        (["sku-one"], {"sku-one": None}),
+        (["sku-one", "sku-one"], {"sku-one": "a" * 64}),
+        ([["bad"]], {"sku-one": "a" * 64}),
+        (["sku-one"], None),
+        ([], {}),
+        ([f"sku-{i}" for i in range(101)], {f"sku-{i}": "a" * 64 for i in range(101)}),
+    ],
+)
+def test_frozen_request_digests_reject_invalid_cohort(ids, values):
+    routes = import_module("app.batch_import_routes")
+    with pytest.raises(ValueError, match="预检 SKU 摘要不合法"):
+        routes._frozen_request_digests({"sku_ids": ids, "request_sha256_by_sku": values})
+
+
+def test_frozen_request_digests_preserve_legacy_plan():
+    routes = import_module("app.batch_import_routes")
+    assert routes._frozen_request_digests({"sku_ids": ["sku-one"]}) is None

@@ -14,7 +14,13 @@ from app.mask_composite import read_binary_mask
 from app.masked_repair import execute_masked_repair
 
 from .background_mask import plan_background_mask
-from .errors import DesignError, IdempotencyConflictError, NotFoundError, StorageError
+from .errors import (
+    DesignError,
+    IdempotencyConflictError,
+    InvalidCommandError,
+    NotFoundError,
+    StorageError,
+)
 from .rasterization import rasterize_svg
 from .repository import DesignRepository
 from .visual_critic import VisualSourceMismatch
@@ -149,6 +155,10 @@ def _source(repository, db, document_id, revision, policy, payload):
     document, spec, assets, svg = repository._approved_snapshot(
         db, document_id, revision, required_policy_digest=policy
     )
+    # This version's brand policy does not permit rasterized backgrounds.
+    # Refuse before reserving a candidate, rasterization or a model invocation.
+    if document.brand_policy is not None:
+        raise InvalidCommandError("BRAND_BACKGROUND_IMAGE")
     approval = repository._approval_record(db, document_id, revision)
     raster = rasterize_svg(svg)
     if raster.svg_sha256 != payload.svg_sha256 or raster.png_sha256 != payload.png_sha256:

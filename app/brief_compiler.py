@@ -46,22 +46,41 @@ class BriefCompilerError(RuntimeError):
 
 
 # 只识别带明确业务标签的价格，避免“买二送一”中的数字被误当成价钱。
-_PRICE_PATTERNS = {
-    "price": re.compile(
-        r"(?:到手价|活动价|优惠价|现价|售价|价格)\s*[:：为是]?\s*[¥￥]?\s*(\d{1,6}(?:\.\d{1,2})?)\s*(?:元|块)?"
-    ),
-    "original_price": re.compile(
-        r"(?:原价|划线价)\s*[:：为是]?\s*[¥￥]?\s*(\d{1,6}(?:\.\d{1,2})?)\s*(?:元|块)?"
-    ),
+_PRICE_LABELS = {
+    "price": r"(?<!原)(?:到手价|活动价|优惠价|现价|售价|价格)",
+    "original_price": r"(?:原价格|原售价|原价|划线价)",
 }
+_PRICE_PREFIX = r"\s*[:：为是]?\s*[¥￥]?\s*"
+_PRICE_PATTERNS = {
+    field: re.compile(
+        label + _PRICE_PREFIX + r"(\d{1,6}(?:\.\d{1,2})?)(?![\d.]|[,，]\d)\s*(?:元|块)?"
+    )
+    for field, label in _PRICE_LABELS.items()
+}
+_PRICE_MENTION_PATTERNS = {
+    field: re.compile(label + _PRICE_PREFIX + r"(?=\d)") for field, label in _PRICE_LABELS.items()
+}
+
+
+_NON_EXACT_PRICE_SUFFIX = re.compile(
+    r"\s*(?:起|左右|上下|以上|以下|[万千百]|(?:[-－–—~～]|至|到)\s*[¥￥]?\s*\d)"
+)
 
 
 def _explicit_prices(brief: str) -> dict[str, Decimal | None]:
     result: dict[str, Decimal | None] = {}
     for field, pattern in _PRICE_PATTERNS.items():
-        matched = pattern.search(brief)
         try:
-            result[field] = Decimal(matched.group(1)) if matched else None
+            matches = list(pattern.finditer(brief))
+            mentions = list(_PRICE_MENTION_PATTERNS[field].finditer(brief))
+            if len(matches) != len(mentions):
+                result[field] = None
+                continue
+            if any(_NON_EXACT_PRICE_SUFFIX.match(brief, match.end()) for match in matches):
+                result[field] = None
+                continue
+            values = {Decimal(match.group(1)) for match in matches}
+            result[field] = next(iter(values)) if len(values) == 1 else None
         except InvalidOperation:
             result[field] = None
     return result
@@ -71,7 +90,7 @@ def _demo_extract(brief: str) -> dict:
     """教学模式：规则抽取而非 LLM。不会凭空编造标题或价格。"""
     result: dict = {}
     for name, label in (
-        ("title", r"(?:主标题|标题)"),
+        ("title", r"(?:主标题|(?<!副)标题)"),
         ("subtitle", r"(?:副标题)"),
         ("cta", r"(?:按钮文案|行动文案|CTA)"),
         ("style", r"(?:设计风格|整体风格|风格)"),

@@ -182,7 +182,14 @@ def _measure_hero_layout(draw: ImageDraw.ImageDraw, spec: PosterSpec) -> dict:
     subtitle_font = _fit_text(draw, spec.subtitle, 585, max_size=27, min_size=19)
     if spec.subtitle:
         box = draw.textbbox((0, 0), spec.subtitle, font=subtitle_font)
-        if box[2] - box[0] > 585 or subtitle_y + box[3] - box[1] > 801:
+        title_bottom = max(
+            draw.textbbox((75, 637 + index * 64), line, font=title_font)[3]
+            for index, line in enumerate(lines)
+        )
+        # Font anchors are not ink edges. The shared layout inspector and
+        # compositor both consume this adjusted subtitle origin.
+        subtitle_y = max(subtitle_y, title_bottom + 8 - box[1])
+        if box[2] - box[0] > 585 or subtitle_y + box[3] > 801:
             raise ValueError("副标题超出商品主体优先版式安全区域，请缩短文案")
     price_value, original_value = _price_strings(spec)
     price_font = _fit_text(draw, price_value, 545, max_size=79, min_size=43)

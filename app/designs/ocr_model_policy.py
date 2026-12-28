@@ -52,6 +52,12 @@ class LocalOCRModelProfile:
     detector_dir: str
     recognizer_dir: str
     fingerprint: str
+    model_variant: str = "default"
+
+    @property
+    def engine_args(self) -> tuple[str, str, str] | tuple[str, str, str, str]:
+        args = (self.detector_dir, self.recognizer_dir, self.fingerprint)
+        return args if self.model_variant == "default" else (*args, self.model_variant)
 
 
 def _file_identity(metadata: os.stat_result) -> tuple[int, int, int, int, int, int]:
@@ -170,12 +176,15 @@ def load_model_profile(raw: str | None) -> LocalOCRModelProfile:
         )
     except (TypeError, ValueError, UnicodeError):
         raise OCRModelProfileError("invalid local OCR model profile JSON") from None
-    if (
-        not isinstance(cfg, dict)
-        or set(cfg) != _PROFILE_KEYS
-        or type(cfg["schema_version"]) is not int
-        or cfg["schema_version"] != 1
-    ):
+    if not isinstance(cfg, dict) or type(cfg.get("schema_version")) is not int:
+        raise OCRModelProfileError("unsupported local OCR model profile schema")
+    legacy = cfg["schema_version"] == 1 and set(cfg) == _PROFILE_KEYS
+    mobile = (
+        cfg["schema_version"] == 2
+        and set(cfg) == _PROFILE_KEYS | {"model_variant"}
+        and cfg["model_variant"] == "mobile"
+    )
+    if not (legacy or mobile):
         raise OCRModelProfileError("unsupported local OCR model profile schema")
 
     detector = cfg["text_detection_model_dir"]
@@ -212,4 +221,5 @@ def load_model_profile(raw: str | None) -> LocalOCRModelProfile:
         detector_dir=detector,
         recognizer_dir=recognizer,
         fingerprint=hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
+        model_variant="mobile" if mobile else "default",
     )

@@ -1,7 +1,7 @@
 # Use together with compose.monitoring.yaml; explicit password required.
 services:
   grafana:
-    image: grafana/grafana:13.2.6
+    image: grafana/grafana:13.2.6@sha256:b21409d7951ddcfd63a4b49083e4ef2cc35bc1437d071813bf82bfb238b00bca
     network_mode: host
     restart: unless-stopped
     environment:

@@ -1,10 +1,12 @@
 """Process-local lifecycle ownership for the persistent design store.
 
 The web application constructs one :class:`DesignManager` per lifespan.  The
-manager is deliberately lazy: constructing it does not create directories,
-open SQLite or claim a lock.  The first design request acquires exclusive
-POSIX locks for both the database and the asset directory, then constructs the
-repository.  Legacy poster requests therefore never touch design storage.
+manager is deliberately lazy about design storage: constructing it does not
+create directories, open SQLite or claim a lock. An explicitly configured
+read-only brand registry is snapshotted at startup independently. The first
+storage-backed request acquires exclusive POSIX locks for both the database
+and asset directory, then constructs the repository. Legacy poster requests
+and brand catalog reads therefore never touch design storage.
 
 The lock files stay on disk after release.  Removing them could let two
 processes lock different inodes for the same logical path.
@@ -12,18 +14,35 @@ processes lock different inodes for the same logical path.
 
 from __future__ import annotations
 
+import logging
 import os
 import stat
 import threading
+from decimal import Decimal
 from pathlib import Path
 from typing import BinaryIO
 
+from .brand_registry import (
+    EMPTY_BRAND_REGISTRY,
+    BrandRegistry,
+    BrandRegistryUnavailable,
+    load_brand_registry,
+)
+from .commands import CommandBatch
 from .errors import DesignError
+from .font_profile import FontProfile
+from .models import BrandKitBinding, DesignDocument, VersionedDesignDocument
+from .native_preview_receipt import NativePreviewArtifact
+from .native_template_candidate import build_native_template_candidate
 from .repository import DesignRepository
+from .template_catalog import builtin_catalog
+from .template_identity import TemplateBinding
+from .versioned_edits import VersionedEditResult
 
 DEFAULT_DESIGN_DB = "data/designs.sqlite3"
 DEFAULT_DESIGN_ASSET_DIR = "data/design-assets"
 _LOCK_SUFFIX = ".poster-agent-design.lock"
+logger = logging.getLogger(__name__)
 
 
 class DesignStorageBusy(DesignError):
@@ -69,7 +88,17 @@ def create_design_manager() -> "DesignManager":
 
     db_value = os.getenv("POSTER_DESIGN_DB", "").strip() or DEFAULT_DESIGN_DB
     asset_value = os.getenv("POSTER_DESIGN_ASSET_DIR", "").strip() or DEFAULT_DESIGN_ASSET_DIR
-    return DesignManager(db_value, asset_value)
+    registry_path = os.getenv("POSTER_DESIGN_BRAND_REGISTRY_FILE", "").strip()
+    registry: BrandRegistry | None = EMPTY_BRAND_REGISTRY
+    if registry_path:
+        try:
+            registry = load_brand_registry(_absolute_path(registry_path))
+        except BrandRegistryUnavailable:
+            # Fail closed for brand selection, but preserve legacy V1 service.
+            # Do not log paths, contents, or validation values from the file.
+            logger.warning("brand registry is unavailable")
+            registry = None
+    return DesignManager(db_value, asset_value, brand_registry=registry)
 
 
 class DesignManager:
@@ -79,13 +108,100 @@ class DesignManager:
         self,
         db_path: str | os.PathLike[str],
         asset_dir: str | os.PathLike[str],
+        *,
+        brand_registry: BrandRegistry | None = EMPTY_BRAND_REGISTRY,
     ) -> None:
+        self._brand_registry = brand_registry
         self.db_path = _absolute_path(db_path)
         self.asset_dir = _absolute_path(asset_dir)
         self._mutex = threading.Lock()
         self._repository: DesignRepository | None = None
         self._lock_streams: list[BinaryIO] = []
         self._closed = False
+
+    def brand_registry(self) -> BrandRegistry:
+        """Return the startup snapshot without initializing design storage."""
+
+        with self._mutex:
+            if self._closed:
+                raise DesignStorageUnavailable("design service has been closed")
+            if self._brand_registry is None:
+                raise BrandRegistryUnavailable()
+            return self._brand_registry
+
+    def create_branded(
+        self,
+        *,
+        brand_pin: BrandKitBinding,
+        title: str,
+        price: Decimal,
+        product_bytes: bytes,
+        cta: str | None = None,
+    ) -> DesignDocument:
+        """Internal creation seam: resolve the registered exact pin first."""
+
+        policy = self.brand_registry().resolve(brand_pin)
+        return self.repository().create(
+            title=title, price=price, product_bytes=product_bytes, cta=cta, brand_policy=policy
+        )
+
+    def create_confirmed_template_candidate(
+        self,
+        *,
+        template_pin: TemplateBinding,
+        brand_pin: BrandKitBinding,
+        title: str,
+        price: Decimal,
+        product_bytes: bytes,
+        profile: FontProfile,
+        expected_preview_sha256: str,
+        cta: str | None = None,
+    ) -> VersionedDesignDocument:
+        """Trusted local V3 storage seam, deliberately distinct from legacy create.
+
+        The caller provides the lifespan's trusted physical font profile, not
+        uploaded fonts. Recompute/compare before taking storage ownership.
+        The result is an isolated immutable candidate with an exact durable
+        preview receipt. An identical confirmation reuses its durable ID;
+        neither the receipt nor the candidate is approval or authorization.
+        """
+
+        registry = self.brand_registry()
+        catalog = builtin_catalog()
+        candidate = build_native_template_candidate(
+            catalog,
+            template_pin,
+            title=title,
+            price=price,
+            product=product_bytes,
+            cta=cta,
+            profile=profile,
+            registry=registry,
+            brand_pin=brand_pin,
+            expected_preview_sha256=expected_preview_sha256,
+        )
+        return self.repository().create_versioned_candidate(
+            candidate.document,
+            catalog=catalog,
+            assets={candidate.document.asset_refs[0].asset_id: product_bytes},
+            brand_registry=registry,
+            preview=NativePreviewArtifact.from_candidate(candidate, profile),
+        )
+
+    def apply_versioned_commands(
+        self, document_id: str, batch: CommandBatch, *, profile: FontProfile | None
+    ) -> VersionedEditResult:
+        """Apply a local V3 copy or restore command; replay does not require the font."""
+        # Durable replay validates the committed snapshot independently of the
+        # startup registry. An unavailable registry must still reject new writes.
+        registry: BrandRegistry | None
+        try:
+            registry = self.brand_registry()
+        except BrandRegistryUnavailable:
+            registry = None
+        return self.repository().apply_versioned_commands(
+            document_id, batch, profile=profile, brand_registry=registry
+        )
 
     def repository(self) -> DesignRepository:
         """Return the repository, initializing storage exactly once.

@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "entries": [
+    {
+      "kit": {
+        "brand_id": "synthetic-summer",
+        "version": 1,
+        "palette": {
+          "background": "#0b1f3a",
+          "foreground": "#f8fafc",
+          "accent": "#67e8f9"
+        },
+        "font_family": "Noto Sans CJK SC",
+        "font_weights": [
+          400,
+          700
+        ],
+        "logo": null
+      },
+      "pin": {
+        "brand_id": "synthetic-summer",
+        "version": 1,
+        "digest": "0c7616a414b5a5ad67391544ab99a5882e202465a60d1d1d2735fd8817bf4106"
+      }
+    }
+  ]
+}

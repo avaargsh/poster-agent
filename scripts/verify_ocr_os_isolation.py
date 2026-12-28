@@ -220,12 +220,16 @@ def _model_profile(environment: bytes, detection_path: str, recognition_path: st
     except (UnicodeError, ValueError, TypeError):
         raise IsolationError("invalid model profile environment") from None
     _require(
-        type(profile) is dict
-        and set(profile) == _MODEL_PROFILE_KEYS
-        and type(profile["schema_version"]) is int
-        and profile["schema_version"] == 1,
+        type(profile) is dict and type(profile.get("schema_version")) is int,
         "unsupported model profile schema",
     )
+    default_profile = profile["schema_version"] == 1 and set(profile) == _MODEL_PROFILE_KEYS
+    mobile_profile = (
+        profile["schema_version"] == 2
+        and set(profile) == _MODEL_PROFILE_KEYS | {"model_variant"}
+        and profile["model_variant"] == "mobile"
+    )
+    _require(default_profile or mobile_profile, "unsupported model profile schema")
     configured_detection = _canonical_model_path(profile["text_detection_model_dir"])
     configured_recognition = _canonical_model_path(profile["text_recognition_model_dir"])
     _require(

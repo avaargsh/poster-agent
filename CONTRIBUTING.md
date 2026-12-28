@@ -20,6 +20,8 @@ uv run --locked python -m scripts.check_repository_readiness
 uv run --locked uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
+检查仓库内 Markdown 的相对链接和标题锚点：`uv run pytest tests/test_markdown_links.py`。
+
 无需手动创建 venv；运行前确保本机有中文字体。本地运行默认使用免费 `background_mode=local`。真实 Qwen API 可能收费，不能作为 CI 测试默认路径。
 
 PaddleOCR 是可选的模型依赖，不会在默认 `uv sync --locked` 下载推理模型。要运行真实 OCR，依照 [uv 手册](docs/uv-workflow.md) 单独准备平台专属 PaddlePaddle 环境；已保存 Linux CPU 单图和 Mac M1 本地程序样例的运行记录，见 README 的证据说明；这些记录不证明真实客户图片的识别准确率。

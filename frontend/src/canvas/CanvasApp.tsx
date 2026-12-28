@@ -10,6 +10,10 @@ import {
     Undo2,
 } from 'lucide-react';
 import {
+    allowsCanvasOperations,
+    assertSameBrand,
+    brandAllowsPanel,
+    brandCopyEditable,
     CanvasError,
     createDesign,
     editDesign,
@@ -23,6 +27,7 @@ import {
 import type { Design, EditRequest, Operation } from './api';
 import { Inspector } from './Inspector';
 import { Stage } from './Stage';
+import { TemplatePreviewPanel } from './TemplatePreviewPanel';
 import type { InspectorDraft } from './inspectorDraft';
 import { ProposalPanel } from './ProposalPanel';
 import type { ProposalView } from './ProposalPanel';
@@ -137,6 +142,7 @@ export function CanvasApp() {
     }, [handoff]);
 
     function toggleTool(tool: Exclude<CanvasPanel, 'inspector'>) {
+        if (!brandAllowsPanel(active.current?.design, tool)) return;
         if (panel === tool) {
             setPanel('inspector');
         } else {
@@ -231,7 +237,12 @@ export function CanvasApp() {
                   null),
         );
         record(design);
-        if (!sameProject)
+        if (design.brand) {
+            const url = new URL(location.href);
+            url.searchParams.delete('proposal');
+            history.replaceState(null, '', url);
+            setPanel(current => brandAllowsPanel(design, current) ? current : 'inspector');
+        } else if (!sameProject)
             setPanel((current) =>
                 current === 'proposals' && !new URL(location.href).searchParams.has('proposal')
                     ? 'inspector'
@@ -257,6 +268,10 @@ export function CanvasApp() {
         setNotice(null);
         try {
             const design = await readDesign(id.trim(), controller.signal);
+            if (design.document_id !== id.trim())
+                throw new CanvasError('INVALID_RESPONSE', '载入的设计与所选标识不一致。');
+            if (active.current?.design.document_id === design.document_id)
+                assertSameBrand(active.current.design, design);
             let svg: string | null = null;
             let previewError: Notice | null = null;
             try {
@@ -345,6 +360,10 @@ export function CanvasApp() {
     async function submit(operations: Operation[]): Promise<boolean> {
         if (!active.current || writing.current || receipt.current) return false;
         const design = active.current.design;
+        if (!allowsCanvasOperations(design, operations)) {
+            setNotice({ code: 'BRAND_OPERATION_UNSUPPORTED', text: '此品牌设计目前仅允许标题/副标题及历史操作。' });
+            return false;
+        }
         return write({
             kind: 'command',
             id: design.document_id,
@@ -358,12 +377,15 @@ export function CanvasApp() {
     }
 
     async function applySuggestion(proposalId: string): Promise<boolean> {
-        if (!active.current || writing.current || receipt.current) return false;
+        if (!active.current || active.current.design.brand || writing.current || receipt.current) return false;
         return write({ kind: 'proposal', id: active.current.design.document_id, proposalId });
     }
 
     async function write(attempt: FailedEdit): Promise<boolean> {
         if (writing.current || active.current?.design.document_id !== attempt.id) return false;
+        const before = active.current.design;
+        if (before.brand && (attempt.kind !== 'command' ||
+            !allowsCanvasOperations(before, attempt.request.operations))) return false;
         writing.current = true;
         ++loadSequence.current;
         loadController.current?.abort();
@@ -375,6 +397,7 @@ export function CanvasApp() {
                 attempt.kind === 'command'
                     ? await editDesign(attempt.id, attempt.request)
                     : await applyProposal(attempt.id, attempt.proposalId);
+            assertSameBrand(before, updated);
             acknowledged = true;
             receipt.current = null;
             setFailedEdit(null);
@@ -419,7 +442,7 @@ export function CanvasApp() {
         candidate?: BackgroundReceipt,
     ): Promise<boolean> {
         const snapshot = active.current?.design;
-        if (!snapshot || writing.current || receipt.current || busy || hasDraft) return false;
+        if (!snapshot || snapshot.brand || writing.current || receipt.current || busy || hasDraft) return false;
         writing.current = true;
         ++loadSequence.current;
         loadController.current?.abort();
@@ -549,7 +572,7 @@ export function CanvasApp() {
                     <button
                         type="button"
                         aria-pressed={panel === 'agent'}
-                        disabled={!design || Boolean(busy)}
+                        disabled={!design || !brandAllowsPanel(design, 'agent') || Boolean(busy)}
                         onClick={() => {
                             toggleTool('agent');
                             setProposalView(null);
@@ -561,7 +584,7 @@ export function CanvasApp() {
                     <button
                         type="button"
                         aria-pressed={panel === 'repair'}
-                        disabled={!design || writeDisabled || hasDraft}
+                        disabled={!design || !brandAllowsPanel(design, 'repair') || writeDisabled || hasDraft}
                         onClick={() => {
                             toggleTool('repair');
                             setProposalView(null);
@@ -573,7 +596,7 @@ export function CanvasApp() {
                     <button
                         type="button"
                         aria-pressed={panel === 'backgroundRepair'}
-                        disabled={!design || writeDisabled || hasDraft}
+                        disabled={!design || !brandAllowsPanel(design, 'backgroundRepair') || writeDisabled || hasDraft}
                         onClick={() => {
                             toggleTool('backgroundRepair');
                             setProposalView(null);
@@ -585,7 +608,7 @@ export function CanvasApp() {
                     <button
                         type="button"
                         aria-pressed={panel === 'proposals'}
-                        disabled={!design || Boolean(busy)}
+                        disabled={!design || !brandAllowsPanel(design, 'proposals') || Boolean(busy)}
                         onClick={() => {
                             toggleTool('proposals');
                             setProposalView(null);
@@ -745,6 +768,7 @@ export function CanvasApp() {
                             </fieldset>
                         </form>
                     </details>
+                    <TemplatePreviewPanel />
                     <details className="canvas-open">
                         <summary>打开已有设计</summary>
                         <form
@@ -817,9 +841,21 @@ export function CanvasApp() {
                                               : '▭'}
                                     </span>
                                     <span>{layerName(item)}</span>
-                                    {item.locked && <LockKeyhole size={14} />}
+                                    {(item.locked || (design.brand && !brandCopyEditable(item))) && <LockKeyhole size={14} />}
                                 </button>
                             ))}
+                        </section>
+                    )}
+                    {design?.brand && (
+                        <section className="canvas-project-info" aria-label="品牌绑定">
+                            <strong>品牌绑定 · {design.brand.brand_id} v{design.brand.version}</strong>
+                            <p className="canvas-hint">可编辑标题/副标题；布局和品牌保护角色固定。AI 修改、建议和修复暂未开放。</p>
+                            <details>
+                                <summary>查看品牌规范</summary>
+                                <p>背景 {design.brand.palette.background} · 文案 {design.brand.palette.foreground} · 强调 {design.brand.palette.accent}</p>
+                                <p>Noto Sans CJK SC · {design.brand.font_weights.join(' / ')}</p>
+                                <code style={{ overflowWrap: 'anywhere' }}>{design.brand.digest}</code>
+                            </details>
                         </section>
                     )}
                     {design && (
@@ -870,7 +906,7 @@ export function CanvasApp() {
                         <p>上传图片，填写标题和活动价，即可创建可编辑的海报。</p>
                     </section>
                 )}
-                {design && panel === 'backgroundRepair' ? (
+                {design && brandAllowsPanel(design, 'backgroundRepair') && panel === 'backgroundRepair' ? (
                     <BackgroundRepairPanel
                         panelRef={toolPanel}
                         key={`${design.document_id}:${design.revision}`}
@@ -880,7 +916,7 @@ export function CanvasApp() {
                         onApply={(candidate, token) => completeBackgroundApplication(token, candidate)}
                         onRecover={(token) => completeBackgroundApplication(token)}
                     />
-                ) : design && panel === 'repair' ? (
+                ) : design && brandAllowsPanel(design, 'repair') && panel === 'repair' ? (
                     <RepairPanel
                         panelRef={toolPanel}
                         key={`${design.document_id}:${design.revision}`}
@@ -896,7 +932,7 @@ export function CanvasApp() {
                             requestHandoff('panel');
                         }}
                     />
-                ) : design && panel === 'agent' ? (
+                ) : design && brandAllowsPanel(design, 'agent') && panel === 'agent' ? (
                     <AgentPanel
                         panelRef={toolPanel}
                         key={design.document_id}
@@ -937,7 +973,7 @@ export function CanvasApp() {
                         disabled={writeDisabled || hasDraft || !session?.svg}
                         onClose={closeTool}
                     />
-                ) : design && panel === 'proposals' ? (
+                ) : design && brandAllowsPanel(design, 'proposals') && panel === 'proposals' ? (
                     <ProposalPanel
                         panelRef={toolPanel}
                         key={design.document_id}

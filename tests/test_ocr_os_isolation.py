@@ -427,3 +427,42 @@ def test_rejects_zombie_server_process(tmp_path):
 
     with pytest.raises(IsolationError):
         _inspect(proc_root)
+
+
+def test_mobile_model_profile_preserves_isolation_and_exact_identity(tmp_path):
+    import hashlib
+
+    profile = {
+        "schema_version": 2,
+        "model_variant": "mobile",
+        "text_detection_model_dir": "/models/det",
+        "text_recognition_model_dir": "/models/rec",
+        "text_detection_sha256": "a" * 64,
+        "text_recognition_sha256": "b" * 64,
+    }
+    result = _inspect(_proc_fixture(tmp_path, model_profile=profile))
+    canonical = json.dumps(profile, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    assert result["model_profile_sha256"] == hashlib.sha256(canonical.encode()).hexdigest()
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"schema_version": 1},
+        {"model_variant": "server"},
+        {"model_variant": None},
+        {"schema_version": True},
+        {"model_url": "https://example.invalid"},
+    ],
+)
+def test_mobile_profile_rejects_ambiguous_or_unapproved_schema(tmp_path, changes):
+    profile = {
+        "schema_version": 2,
+        "model_variant": "mobile",
+        "text_detection_model_dir": "/models/det",
+        "text_recognition_model_dir": "/models/rec",
+        "text_detection_sha256": "a" * 64,
+        "text_recognition_sha256": "b" * 64,
+    } | changes
+    with pytest.raises(IsolationError, match="unsupported model profile schema"):
+        _inspect(_proc_fixture(tmp_path, model_profile=profile))

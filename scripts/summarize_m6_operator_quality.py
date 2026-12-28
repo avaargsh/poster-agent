@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,7 @@ SCHEMA = "m6-operator-quality-summary-1"
 MINIMUM_SKUS = 20
 LABELS = ("PASS", "FAIL", "UNVERIFIED")
 FIELD_STATES = (*LABELS, "N/A")
+SHA = re.compile(r"^[0-9a-f]{64}$")
 
 
 class OperatorQualityError(ValueError):
@@ -105,6 +107,25 @@ def summarize_operator_quality(
         or report.get("missing_output_count") != 0
     ):
         raise OperatorQualityError("人工评审与已验证 cohort 分母或图片数不一致")
+    preflight_binding = report.get("m6_preflight_binding", "NOT_RECORDED")
+    preflight_hashes = {
+        key: hashes[key] for key in ("m6_preflight_registry", "m6_input_preflight") if key in hashes
+    }
+    if preflight_binding == "MATCHED_FROZEN_INPUTS":
+        preflight_hashes["m5g_request_set"] = report.get("m5g_request_set_sha256")
+        if (
+            sku_count < MINIMUM_SKUS
+            or report.get("m5g_input_identity") != "MATCHED"
+            or report.get("matched_m5g_input_count") != sku_count
+            or len(preflight_hashes) != 3
+            or any(
+                not isinstance(value, str) or not SHA.fullmatch(value)
+                for value in preflight_hashes.values()
+            )
+        ):
+            raise OperatorQualityError("正式 M6 前置绑定摘要或 SKU 覆盖不完整")
+    elif preflight_binding != "NOT_RECORDED" or preflight_hashes:
+        raise OperatorQualityError("M6 前置绑定状态或摘要不一致，禁止匿名汇总")
     for variant in VARIANTS:
         original_counts = report.get("manual_overall_counts", {}).get(variant)
         observed = _counts(variant_states[variant], LABELS)
@@ -141,9 +162,11 @@ def summarize_operator_quality(
         "status": "OPERATOR_LABELS_ONLY_NOT_ATTESTED",
         "scope": "anonymous_aggregated_operator_claims_from_m6_validated_snapshot",
         "source_binding": report["ocr_source_binding"],
+        "m6_preflight_binding": preflight_binding,
         "input_sha256": {
             "final_reviews": csv_sha,
             "ocr_capture": hashes["ocr_capture"],
+            **preflight_hashes,
             **(
                 {"ocr_source_reviews": hashes["ocr_source_reviews"]}
                 if "ocr_source_reviews" in hashes
@@ -170,6 +193,8 @@ def summarize_operator_quality(
         "real_distinct_skus_verified": False,
         "source_authorizations_verified": False,
         "operator_authenticity_verified": False,
+        "first_pass_quality_measured": False,
+        "human_correction_effort_measured": False,
         "ocr_runtime_attested": False,
         "quality_verified": False,
         "approved_for_publication": False,
@@ -178,6 +203,8 @@ def summarize_operator_quality(
             "All pass/fail labels are operator-reported; not independently audited.",
             "The M6 metadata PASS does not verify real OCR execution or source rights.",
             "A cohort size of 20 does not prove 20 independent authorized real SKUs.",
+            "Formal preflight binding is local evidence consistency, not independently attested provenance.",
+            "Latest-version review labels do not measure first-pass quality, edit counts or active correction time.",
             "Neither the source validation report nor this summary grants deployment approval.",
             "No SKU names, paths, reviewer identifiers, or failure reasons are exported.",
         ],

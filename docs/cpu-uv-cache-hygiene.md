@@ -1,0 +1,7 @@
+# CPU runtime uv cache hygiene
+
+Refs #289. Exact parent #300 e09cd4c6f7fb0d69b1805579416af83409899eee passed dual CPU SBOM run 47795253301. Actual OCR archive 16047904833 (sha256:ecbedf3cec95d6d7ed5cba171ce3250d6cbe5386a920506db6bf66ef9cd0e9a3) contains 110 Python and 9 binary catalog records with locations under /root/.cache/uv/. All 141 installed Debian and 104 runtime Python unique name/version pairs were covered. Eleven extra Python name/version pairs are setuptools vendored components, present both under app site-packages/setuptools/_vendor and the root uv cache; these are not assumed to be extraneous to runtime or safe to remove.
+
+Use uv --no-cache sync in both base and OCR build layers. Preserve exact locked dependency resolution, wheel supplements, image digest pins and runtime entrypoint. Do not delete setuptools vendored files or suppress scanner findings. The existing offline wheel installation already uses --no-cache. Require actual image catalog to report no artifact records with locations under /root/.cache/uv/ while still matching all runtime Python name/version pairs and passing the existing dual CPU smoke contracts. No claim of complete file-level cache absence or security until inspected; validate actual archive and compare installed component sets and image sizes where available.
+
+No change to application logic, model/GPU usage, publication or main. This is a candidate pending exact-head builds.

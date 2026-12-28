@@ -48,3 +48,18 @@ def test_cli_outputs_only_json_and_no_partial_configuration(tmp_path, capsys):
     failed = capsys.readouterr()
     assert failed.out == ""
     assert "BLOCKED" in failed.err
+
+
+def test_cli_mobile_profile_binds_exact_variant_and_model_directories(tmp_path, capsys):
+    detector, recognizer = _models(tmp_path)
+    args = ["--detector", str(detector), "--recognizer", str(recognizer)]
+    assert main(args + ["--model-variant", "mobile"]) == 0
+    raw = capsys.readouterr()
+    assert raw.err == ""
+    mobile = load_model_profile(raw.out)
+    default = load_model_profile(json.dumps(build_profile(detector, recognizer)))
+    assert mobile.model_variant == "mobile"
+    assert mobile.engine_args == (str(detector), str(recognizer), mobile.fingerprint, "mobile")
+    assert mobile.fingerprint != default.fingerprint
+    assert main(args) == 0
+    assert load_model_profile(capsys.readouterr().out) == default

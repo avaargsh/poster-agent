@@ -577,7 +577,7 @@ def _recognize_serialized(
             try:
                 return recognize(
                     image,
-                    model_dirs=(profile.detector_dir, profile.recognizer_dir, profile.fingerprint),
+                    model_dirs=profile.engine_args,
                 )
             finally:
                 if load_model_profile(model_config_raw) != profile:

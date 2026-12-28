@@ -1,0 +1,114 @@
+{
+  "schema_version": 1,
+  "scope": "synthetic reconstruction reference only; no human trial or private pack binding",
+  "dataset_sha256": "68653373c2e91879f9e286a1ca91102e55199edc99951dd6b32b2ce8f96d3138",
+  "source_commit": "d1893d94cb8cabe69a95ebe6f4410f52345f17fa",
+  "source_tree": "948bd0fee37a06c2eb0b01b751a8e3a928b7a3d3",
+  "comparison_commit": "cb946e849a2a68a1961c851b4d757e89dd668c77",
+  "artifact_id": 16026481521,
+  "artifact_sha256": "9a9d3c0e50af55a97237c5c560970abc9140933481484afca18ae2ee03253972",
+  "comparison_artifact_id": 15970899475,
+  "comparison_artifact_sha256": "d678a6fdd2d2ae57252d47d8d64212972e9be6feea3db49ca2e83777c2e6c602",
+  "run_identity": [
+    "checked_out=e8efa1d01d9b66b392b01d70ec9307a9411386de",
+    "source=d1893d94cb8cabe69a95ebe6f4410f52345f17fa",
+    "fdf92b7dbfdefe1539f64ce2bab5a44e643230aee08f982e416c49dd92562e59  uv.lock",
+    "faa5f3656a78b2e2d450d27fe8382c778bc2b6bb5ea29c986664a6a435056ceb  /usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+    "0a97362cc037b4ac85dba55161b18457c5b2176ea0d031bf4a720856e08debd1  docs/examples/brand-registry.synthetic.json",
+    "Python 3.12.16",
+    "CairoSVG 2.9.1 Pillow 13.0.0"
+  ],
+  "selection": "first regression case per candidate template",
+  "cases": [
+    {
+      "case_id": "brief-01-A",
+      "template": "hero-portrait-layout2",
+      "baseline": {
+        "width": 1024,
+        "height": 1024,
+        "expected_png_sha256": "4eb2e11869a116a62fcba0f6c538caa89329f0ac71f4cf51407d7b9280bf360c"
+      },
+      "candidate": {
+        "width": 1080,
+        "height": 1350,
+        "expected_png_sha256": "53daf61893276d2e39da6f83e44d9346fd63342120f0e98153fc687e7f6bf530"
+      }
+    },
+    {
+      "case_id": "brief-01-B",
+      "template": "hero-square-layout2",
+      "baseline": {
+        "width": 1024,
+        "height": 1024,
+        "expected_png_sha256": "fd385237977277123e06e7277444b73506da632602fcc02f6aa599c3537182f8"
+      },
+      "candidate": {
+        "width": 1024,
+        "height": 1024,
+        "expected_png_sha256": "1c15e5c0bec21cd5416cf15664d6fc1770e5a9e07a69ef50cbcc8223f95cdebf"
+      }
+    },
+    {
+      "case_id": "brief-02-A",
+      "template": "offer-portrait-layout2",
+      "baseline": {
+        "width": 1024,
+        "height": 1024,
+        "expected_png_sha256": "f96a3000303589f51b0b23c41981462e22cc5ace8dfc2d209cf4b73db8e9f21a"
+      },
+      "candidate": {
+        "width": 1080,
+        "height": 1350,
+        "expected_png_sha256": "12910010629ae6a26f24f6cf42d00c2670e1df2bafef413ce43beee787724dee"
+      }
+    },
+    {
+      "case_id": "brief-02-B",
+      "template": "offer-square-layout2",
+      "baseline": {
+        "width": 1024,
+        "height": 1024,
+        "expected_png_sha256": "b63324f2bb07a0d1508575d14e3e448d8f8795aa4ae848d097ca4d0784aef960"
+      },
+      "candidate": {
+        "width": 1024,
+        "height": 1024,
+        "expected_png_sha256": "ef10b1f0f41180f07640c1ea82c534e1e1f96798196db18676fad44c9d9f7d89"
+      }
+    },
+    {
+      "case_id": "brief-03-A",
+      "template": "split-portrait-layout2",
+      "baseline": {
+        "width": 1024,
+        "height": 1024,
+        "expected_png_sha256": "dddf3840bd5857ffec0550e73d53be59000191720f60f01f44f262c2de67f7c2"
+      },
+      "candidate": {
+        "width": 1080,
+        "height": 1350,
+        "expected_png_sha256": "034f3e79fe113f735a47f0e3351cce8b96cbc92ed533292f023406b0eba5d92c"
+      }
+    },
+    {
+      "case_id": "brief-03-B",
+      "template": "split-square-layout2",
+      "baseline": {
+        "width": 1024,
+        "height": 1024,
+        "expected_png_sha256": "3eda4305012bfad0a8692fa881f31cf77fc9dafad37fd84aeab9cebe466d3df2"
+      },
+      "candidate": {
+        "width": 1024,
+        "height": 1024,
+        "expected_png_sha256": "09ba3b24080a1530dbfdeedf49254ddc0d684fd5453d6fa698a869165800cbaf"
+      }
+    }
+  ],
+  "limits": [
+    "PNG byte hashes taken from verified ZIP CSV, raw PNG not included",
+    "Replay must use same pinned font, brand, dependency lock and renderer; synthetic unit fixture font is different",
+    "No new render or edit execution in this manifest",
+    "No operator identities or private reveal key included"
+  ]
+}

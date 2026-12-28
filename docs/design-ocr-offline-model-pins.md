@@ -105,3 +105,26 @@ Previous records are not retrospectively authenticated.
   `release_ready=false`. External signed execution evidence, calibrated
   field/spatial checks, human review and 20 authorized real SKU results
   remain separate Issue #14 gates.
+
+## Opt in to a PP-OCRv5 mobile pair
+
+Schema v1 keeps the original PaddleOCR model selection and profile identity.
+For a local PP-OCRv5 mobile detector and recognizer, use the same directory and
+digest fields with `"schema_version":2` and `"model_variant":"mobile"`.
+This selects the fixed names `PP-OCRv5_mobile_det` and
+`PP-OCRv5_mobile_rec` alongside the two local directories. No download URL,
+arbitrary model name, or automatic mobile/server fallback is accepted. A
+profile change creates a distinct journal and engine identity; existing
+v1 evidence is not reinterpreted as mobile evidence.
+
+Generate the mobile profile with the existing CLI; provide only the two
+pre-provisioned, absolute model paths:
+
+```sh
+uv run --no-sync python -m scripts.ocr_profile \
+  --detector /absolute/local/detector \
+  --recognizer /absolute/local/recognizer --model-variant mobile
+```
+
+The operator must still provide and verify the runtime, model bytes and
+OS-level isolation; the command does not download or attest models.

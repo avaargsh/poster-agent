@@ -15,3 +15,7 @@
 | [m3b-image-replay.md](m3b-image-replay.md) | 程序合成 PNG 的初次回放方案 |
 
 历史文档保留是为了复盘架构取舍，并非继续按原步骤开发的建议。真实 OCR Linux 验证、CI 手动触发规则和价格空间检查，见当前文档。
+
+## 已取代的画布实施草案
+
+A2a、A2b 和 2026-11 的五份一次性派发计划不再保留在当前工作树。需要复盘时，可查看[原提交的实施计划](https://github.com/avaargsh/poster-agent/tree/04fbb0e0ac42a0b7554a540da1417e7accbf8459/docs/superpowers/plans)。保留了独立验收、设计规格与历史证据；当前行为以[产品文档](../README.md)为准。

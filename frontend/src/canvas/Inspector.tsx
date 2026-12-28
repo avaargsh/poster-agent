@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Ref } from 'react';
 import { ArrowDown, ArrowUp, LockKeyhole, UnlockKeyhole } from 'lucide-react';
 import type { FormEvent } from 'react';
-import { layerName } from './api';
+import { brandCopyEditable, layerName } from './api';
 import type { Design, DesignNode, Operation } from './api';
 import {
     inspectorValues,
@@ -63,6 +63,15 @@ export function Inspector({
     async function save(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
         setError('');
+        if (design.brand) {
+            if (!brandCopyEditable(node) || !copy.trim()) return;
+            if (copy === baseline.current.copy) {
+                setError('当前没有需要保存的修改。');
+                return;
+            }
+            await onEdit([{ op: 'set_text', node_id: node.node_id, text: copy }]);
+            return;
+        }
         const operations: Operation[] = [];
         const geometry: Extract<Operation, { op: 'transform_node' }> = {
             op: 'transform_node',
@@ -120,6 +129,46 @@ export function Inspector({
             return;
         }
         await onEdit(operations);
+    }
+
+    if (design.brand) {
+        const editable = brandCopyEditable(node);
+        return (
+            <aside ref={panelRef} tabIndex={-1} className="canvas-inspector" aria-label="图层属性">
+                <div className="canvas-panel-title">
+                    <h2>{layerName(node)}</h2>
+                    <span>{editable ? '品牌文案' : '品牌只读'}</span>
+                </div>
+                <p className="canvas-hint">
+                    {editable
+                        ? '此版本仅开放标题/副标题文案编辑；品牌颜色、位置、尺寸与图层顺序固定。'
+                        : '此图层当前只读。商品、价格、CTA 与 Logo 受品牌保护；不支持解锁绕过。'}
+                </p>
+                {editable ? (
+                    <form onSubmit={(event) => void save(event)}>
+                        <fieldset disabled={busy}>
+                            <label className="canvas-field">
+                                图层文案
+                                <textarea
+                                    aria-label="图层文案"
+                                    maxLength={200}
+                                    required
+                                    value={copy}
+                                    onChange={(event) => change('copy', event.target.value)}
+                                />
+                            </label>
+                            {error && <p className="canvas-field-error" role="alert">{error}</p>}
+                            <button className="canvas-primary canvas-save" type="submit"
+                                disabled={!copy.trim() || copy === baseline.current.copy}>
+                                保存修改
+                            </button>
+                        </fieldset>
+                    </form>
+                ) : node.node_type === 'text' ? (
+                    <p>{node.lines.map(line => line.text).join('')}</p>
+                ) : null}
+            </aside>
+        );
     }
 
     return (

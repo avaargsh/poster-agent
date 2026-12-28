@@ -1,4 +1,5 @@
 import asyncio
+from decimal import Decimal
 
 import httpx
 import pytest
@@ -88,3 +89,86 @@ def test_qwen_429_does_not_retry_a_potentially_billable_request(monkeypatch):
     with pytest.raises(BriefCompilerError):
         asyncio.run(brief_compiler._qwen_extract("主标题：双十一电动牙刷，活动价199元"))
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "brief",
+    [
+        "活动价1234567元",
+        "活动价19.999元",
+        "活动价1,999元",
+        "活动价199元，售价299元",
+        "原价格399元",
+        "原售价399元",
+    ],
+)
+def test_explicit_price_does_not_invent_sale_price(brief):
+    assert brief_compiler._explicit_prices(brief)["price"] is None
+
+
+@pytest.mark.parametrize(
+    ("brief", "expected"),
+    [
+        ("活动价199元，原价399元", "199"),
+        ("活动价199元，售价199.00元", "199"),
+        ("活动价19.99元", "19.99"),
+    ],
+)
+def test_explicit_price_preserves_unambiguous_sale_price(brief, expected):
+    assert brief_compiler._explicit_prices(brief)["price"] == Decimal(expected)
+
+
+def test_subtitle_is_not_title():
+    assert "title" not in brief_compiler._demo_extract("副标题：清爽简洁")
+
+
+def test_original_price_alias():
+    assert brief_compiler._explicit_prices("原价格399元")["original_price"] == Decimal("399")
+
+
+@pytest.mark.parametrize(
+    ("brief", "field"),
+    [
+        ("活动价199元起", "price"),
+        ("活动价199-299元", "price"),
+        ("活动价199元至299元", "price"),
+        ("活动价199～299元", "price"),
+        ("活动价199元左右", "price"),
+        ("原价399元起", "original_price"),
+        ("活动价199元，售价199元起", "price"),
+        ("活动价19万元", "price"),
+        ("活动价199元 至299元", "price"),
+    ],
+)
+def test_non_exact_price_requires_manual_confirmation(brief, field):
+    assert brief_compiler._explicit_prices(brief)[field] is None
+
+
+@pytest.mark.parametrize(
+    "brief",
+    ["活动价199元，限时优惠", "活动价199元，买二送一"],
+)
+def test_exact_price_with_promotion_text(brief):
+    assert brief_compiler._explicit_prices(brief)["price"] == Decimal("199")
+
+
+@pytest.mark.parametrize(
+    ("brief", "field"),
+    [
+        ("活动价199元，售价19.999元", "price"),
+        ("活动价199元，售价1234567元", "price"),
+        ("活动价199元，售价1,999元", "price"),
+        ("原价399元，划线价19.999元", "original_price"),
+        ("售价19.999元，活动价199元", "price"),
+    ],
+)
+def test_malformed_numeric_mention_blocks_other_exact_prices(brief, field):
+    assert brief_compiler._explicit_prices(brief)[field] is None
+
+
+@pytest.mark.parametrize(
+    "brief",
+    ["活动价199元，价格优惠", "活动价199元，原价19.999元"],
+)
+def test_unrelated_text_or_other_price_field_preserves_exact_price(brief):
+    assert brief_compiler._explicit_prices(brief)["price"] == Decimal("199")

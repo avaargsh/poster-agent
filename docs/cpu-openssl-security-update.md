@@ -1,0 +1,13 @@
+# Targeted Debian OpenSSL security update
+
+Refs #289. Based on verified #302 af0cc535d98cff87db5ec6cb88be9c2d05aaee2f dual CPU cache-cleanup builds. Historical Grype baseline artifact 16050736809 reports nine distinct fixed High advisory matches for each of libssl3t64, openssl and openssl-provider-legacy at 3.5.9-1~deb13u1 in each target, all with fixed version 3.5.10-1~deb13u1. These are package-match records, not 27 independent vulnerabilities. Official Debian trixie security tracker and package listings confirm the target security version: https://security-tracker.debian.org/tracker/source-package/openssl and https://security-tracker.debian.org/tracker/DSA-6682-1.
+
+Target exactly those three existing packages in the base layer, using normal authenticated apt repositories and an exact version. Fail closed if unavailable or the installed version differs. Keep base image digests and Python dependency locks unchanged. Both final targets must check all three installed versions and Python ssl's actual linked OpenSSL version, create a TLS context, run existing CPU/Compose/Raster/OCR smoke (no real model inference), and generate exact-image SBOMs. APT source availability and broader dependency resolution remain outside this exact pin; this is not full apt snapshot reproducibility. No downgrade override, no broad dist-upgrade, no removal of FFmpeg or libxml2. Compare actual package inventories and rerun Grype against the new exact SBOMs using a shared database before claiming risk reduction. No release waiver.
+
+## Runtime version encoding correction
+
+Exact initial #304 d2ea0b4 Default job 146571763235 failed only at the Python SSL version assertion after successfully installing all three pinned packages and printing OpenSSL 3.5.10 from both the CLI and Python assertion message. CPython v3.12.16 Modules/_ssl.c parse_openssl_version retains the legacy five-field layout; OpenSSL 3.5.10 include/openssl/opensslv.h.in defines MNN00PP0, so the expected Python tuple is (3, 5, 0, 10, 0), not (3, 5, 10, ...). Actual local Python with OpenSSL 3.5.5 reported (3, 5, 0, 5, 0), and a synthetic target numeric value 0x305000a0 reproduces the old assertion failure. The new runtime gate requires exactly the target library's numeric value 0x305000A0 and exact product/version string, prints the tuple and numeric value, and still creates a TLS context. This is not a relaxed version or security bypass; package checks and image SBOM remain mandatory. Actual corrected dual CPU validation and rescan pending.
+
+Upstream references:
+- https://github.com/python/cpython/blob/v3.12.16/Modules/_ssl.c
+- https://github.com/openssl/openssl/blob/openssl-3.5.10/include/openssl/opensslv.h.in

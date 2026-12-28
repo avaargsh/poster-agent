@@ -1,6 +1,6 @@
 # ADR: bounded, draft-only CampaignPlan v1
 
-Status: **proposed contract slice**, not connected to HTTP, LangGraph, batch execution, image generation, or release.
+Status: **draft-only contract and local preflight preview**. The preview reads the existing Brief checkpoint but cannot approve, render, or release anything. No HTTP or batch execution entry point.
 
 ## Goal
 
@@ -14,7 +14,7 @@ an agent stack or introducing another approval authority.
 - An authorized operator or trusted adapter must re-read the **currently
   approved Brief** and compare the canonical `PosterSpec` and digest to the
   proposed plan. `brief_run_id` / `brief_spec_digest` are **untrusted references**
-  until that check. No method in this module performs it.
+  until that check. The local preview invokes the existing authoritative preflight before printing any scene.
 - The product snapshot holds the original SKU ID, product image SHA-256, title,
   CNY price and currency. A scene can propose marketing copy but cannot set
   or override the title, price, or protected product asset. Marketing copy is
@@ -33,6 +33,24 @@ an agent stack or introducing another approval authority.
   UTF-8 JSON; **not** a digital signature, execution attestation or permit.
 - `status` remains `DRAFT`, `release_ready` remains false; no paid generation,
   OCR, storage, identity, signing, human acceptance or publishing is performed.
+
+## Local draft preview
+
+Use a CampaignPlan v1 JSON file and the exact original product bytes. Point
+`POSTER_CHECKPOINT_DB` at the existing local checkpoint database if it is
+not at its default path:
+
+```bash
+uv run --locked python -m scripts.preview_campaign \
+  --plan local/campaign-plan.json --product local/product.png
+```
+
+Only a currently approved Brief with the exact digest and commercial facts can
+produce preview JSON. Asset hash mismatch, invalid input, or an unavailable
+Brief exits with code 2 and no preview. No review decision, design version,
+image, or approval is created. Stdout contains local draft copy and product
+facts: keep it private. A successful byte match does not authenticate the
+catalog, asset ownership, image format, or marketing claims.
 
 ## Minimum tests / next integration
 

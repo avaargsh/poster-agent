@@ -2,6 +2,8 @@
 !Dockerfile
 !deploy/
 !deploy/model-prepare.Dockerfile
+!deploy/ocr-vendor-linux-amd64-cp312.txt
+!deploy/ocr-pypi-linux-amd64-cp312.txt
 !pyproject.toml
 !uv.lock
 !README.md

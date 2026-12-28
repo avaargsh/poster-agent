@@ -12,7 +12,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from .models import RENDERER_VERSION, DesignDocument
+from .models import RENDERER_VERSION, DesignDocument, VersionedDesignDocument
 
 ApprovalId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{8,128}$")]
 Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
@@ -36,7 +36,7 @@ def _sha256(payload: object) -> str:
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
 
-def snapshot_digests(document: DesignDocument) -> tuple[str, str]:
+def snapshot_digests(document: DesignDocument | VersionedDesignDocument) -> tuple[str, str]:
     """Bind full design semantics and immutable indexed asset references.
 
     Revision is part of both digests. Renderer version belongs to the spec
