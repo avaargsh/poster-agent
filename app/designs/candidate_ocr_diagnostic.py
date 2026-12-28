@@ -74,7 +74,12 @@ def _wrapped_title_matches(
     return candidates
 
 
-def candidate_region_checks(document: VersionedDesignDocument, lines: list[dict]) -> list[dict]:
+def candidate_region_checks(
+    document: VersionedDesignDocument,
+    lines: list[dict],
+    *,
+    unrecognized_boxes: list[list[int]] | None = None,
+) -> list[dict]:
     """Conservative role-bounded literal checks, not calibrated quality judgments."""
     used: set[int] = set()
     checks = []
@@ -104,6 +109,12 @@ def candidate_region_checks(document: VersionedDesignDocument, lines: list[dict]
             and node.opacity == 1
             and node.rotation == 0
             and expected
+            # An explicitly detected but unreadable region intersecting the
+            # role is unresolved evidence, even if another line matches.
+            and not any(
+                _intersects(node, box, width=width, height=height)
+                for box in unrecognized_boxes or ()
+            )
         ):
             if role == "title" and len(node.lines) > 1:
                 matches = _wrapped_title_matches(node, lines, width=width, height=height)
@@ -204,7 +215,7 @@ def diagnose_current_candidate(
             OCRLines(recognized, getattr(rows, "runtime", {})), width=width, height=height
         )
     current()
-    checks = candidate_region_checks(snapshot.document, lines)
+    checks = candidate_region_checks(snapshot.document, lines, unrecognized_boxes=unrecognized)
     result = {
         "schema_version": "native-candidate-ocr-diagnostic.v3",
         "document_id": document_id,

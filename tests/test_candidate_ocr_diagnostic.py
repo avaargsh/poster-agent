@@ -79,6 +79,20 @@ def test_current_native_ocr_diagnostic_guards_and_no_approval(confirmed_request,
     assert report["quality_verified"] is report["release_ready"] is report["journaled"] is False
     assert db.read_bytes() == before
     assert client.get("/api/designs/" + document["document_id"]).status_code == 404
+    # A reported zero-confidence box inside a visible authored role cannot
+    # be dismissed just because a second line matches that role's text.
+    price = next(n for n in document["nodes"] if n["role"] == "price")
+    x, y = int(price["x"]), int(price["y"])
+    for box in ([x + 2, y + 2, x + 3, y + 3], [x - 1, y + 2, x + 1, y + 3]):
+        rows[-1]["bbox"] = box
+        flagged = client.post(endpoint, params=query, headers=auth).json()
+        assert flagged["unrecognized_zero_confidence_boxes"] == [box]
+        assert [item["status"] for item in flagged["field_checks"]] == [
+            "REGION_MATCH", "REVIEW_REQUIRED", "REGION_MATCH"
+        ]
+        assert flagged["field_checks"][1]["matched_line_indices"] == []
+        assert db.read_bytes() == before
+    rows[-1]["bbox"] = [0, 0, 1, 1]
     rows[0]["bbox"] = [0, 0, 1, 1]
     denied = client.post(endpoint, params=query, headers=auth).json()
     assert denied["field_checks"][0]["status"] == "REVIEW_REQUIRED"
@@ -162,6 +176,12 @@ def test_wrapped_native_title_matches_only_exact_ordered_in_region_lines():
     assert result[0]["matched_line_indices"] == [3, 0, 2]
     assert result[1]["matched_line_indices"] == [1]
     assert result[2]["matched_line_indices"] == [4]
+    assert diagnostic.candidate_region_checks(
+        document, rows, unrecognized_boxes=[[30, 30, 40, 40]]
+    )[0]["status"] == "REVIEW_REQUIRED"
+    assert diagnostic.candidate_region_checks(
+        document, rows, unrecognized_boxes=[[251, 251, 260, 260]]
+    )[0]["status"] == "REGION_MATCH"
     from copy import deepcopy
 
     swapped = deepcopy(rows)
