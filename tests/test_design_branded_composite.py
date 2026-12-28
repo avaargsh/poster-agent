@@ -1,6 +1,7 @@
 """Brand-bound candidate output must use the actual pinned palette and face."""
 
 import hashlib
+from decimal import Decimal
 from io import BytesIO
 
 import pytest
@@ -173,3 +174,40 @@ def test_composer_releases_retained_images(brand_face, kit, monkeypatch, fail_af
     for image in retained:
         with pytest.raises(ValueError, match="closed image"):
             image.getbbox()
+
+
+@pytest.mark.parametrize("index", range(6))
+@pytest.mark.parametrize("kind", ["opaque-background", "rounded-alpha", "transparent", "visible"])
+def test_product_must_have_distinguishable_composited_pixels(brand_face, kit, index, kind):
+    """A nonempty alpha mask alone does not establish any visible product pixels."""
+    from app.designs.slot_binding import inputs_for_product
+
+    catalog = builtin_catalog()
+    pin = catalog.bindings()[index]
+    color = {
+        "opaque-background": (255, 255, 255, 255),
+        "rounded-alpha": (254, 255, 255, 1),
+        "transparent": (255, 0, 0, 0),
+        "visible": (255, 255, 255, 255),
+    }[kind]
+    raw = BytesIO()
+    with Image.new("RGBA", (40, 60), color) as source:
+        if kind == "visible":
+            # Preserve real detail on a brand-matched background.
+            source.paste((255, 0, 0, 255), (10, 15, 30, 45))
+        source.save(raw, "PNG")
+    png = raw.getvalue()
+    facts = inputs_for_product("新品 ABC", Decimal("129.00"), png, "立即选购")
+
+    if kind == "visible":
+        result = compose_branded_template_png(
+            catalog, pin, facts, png, brand_face, kit=kit, brand_pin=kit.binding
+        )
+        x, y, width, height = result.poster.product_box
+        with Image.open(BytesIO(result.poster.png)) as final:
+            assert final.getpixel((x + width // 2, y + height // 2)) == (255, 0, 0, 255)
+    else:
+        with pytest.raises(CompositeError, match="product"):
+            compose_branded_template_png(
+                catalog, pin, facts, png, brand_face, kit=kit, brand_pin=kit.binding
+            )

@@ -97,6 +97,17 @@ def _compose(
             x = slot.x + (slot.width - width) // 2
             y = slot.y + (slot.height - height) // 2
             canvas.alpha_composite(thumbnail, (x, y))
+            # A nonempty alpha mask can still render exactly the background
+            # (matching RGB or rounding at very low alpha). Check actual
+            # composited pixels before any text is painted in other slots.
+            with canvas.crop((x, y, x + width, y + height)) as rendered_product:
+                if all(
+                    low == high == channel
+                    for (low, high), channel in zip(
+                        rendered_product.getextrema(), background, strict=True
+                    )
+                ):
+                    raise CompositeError("product is indistinguishable from poster background")
             for layer, image in zip(raster.layers, retained_images, strict=True):
                 canvas.alpha_composite(image, (layer.x, layer.y))
             # A fresh canvas contains no uploaded photo metadata.
